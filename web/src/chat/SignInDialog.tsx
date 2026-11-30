@@ -55,7 +55,13 @@ function ClaudeSignIn({ auth, onAuthChanged }: Pick<Props, "auth" | "onAuthChang
     return () => window.clearInterval(t);
   }, [pending]);
 
-  if (auth.hosted) return <Note>On the hosted board, Claude runs through Vercel AI Gateway, which the deployment manages. There is no Claude sign-in to do here. To chat with your Claude subscription, use the board on your computer.</Note>;
+  if (auth.hosted) return (
+    <div className="flex flex-col gap-2">
+      {auth.hostedClaude === "subscription" && <Good>Claude chat here uses your subscription, through the OAuth token set in Vercel.</Good>}
+      {auth.hostedClaude === "unbuilt" && <Bad>An OAuth token is set, but this deployment was built without Claude Code. Add VERCEL_SUPPORT_LARGE_FUNCTIONS=1 in Vercel and redeploy.</Bad>}
+      {auth.hostedClaude === "gateway" && <Note>Claude runs here through Vercel AI Gateway. To use your subscription instead, run <code className="font-mono">claude setup-token</code> on your computer, then add these to the Vercel project and redeploy: <code className="font-mono">CLAUDE_CODE_OAUTH_TOKEN</code> and <code className="font-mono">VERCEL_SUPPORT_LARGE_FUNCTIONS=1</code>. Anyone who has your access key can then use your subscription.</Note>}
+    </div>
+  );
 
   const start = (useConsole: boolean) => run(useConsole ? "console" : "claudeai", async () => {
     setCode("");

@@ -1,14 +1,14 @@
 {
   "$schema": "https://openapi.vercel.sh/vercel.json",
   "framework": null,
-  "installCommand": "npm install --omit=optional && npm --prefix web install",
+  "installCommand": "if [ \"$VERCEL_SUPPORT_LARGE_FUNCTIONS\" = 1 ]; then npm install; else npm install --omit=optional; fi && npm --prefix web install",
   "buildCommand": "npm --prefix web run build",
   "outputDirectory": "static",
   "functions": {
     "api/index.mjs": {
       "maxDuration": 300,
-      "includeFiles": "{web/dist,public,loop/skills}/**",
-      "excludeFiles": "node_modules/@anthropic-ai/claude-agent-sdk-*/**"
+      "includeFiles": "{web/dist,public,loop/skills,node_modules/@anthropic-ai/claude-agent-sdk-linux-x64}/**",
+      "excludeFiles": "node_modules/@anthropic-ai/claude-agent-sdk-linux-x64-musl/**"
     }
   },
   "rewrites": [{ "source": "/(.*)", "destination": "/api" }]

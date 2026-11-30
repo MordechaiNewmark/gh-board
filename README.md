@@ -10,9 +10,68 @@
 
 It works with repos you were **invited to**, because it uses your own GitHub accounts, and you can connect several identities at once. The design, the safety model and the roadmap are in [docs/PLATFORM.md](docs/PLATFORM.md).
 
+**Contents:** [Setup](#setup) · [Use it online](#use-it-online) · [On a phone](#on-a-phone) · [Planner and loop](#quick-start-planner-and-loop) · [Signing in](#signing-in) · [Features](#what-you-can-do) · [Providers](#providers) · [Design and safety](docs/PLATFORM.md)
+
+## Setup
+
+You need Node.js 20.19 or newer (22.12 or newer on the 22 line), `git`, and a GitHub account. For Claude chat, either run
+`claude login` once on this computer or add a key or token in the app (see [Signing in](#signing-in)).
+
+```bash
+cd gh-board
+npm run setup            # installs everything and generates the shadcn + assistant-ui components
+npm run build            # builds the React UI into web/dist
+cp .env.example .env     # optional, see below
+npm start                # then open http://localhost:3000
+```
+
+The UI lives in `web/`: React, Tailwind, shadcn/ui components and assistant-ui for the chat. `npm run setup` runs the shadcn CLI, which writes `web/src/components/ui/*` and `web/src/components/assistant-ui/*`; those files are generated, not shipped. If you skip the build, the server falls back to the older single-file UI in `public/index.html`.
+
+If the build can't find the chat component, the assistant-ui registry put it somewhere else: fix the one import in `web/src/chat/thread.ts`. For UI work, run `npm start` and `npm run dev:web` together and open http://localhost:5173.
+
+Then connect GitHub in the page that opens and pick a repository.
+
+## Use it online
+
+The same board runs on Vercel. This project's copy is at https://gh-board.vercel.app and asks for its access key.
+
+To host your own, import the repository into Vercel and set:
+
+| Environment variable | Needed | What it does |
+| --- | --- | --- |
+| `ACCESS_KEY` | Yes, 12+ characters | The password for the board. Nothing works until it is set. |
+| `NODEJS_HELPERS` | Yes, `0` | Lets the server read requests itself. |
+| `GITHUB_TOKEN` | No | A default GitHub account. You can also connect one in the app. |
+| `AI_GATEWAY_API_KEY` | No | Chat through Vercel AI Gateway, which asks for a card on the Vercel team. |
+| `CLAUDE_CODE_OAUTH_TOKEN` and `VERCEL_SUPPORT_LARGE_FUNCTIONS=1` | No | Claude chat on your own subscription instead ([details](docs/PLATFORM.md#claude-on-your-subscription-opt-in)). |
+
+Connect an Upstash Redis database under the project's **Storage** tab: sign-in needs it, and it keeps the accounts and
+keys you add in the app.
+
+What differs from the board on your computer: no loop runner, no local code search, no `claude login`; the chat reads the
+repo through the GitHub API; and a conversation can reset, or an approval fail to arrive, when Vercel switches servers.
+
+## On a phone
+
+Below tablet width the board works like an app: a tab bar at the bottom (Board, Chat, Inbox, Tree, Code, Repo), a
+full-screen repository picker, full-screen windows, and board columns you swipe sideways. Touch has no drag and drop, so
+tap a card and change **Column** in the dialog. Over HTTPS (the online board or remote access) you can install it: on
+iPhone, Safari's **Share > Add to Home Screen**; on Android, Chrome's menu, **Add to Home screen** or **Install app**.
+
+There are three ways to reach a board from a phone:
+
+1. **Online.** Open your hosted board and enter the access key (see [Use it online](#use-it-online)).
+2. **Remote access** to the board on your computer, over Tailscale: **Settings > Remote access** gives you a private
+   HTTPS link and its key ([details](docs/PLATFORM.md#remote-access-settings--remote-access)).
+3. **Your own network.** In `.env` set `HOST=0.0.0.0`, an `ACCESS_KEY` of 12+ characters, and `ALLOWED_HOSTS` to the
+   address you'll type (for example `192.168.1.20:3000`). Open `http://<address>:3000/?key=<ACCESS_KEY>` once on the
+   phone. This is plain HTTP, so use it only on a network you trust.
+
+With 2 and 3 the computer must stay on and awake. A sign-in ends after 12 hours without use, and 7 days at most.
+
 ## Quick start: planner and loop
 
-1. Set up and start gh-board (next section), connect GitHub, pick a repository.
+1. [Set up](#setup) and start gh-board, connect GitHub, pick a repository.
 2. Install the engine yourself, once (gh-board checks for it and never installs anything):
    ```bash
    claude plugin marketplace add "MordechaiNewmark/delivery-loop#cost-aware-defaults"
@@ -46,19 +105,7 @@ The review side is strongest. Three tiers, set in `.env` and overridable per rep
 
 The panel shows the tier and resolved model id of every role, warns when a reviewer is a lower tier than an implementer, lists tasks labeled `risk:high` or in modules you mark sensitive, and gives you the diff of `.claude/delivery.conf` to apply through a task and a PR (gh-board does not write it). **Test models** sends one tiny prompt per tier, only when you click it, to check that your sign-in can use each model. The planner chat uses the preset's planner tier unless you set Settings > Claude > Planner model. Reasoning, caveats and the plugin gaps: docs/PLATFORM.md, "Model allocation".
 
-## Setup
-
-```bash
-cd gh-board
-npm run setup            # installs everything and generates the shadcn + assistant-ui components
-npm run build            # builds the React UI into web/dist
-cp .env.example .env     # optional, see below
-npm start                # then open http://localhost:3000
-```
-
-The UI lives in `web/`: React, Tailwind, shadcn/ui components and assistant-ui for the chat. `npm run setup` runs the shadcn CLI, which writes `web/src/components/ui/*` and `web/src/components/assistant-ui/*`; those files are generated, not shipped. If you skip the build, the server falls back to the older single-file UI in `public/index.html`.
-
-If the build can't find the chat component, the assistant-ui registry put it somewhere else: fix the one import in `web/src/chat/thread.ts`. For UI work, run `npm start` and `npm run dev:web` together and open http://localhost:5173.
+## Signing in
 
 **Claude:** nothing to configure if you have run `claude login` on this computer. To change how the chat signs in, click the gear icon in the header (**Settings > Claude**) and pick one of:
 
@@ -78,7 +125,7 @@ The billing difference matters: with an API key, every chat message and repo ana
 
 **Signing in from the chat:** type `/login` in the message box, or choose **Sign in…** in the model menu. It opens the sign-in for the selected provider; `/login claude`, `openai`, `gemini`, `openrouter` or `github` names one. The command is not sent to the model.
 
-- **Claude** runs `claude auth login` on the computer running gh-board (subscription or Console billing), only for someone at that computer. It replaces that computer's Claude login, which Claude Code uses too. On the hosted board Claude runs through Vercel AI Gateway, so there is no Claude sign-in there.
+- **Claude** runs `claude auth login` on the computer running gh-board (subscription or Console billing), only for someone at that computer. It replaces that computer's Claude login, which Claude Code uses too. On the hosted board Claude runs through Vercel AI Gateway, or on your subscription if you opt in with an OAuth token ([docs/PLATFORM.md](docs/PLATFORM.md#claude-on-your-subscription-opt-in)).
 - **OpenRouter** signs in in the browser and stores the key it issues with your other provider keys.
 - **OpenAI, Gemini and custom providers** use API keys: the panel links to the key page and takes the key.
 - **GitHub** opens the account dialog.
@@ -194,15 +241,9 @@ For each provider you can paste a key, edit the model list (ids are free text; *
 
 `npm test` runs the provider tests against a scripted mock model (no network, no keys). `node test/e2e-providers.mjs` runs a full chat against a `READ_ONLY=1` server and your GitHub read access.
 
-## On a phone
-
-The layout adapts below 760 px: repos become a scrolling strip, columns swipe sideways, and Chat is its own tab. Touch has no drag and drop, so tap a card and change **Column** in the dialog.
-
-The server is on your computer, so the phone has to reach it. In `.env` set `HOST=0.0.0.0`, an `ACCESS_KEY` of 12+ characters, and `ALLOWED_HOSTS` to the address you'll type (for example `192.168.1.20:3000`, or your Tailscale name with the port). Open `http://<address>:3000/?key=<ACCESS_KEY>` once on the phone; it stays unlocked for 30 days. The connection is plain HTTP, so use it on a network you trust or over Tailscale.
-
 ## Notes
 
-- The server only listens on 127.0.0.1 and rejects requests from other sites.
+- By default the server only listens on 127.0.0.1. It rejects requests from other sites.
 - The agent has the GitHub tools in `server.mjs` plus read-only `Read` / `Glob` / `Grep` confined to `.repo-cache/<owner>/<name>` of the selected repo: no shell, no writes to disk, and no access to the rest of your disk.
 - `npm test` runs the account and settings tests against a local mock of the GitHub and Anthropic APIs, with fake tokens. It needs no network and writes nothing to GitHub. (`GITHUB_API_URL` and `GH_BOARD_DATA_DIR` exist for these tests; leave them unset otherwise.)
 - Other providers (OpenAI, Gemini, OpenAI-compatible) get the same tools and limits; see Providers.

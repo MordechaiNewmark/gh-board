@@ -1,13 +1,41 @@
 // Hosted mode (Vercel): the board for reviewing, updating, closing and analysing issues, with no computer of yours
-// behind it. There is no shell, no repo checkout and no durable disk there, so the delivery-loop runner, local code
-// search and the Claude subscription chat stay with the copy on your computer. Accounts and keys added in the UI
+// behind it. There is no shell, no repo checkout and no durable disk there, so the delivery-loop runner and local code
+// search stay with the copy on your computer. Claude chat runs on the AI Gateway, or on a subscription (hostedClaude). Accounts and keys added in the UI
 // are saved to a database (vault.mjs). Configuration comes
 // from environment variables, and ACCESS_KEY guards every request. See docs/PLATFORM.md.
-import { mkdirSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 
 export const isHosted = (env = process.env) => !!env.VERCEL || /^(1|true)$/i.test(env.HOSTED || '');
+
+const ROOT = dirname(fileURLToPath(import.meta.url));
+
+/**
+ * Opt-in: with CLAUDE_CODE_OAUTH_TOKEN set in the project, Claude chat runs on that subscription through Claude Code
+ * instead of the AI Gateway. Returns null without a token. `bin` is '' when the deployment was built without Claude
+ * Code (VERCEL_SUPPORT_LARGE_FUNCTIONS=1 adds it, see vercel.json). HOSTED_CLAUDE_BIN exists for tests.
+ */
+export function hostedClaude(env = process.env) {
+  if (!String(env.CLAUDE_CODE_OAUTH_TOKEN || '').trim()) return null;
+  const bin = env.HOSTED_CLAUDE_BIN || join(ROOT, 'node_modules', '@anthropic-ai', 'claude-agent-sdk-linux-x64', 'claude');
+  return { bin: existsSync(bin) ? bin : '' };
+}
+
+export const NO_CLAUDE_CODE = 'CLAUDE_CODE_OAUTH_TOKEN is set, but this deployment was built without Claude Code. Add the environment variable VERCEL_SUPPORT_LARGE_FUNCTIONS=1 to the Vercel project and redeploy.';
+
+/* The hosted agent process gets only these: the project's database, GitHub and gateway secrets never reach it. */
+const AGENT_ENV = ['PATH', 'Path', 'LANG', 'LC_ALL', 'TZ', 'SystemRoot', 'SYSTEMROOT', 'NODE_EXTRA_CA_CERTS', 'HTTPS_PROXY', 'HTTP_PROXY', 'NO_PROXY', 'CLAUDE_CODE_OAUTH_TOKEN'];
+
+/** Environment and working folder of a hosted agent. Only the scratch folder is writable there. */
+export function hostedAgent(env, dir) {
+  const home = join(dir, 'claude-home');
+  const cwd = join(dir, 'agent');
+  for (const d of [home, cwd]) mkdirSync(d, { recursive: true });
+  const kept = Object.fromEntries(AGENT_ENV.filter((k) => env[k]).map((k) => [k, env[k]]));
+  return { cwd, env: { ...kept, HOME: home, USERPROFILE: home, CLAUDE_CONFIG_DIR: join(home, '.claude'), TMPDIR: dir, TEMP: dir, TMP: dir, CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: '1' } };
+}
 
 export const GATEWAY_ID = 'ai-gateway';
 export const GATEWAY_KEY_ENV = 'AI_GATEWAY_API_KEY';

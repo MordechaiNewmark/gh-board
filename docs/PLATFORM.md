@@ -454,6 +454,21 @@ added in the UI are saved, encrypted with a key derived from `ACCESS_KEY` (`vaul
 connected under the project's Storage tab (`KV_REST_API_URL`, `KV_REST_API_TOKEN`). Changing `ACCESS_KEY` discards them. Chat history and
 pending approvals live in one server instance's memory, so a conversation can reset, and an approval can fail to arrive.
 
+### Claude on your subscription (opt-in)
+
+By default hosted Claude chat uses AI Gateway. To use your own subscription instead, add both to the Vercel project and
+redeploy:
+
+1. `CLAUDE_CODE_OAUTH_TOKEN`: the token from `claude setup-token`. It lasts about a year.
+2. `VERCEL_SUPPORT_LARGE_FUNCTIONS=1`: Claude Code is about 400 MB, over the standard function size (large functions
+   are a Vercel beta). With it set, the build installs Claude Code; without it, chat says what is missing.
+
+Optionally set `CLAUDE_MODEL`; the model menu cannot be saved on the hosted board. The agent process gets the token and
+a scratch home folder, none of the project's other secrets, and no file or shell tools. History lives on one server
+instance, so a conversation can restart without it. Anyone who can sign in to the board spends your subscription, so
+this is for a board only you use: Anthropic does not allow offering your subscription to other people. Remove the token
+to go back to AI Gateway.
+
 ## Sign-in sessions
 
 Wherever a key is required (hosted, `ACCESS_KEY` set, or a remote tunnel request), the key is exchanged for a random

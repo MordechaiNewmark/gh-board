@@ -17,7 +17,7 @@ import { createVault } from './vault.mjs';
 import { securityHeaders, allowInlineScripts, issueNumber } from './security.mjs';
 import { createSessions, fileStore, redisStore, sessionCookie, readSessionCookie, clientAddress, IDLE_S, MAX_S } from './session.mjs';
 import { initProviders, providerRoutes, isClaude, runProviderChat, defineTool, offerKey, snapshotProviders, restoreProviders, connectOpenRouter } from './providers/index.mjs';
-import { isHosted, prepareHosted, localOnlyRoute, savesState, checkHostedProvider, hostedNote, HOSTED_TOOLS_OFF, GATEWAY_ID, GATEWAY_KEY_ENV } from './hosted.mjs';
+import { isHosted, prepareHosted, localOnlyRoute, savesState, checkHostedProvider, hostedNote, hostedClaude, hostedAgent, NO_CLAUDE_CODE, HOSTED_TOOLS_OFF, GATEWAY_ID, GATEWAY_KEY_ENV } from './hosted.mjs';
 import { createRunner } from './runner/index.mjs';
 import { RUNNABLE_SKILLS } from './runner/command.mjs';
 import { createLoopApi } from './loop/github.mjs';
@@ -31,6 +31,7 @@ const __dirname = dirname(fileURLToPath(import.meta.url));
 try { process.loadEnvFile(join(__dirname, '.env')); } catch {}
 const HOSTED = isHosted() ? prepareHosted() : null;
 initProviders(HOSTED ? { file: HOSTED.providersFile } : undefined); // moves provider API keys (OPENAI_API_KEY, ...) out of process.env so no child process inherits them
+const SUBSCRIPTION = HOSTED ? hostedClaude() : null; // hosted Claude on the owner's subscription, when opted in
 const PORT = Number(process.env.PORT || 3000);
 const PREFIX = process.env.STATUS_PREFIX || 'status:';
 const COLUMNS = (process.env.COLUMNS || 'Backlog,Todo,In progress,Review,Done').split(',').map((s) => s.trim()).filter(Boolean);
@@ -81,7 +82,9 @@ let device = null;
 async function authStatus() {
   const s = await accounts.status();
   const { method, label, source, tail, model, billing } = claudeAuth.status();
-  return { ...s, hosted: !!HOSTED, database: !!vault?.configured, deviceFlow: !!CLIENT_ID, device, readOnly: READ_ONLY, chatMode: PLANNER ? 'planner' : 'classic', plannerModel: chatModel(), claude: { method, label, source, tail, model, billing } };
+  // Hosted, say what actually answers: the owner's subscription, or the gateway (which has no sign-in of its own).
+  const claude = HOSTED && !SUBSCRIPTION ? { method: 'login', label: 'Vercel AI Gateway', source: 'env', tail: '', model: '', billing: 'subscription' } : { method, label, source, tail, model, billing };
+  return { ...s, hosted: !!HOSTED, database: !!vault?.configured, deviceFlow: !!CLIENT_ID, device, readOnly: READ_ONLY, chatMode: PLANNER ? 'planner' : 'classic', plannerModel: chatModel(), claude, ...(HOSTED && { hostedClaude: SUBSCRIPTION ? (SUBSCRIPTION.bin ? 'subscription' : 'unbuilt') : 'gateway' }) };
 }
 async function connectToken(token) {
   const added = await accounts.addToken(token, 'token');
@@ -491,7 +494,7 @@ function ghTools(ctx, T = defineTool) {
   // Planner mode: issues are the only product of the chat. Nothing that writes to the repo's git content is offered.
   return PLANNER ? all.filter((t) => t.name !== 'commit_file') : all;
 }
-const makeServer = (ctx) => createSdkMcpServer({ name: 'gh', version: '2.0.0', tools: ghTools(ctx).map((d) => T(d.name, d.description, d.shape, d.run)) });
+const makeServer = (ctx) => createSdkMcpServer({ name: 'gh', version: '2.0.0', tools: ghTools(ctx).filter((d) => !HOSTED || !HOSTED_TOOLS_OFF.has(d.name)).map((d) => T(d.name, d.description, d.shape, d.run)) });
 
 const READ_TOOLS = READ_NAMES.map((t) => `mcp__gh__${t}`);
 const pending = new Map();
@@ -597,13 +600,14 @@ async function chat(req, res) {
   // The agent's working directory is the selected repo's checkout (created empty here; sync_repo fills it).
   let checkout = null, repoName = '';
   try { repoName = parseRepo(repo).full; if (!HOSTED) checkout = checkoutDir(repoName); } catch {}
-  const cwd = checkout || EMPTY_DIR;
+  const hosted = HOSTED && SUBSCRIPTION ? hostedAgent(claudeAuth.agentEnv(process.env), HOSTED.dir) : null;
+  const cwd = hosted?.cwd || checkout || EMPTY_DIR;
   if (!HOSTED) mkdirSync(cwd, { recursive: true });
 
   const ctx = { ...filesFor(chatId), send, repo: repoName, checkout, signal: abort.signal };
   // The agent process gets one Claude credential (the method chosen in Settings) and no GitHub token at all:
   // GitHub calls happen in this process, through forRepo(), with the token of the account that owns the repo.
-  const env = claudeAuth.agentEnv(process.env);
+  const env = hosted?.env || claudeAuth.agentEnv(process.env);
   let actor = '';
   if (repoName) try { actor = (await accounts.accountFor(repoName)).login; } catch {}
   if (actor) send({ type: 'actor', repo: repoName, login: actor });
@@ -612,9 +616,9 @@ async function chat(req, res) {
   if (PLANNER && repoName) try { const r = await runner.readiness(repoName); loopCtx = { initialized: r.initialized, gateOk: r.gate.ok, ...r.conf }; } catch {}
 
   // Any provider other than Claude runs on the generic tool loop in providers/, with the same tools, prompt and approval gate.
-  // Hosted, the Agent SDK is not available: a chat set to "Claude" runs on Claude through the AI Gateway.
-  const viaGateway = HOSTED && isClaude(provider);
-  if (HOSTED || !isClaude(provider)) {
+  // Hosted, a chat set to "Claude" runs through the AI Gateway unless the owner opted into their subscription.
+  const viaGateway = HOSTED && !SUBSCRIPTION && isClaude(provider);
+  if (viaGateway || !isClaude(provider)) {
     const prompt = systemPrompt(repoName || repo, checkout, '', loopCtx) + (HOSTED ? hostedNote(repoName) : '');
     try {
       await runProviderChat({
@@ -626,6 +630,8 @@ async function chat(req, res) {
     } catch (e) { if (!abort.signal.aborted) send({ type: 'error', error: String(e.message || e) }); }
     return res.end();
   }
+
+  if (HOSTED && !SUBSCRIPTION.bin) { send({ type: 'error', error: NO_CLAUDE_CODE }); return res.end(); }
 
   // Read / Glob / Grep are allowed only inside the checkout. First use syncs the repo if this server has not yet.
   const guard = async (toolName, inp, toolUseId) => {
@@ -647,6 +653,8 @@ async function chat(req, res) {
   const finished = new Promise((r) => (finish = r));
   const content = buildPrompt(message, files, ctx.uploads);
   const resume = sessionId && sessionCwd.get(sessionId) === cwd ? sessionId : undefined;
+  // Hosted, history sits on one short-lived server: say so when a follow-up lands somewhere that does not have it.
+  if (HOSTED && sessionId && !resume) send({ type: 'text', text: '_The server that held this conversation is gone, so Claude is starting without the earlier messages._' });
   async function* input() {
     yield { type: 'user', message: { role: 'user', content }, parent_tool_use_id: null, session_id: resume || '' };
     await finished;
@@ -659,11 +667,13 @@ async function chat(req, res) {
         abortController: abort, env, cwd,
         model: chatModel(repoName) || undefined, // the planner defaults to the top model; Settings > Claude > Model overrides it
         resume,
-        systemPrompt: systemPrompt(repoName || repo, checkout, actor, loopCtx),
+        systemPrompt: systemPrompt(repoName || repo, checkout, actor, loopCtx) + (HOSTED ? hostedNote(repoName) : ''),
         mcpServers: { gh: makeServer(ctx) },
+        ...(HOSTED && { pathToClaudeCodeExecutable: SUBSCRIPTION.bin }),
         // Built-ins: read-only exploration only. No shell, no writes, no network, no subagents.
-        tools: ['Read', 'Glob', 'Grep'],
-        allowedTools: READ_TOOLS,
+        // Hosted there is no checkout, so no file tools at all.
+        tools: HOSTED ? [] : ['Read', 'Glob', 'Grep'],
+        allowedTools: HOSTED ? READ_TOOLS.filter((t) => !BUILTIN_READS.has(t) && !HOSTED_TOOLS_OFF.has(t.replace('mcp__gh__', ''))) : READ_TOOLS,
         disallowedTools: ['Bash', 'BashOutput', 'KillShell', 'Write', 'Edit', 'MultiEdit', 'NotebookEdit', 'WebFetch', 'WebSearch', 'Task', 'Agent', 'TodoWrite', 'Skill', 'SlashCommand', 'ExitPlanMode', 'EnterWorktree', 'ExitWorktree'],
         // No settings, CLAUDE.md, skills, hooks or MCP config are loaded from disk: the checkout is untrusted content.
         settingSources: [],
