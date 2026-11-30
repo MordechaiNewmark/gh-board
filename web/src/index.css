@@ -138,6 +138,33 @@
   }
 }
 
+/* Phones and the installed app. */
+@layer base {
+  html, body { overscroll-behavior: none; -webkit-text-size-adjust: 100%; }
+  button, a, [role="button"], [role="tab"] { -webkit-tap-highlight-color: transparent; touch-action: manipulation; }
+}
+@media (pointer: coarse) {
+  /* iOS zooms the page into any field with text under 16px. */
+  input, textarea, select { font-size: 16px !important; }
+  /* Comfortable tap targets. */
+  [data-slot="button"], [data-slot="input"], select { min-height: 2.5rem; }
+  [data-slot="button"][data-size^="icon"] { min-width: 2.5rem; }
+  .aui-composer-action-wrapper button { min-height: 2.25rem; min-width: 2.25rem; }
+  [role="menuitem"], [role="menuitemradio"] { min-height: 2.5rem; }
+}
+@media (max-width: 767px) {
+  /* Every pop-up window is a screen of its own, as in an app. The safe areas are drawn as a border so each window
+     keeps its own padding. Unlayered on purpose: it wins over the sizes the windows set for wider screens. */
+  [data-slot="dialog-content"] {
+    inset: 0; translate: none; width: 100%; max-width: 100%; height: 100dvh; max-height: 100dvh; align-content: start;
+    border-radius: 0; border-style: solid; border-color: var(--background);
+    border-width: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left);
+  }
+  [data-slot="dialog-content"] > [data-slot="dialog-close"] { top: 0.5rem; right: 0.5rem; display: grid; place-items: center; width: 2.5rem; height: 2.5rem; }
+  /* With the keyboard up, the tab bar would only take room away from what is being typed. */
+  body:has(textarea:focus, input:focus) .bottom-nav { display: none; }
+}
+
 /* Thin, unobtrusive scrollbars for lanes, lists and panes. */
 .scroll-thin { scrollbar-width: thin; scrollbar-color: color-mix(in oklab, var(--muted-foreground) 35%, transparent) transparent; }
 .scroll-thin::-webkit-scrollbar { width: 10px; height: 10px; }

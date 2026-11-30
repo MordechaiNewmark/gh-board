@@ -1,9 +1,12 @@
 import { createContext, useContext } from "react";
+import { useAuiState } from "@assistant-ui/react";
 import { ZapIcon } from "lucide-react";
 import { ActorChip } from "@/components/actor";
 import type { Auth, RepoAccount } from "@/lib/api";
 import { cn } from "@/lib/utils";
+import { useProviders, useSelection } from "@/settings/providers";
 import { AnalyzeButton } from "./Analyze";
+import { GITHUB, parseLogin, resolveTarget } from "./login";
 import { ProviderNotice, ProviderPicker } from "./ProviderPicker";
 
 type Controls = {
@@ -14,6 +17,8 @@ type Controls = {
   changeActor: (login: string) => void;
   changeClaudeModel: (model: string) => void;
   openSettings: () => void;
+  openSignIn: (request: { target: string; error?: string }) => void;
+  openGitHub: () => void;
 };
 
 /* The thread's composer slots take no props, so the app's chat state reaches them through here. */
@@ -24,6 +29,21 @@ const useControls = () => {
   if (!c) throw new Error("ChatControlsContext is missing");
   return c;
 };
+
+/* Typed commands, handled here and never sent to the model. */
+export function useChatCommand() {
+  const { openSignIn, openGitHub } = useControls();
+  const { view } = useProviders();
+  const { provider } = useSelection();
+  return (text: string) => {
+    const name = parseLogin(text);
+    if (name === null) return false;
+    const target = resolveTarget(name, provider, view);
+    if (target === GITHUB) openGitHub();
+    else openSignIn(target === null ? { target: "", error: `There is no sign-in called "${name}". Pick one above.` } : { target });
+    return true;
+  };
+}
 
 /* Inside the message box, beside the attach button: actions and modes. */
 export function ComposerModes() {
@@ -46,16 +66,20 @@ export function ComposerModes() {
 
 /* Inside the message box, beside the send button: which model answers. */
 export function ComposerModel() {
-  const { auth, changeClaudeModel, openSettings } = useControls();
-  return <ProviderPicker claudeModel={auth.claude?.model ?? ""} onClaudeModel={changeClaudeModel} onOpenSettings={openSettings} />;
+  const { auth, changeClaudeModel, openSettings, openSignIn } = useControls();
+  const { view } = useProviders();
+  const { provider } = useSelection();
+  return <ProviderPicker claudeModel={auth.claude?.model ?? ""} onClaudeModel={changeClaudeModel} onOpenSettings={openSettings} onSignIn={() => openSignIn({ target: resolveTarget("", provider, view) ?? "" })} />;
 }
 
 /* Under the message box: provider problems, then what this chat can do and who it acts as. */
 export function ComposerFooter() {
   const { auth, actor, changeActor, openSettings } = useControls();
+  const typingCommand = useAuiState((s) => s.composer.text.startsWith("/"));
   return (
     <div className="-mt-2 flex flex-col gap-1.5 empty:hidden">
       <ProviderNotice onOpenSettings={openSettings} />
+      {typingCommand && <p className="px-1 text-[11.5px] text-muted-foreground"><span className="font-mono text-foreground/80">/login</span> signs in to the selected provider. Or name one: <span className="font-mono">/login openai</span>, <span className="font-mono">/login github</span>.</p>}
       <div className="flex flex-wrap items-center gap-x-3 gap-y-1 px-1 text-[11.5px] text-muted-foreground empty:hidden">
         {auth.chatMode !== "classic" && (
           <span title="This chat plans with you and creates issues only. It has no tool that commits files: code is written by the delivery loop from the issues you approve here.">

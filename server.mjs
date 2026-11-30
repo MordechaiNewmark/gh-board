@@ -10,12 +10,13 @@ import { z } from 'zod';
 import { EMPTY_DIR, parseRepo, checkoutDir, syncRepo, isSynced, guardTool, dropCheckout } from './repo-cache.mjs';
 import { createAccounts } from './accounts.mjs';
 import { createClaudeAuth } from './claude-auth.mjs';
+import { createLogin, openrouterLanding } from './login.mjs';
 import { createTunnel, isRemote } from './tunnel.mjs';
 import { locked, readForm } from './signin.mjs';
 import { createVault } from './vault.mjs';
 import { securityHeaders, allowInlineScripts, issueNumber } from './security.mjs';
 import { createSessions, fileStore, redisStore, sessionCookie, readSessionCookie, clientAddress, IDLE_S, MAX_S } from './session.mjs';
-import { initProviders, providerRoutes, isClaude, runProviderChat, defineTool, offerKey, snapshotProviders, restoreProviders } from './providers/index.mjs';
+import { initProviders, providerRoutes, isClaude, runProviderChat, defineTool, offerKey, snapshotProviders, restoreProviders, connectOpenRouter } from './providers/index.mjs';
 import { isHosted, prepareHosted, localOnlyRoute, savesState, checkHostedProvider, hostedNote, HOSTED_TOOLS_OFF, GATEWAY_ID, GATEWAY_KEY_ENV } from './hosted.mjs';
 import { createRunner } from './runner/index.mjs';
 import { RUNNABLE_SKILLS } from './runner/command.mjs';
@@ -67,6 +68,8 @@ const accounts = createAccounts({
 });
 const tunnel = createTunnel({ dir: DATA_DIR, port: PORT });
 const claudeAuth = createClaudeAuth({ dir: DATA_DIR, envFile: join(__dirname, '.env') });
+// Sign-ins started from the chat's /login. OPENROUTER_API_URL exists for tests.
+const login = createLogin({ ...(process.env.OPENROUTER_API_URL && { openrouterApi: process.env.OPENROUTER_API_URL }) });
 // The delivery loop: gh-board drives the delivery-loop plugin (runner/) and shows its state (loop/). See docs/PLATFORM.md.
 const runner = createRunner({
   dataDir: DATA_DIR, accounts, claudeAuth, readOnly: READ_ONLY,
@@ -759,6 +762,8 @@ async function policyFor(repo) {
 const q = (url, k) => url.searchParams.get(k);
 // Remote access settings change only from this computer: a remote session can neither widen nor re-key it.
 const localOnly = (req) => { if (isRemote(req, PORT)) throw new Error('Remote access can only be changed on the computer running gh-board.'); };
+// A sign-in changes the Claude login of this computer, so only someone at it may run or watch one.
+const atThisComputer = (req) => { if (isRemote(req, PORT)) throw new Error('Claude sign-in only works on the computer running gh-board.'); };
 const routes = {
   'GET /api/tunnel': (url, body, req) => (HOSTED ? { hosted: true } : tunnel.status({ reveal: !isRemote(req, PORT) })),
   'POST /api/tunnel/enable': (url, body, req) => { localOnly(req); if (body?.confirm !== true) throw new Error('Confirmation required: turning on remote access.'); return tunnel.enable(); },
@@ -783,6 +788,12 @@ const routes = {
   'POST /api/settings/claude': (u, b) => ({ claude: claudeAuth.update({ ...(b.method !== undefined && { method: b.method, secret: b.secret }), ...(b.model !== undefined && { model: b.model }) }) }),
   'POST /api/settings/claude/remove': (u, b) => ({ claude: claudeAuth.remove(b.method) }),
   'POST /api/settings/claude/test': () => claudeAuth.test({ runAgent: agentPing }),
+  /* ---- /login ---- */
+  'GET /api/login/claude': async (u, b, req) => { if (HOSTED) return { hosted: true }; atThisComputer(req); return { ...login.state(), ...(q(u, 'check') && { session: await login.session() }) }; },
+  'POST /api/login/claude/start': (u, b, req) => { atThisComputer(req); return login.start({ console: b.console === true }); },
+  'POST /api/login/claude/code': (u, b, req) => { atThisComputer(req); return login.code(b.code); },
+  'POST /api/login/claude/cancel': (u, b, req) => { atThisComputer(req); return login.cancel(); },
+  'POST /api/login/openrouter': async (u, b) => connectOpenRouter(await login.openrouterKey(b)),
   'GET /api/repos': () => listRepos(),
   'GET /api/issues': (u) => listIssues(q(u, 'repo'), 'all').then((issues) => ({ columns: COLUMNS, prefix: PREFIX, issues })),
   'GET /api/issue': (u) => getIssue(q(u, 'repo'), Number(q(u, 'number'))),
@@ -830,7 +841,9 @@ const routes = {
 };
 
 const DIST = join(__dirname, 'web', 'dist');
-const MIME = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript', '.css': 'text/css', '.svg': 'image/svg+xml', '.png': 'image/png', '.ico': 'image/x-icon', '.json': 'application/json', '.woff2': 'font/woff2', '.map': 'application/json' };
+const MIME = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript', '.css': 'text/css', '.svg': 'image/svg+xml', '.png': 'image/png', '.ico': 'image/x-icon', '.json': 'application/json', '.woff2': 'font/woff2', '.map': 'application/json', '.webmanifest': 'application/manifest+json' };
+// What a phone fetches to install the board as an app. It asks without the session cookie, and these hold nothing private.
+const APP_FILES = new Set(['/manifest.webmanifest', '/apple-touch-icon.png', '/icon-192.png', '/icon-512.png']);
 // Serves the built React UI (web/dist). Returns false when the file is missing.
 async function serveBuilt(pathname, res) {
   const file = join(DIST, normalize(pathname).replace(/^[/\\]+/, ''));
@@ -883,6 +896,8 @@ export async function handler(req, res) {
   const allowed = (h) => (HOSTED ? !!h && h === req.headers.host : LOCAL.has(h) || (!!h && h === tunnel.host()));
   if (HOSTED && KEY.length < 12) return json(res, 503, { error: 'Not set up yet: add an ACCESS_KEY environment variable (12+ characters) to this Vercel project, then redeploy.' });
   if (!allowed(req.headers.host) || (origin && !allowed(origin.replace(/^https?:\/\//, '')))) return json(res, 403, { error: 'Requests are only accepted from this app on localhost.' });
+  if (key === 'GET /oauth/openrouter') return openrouterLanding(url, res);
+  if (req.method === 'GET' && APP_FILES.has(url.pathname) && await serveBuilt(url.pathname, res)) return;
   if (KEY || isRemote(req, PORT)) {
     const secure = !!HOSTED || req.headers['x-forwarded-proto'] === 'https';
     const form = key === 'POST /signin';
@@ -967,4 +982,4 @@ if (!HOSTED) http.createServer(handler).listen(PORT, HOST, () => {
 });
 
 // Stopping the server stops every delivery-loop session it started (whole process tree).
-for (const sig of ['SIGINT', 'SIGTERM', 'SIGBREAK']) process.on(sig, () => { runner.stopAll(); setTimeout(() => process.exit(0), 300).unref(); });
+for (const sig of ['SIGINT', 'SIGTERM', 'SIGBREAK']) process.on(sig, () => { runner.stopAll(); login.cancel(); setTimeout(() => process.exit(0), 300).unref(); });

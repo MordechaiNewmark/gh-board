@@ -94,7 +94,7 @@ export function Board({ columns, prefix, issues, filtered, onOpen, onMove, onNew
               <h2 className="truncate text-[13px] font-semibold tracking-[-0.005em]">{col}</h2>
               <span className="rounded-full bg-background/80 px-1.5 text-[11.5px] font-medium tabular-nums leading-5 text-muted-foreground ring-1 ring-lane-border">{items.length}</span>
               <button type="button" aria-label={`New issue in ${col}`} title={`New issue in ${col}`} onClick={() => onNew(col)}
-                className="ml-auto flex size-6 items-center justify-center rounded-md text-muted-foreground hover:bg-background hover:text-foreground">
+                className="ml-auto flex size-6 items-center justify-center rounded-md text-muted-foreground hover:bg-background hover:text-foreground pointer-coarse:size-10">
                 <PlusIcon className="size-4" />
               </button>
             </header>
@@ -118,7 +118,7 @@ export function Board({ columns, prefix, issues, filtered, onOpen, onMove, onNew
                   items.length === 0 ? "min-h-24 flex-1" : "min-h-12",
                   active ? "border-brand bg-brand/10 text-brand" : "border-input/80",
                 )}>
-                  {target ? (col === last ? "Drop to move here and close" : "Drop to move here") : filtered ? "No matching issues" : col === last ? "Nothing done yet. Issues dropped here are closed." : "No issues. Drag a card here."}
+                  {target ? (col === last ? "Drop to move here and close" : "Drop to move here") : filtered ? "No matching issues" : col === last ? "Nothing done yet. Issues dropped here are closed." : window.matchMedia("(pointer: coarse)").matches ? "No issues." : "No issues. Drag a card here."}
                 </div>
               )}
             </div>

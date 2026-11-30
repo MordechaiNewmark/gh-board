@@ -235,7 +235,7 @@ export function ProvidersSection() {
       <div>
         <h3 id="providers-heading" className="text-sm font-semibold">Providers</h3>
         <p className="mt-1 text-[13px] leading-relaxed text-muted-foreground">
-          Choose which models the chat can run on, then pick one in the chat header. Every provider gets the same board tools, read-only repo access and approval step. {CAPABILITY_NOTE}
+          Choose which models the chat can run on, then pick one from the model menu in the message box. Every provider gets the same board tools, read-only repo access and approval step. {CAPABILITY_NOTE}
         </p>
       </div>
 

@@ -1,5 +1,5 @@
 import { useEffect, useState, type ReactNode } from "react";
-import { ChevronRightIcon, ExternalLinkIcon, FileCode2Icon, FileIcon, FolderIcon, FolderOpenIcon, Loader2Icon, PlusIcon, SparklesIcon } from "lucide-react";
+import { ArrowLeftIcon, ChevronRightIcon, ExternalLinkIcon, FileCode2Icon, FileIcon, FolderIcon, FolderOpenIcon, Loader2Icon, PlusIcon, SparklesIcon } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
 import { EmptyState } from "@/components/issue-bits";
@@ -43,7 +43,7 @@ export function Code({ repo, onNewIssue, onAsk }: Props) {
         <li key={e.path} role="treeitem" aria-expanded={isDir ? isOpen : undefined} aria-selected={selected}>
           <button
             type="button"
-            className={cn("flex w-full items-center gap-1.5 rounded-md py-1 pr-2 text-left text-[12.5px] hover:bg-accent", selected && "bg-accent font-medium text-foreground")}
+            className={cn("flex w-full items-center gap-1.5 rounded-md py-1 pr-2 text-left text-[12.5px] hover:bg-accent pointer-coarse:min-h-10 pointer-coarse:text-sm", selected && "bg-accent font-medium text-foreground")}
             style={{ paddingLeft: 6 + depth * 14 }}
             onClick={() => (isDir ? toggle(e.path) : void open(e.path))}
           >
@@ -63,15 +63,17 @@ export function Code({ repo, onNewIssue, onAsk }: Props) {
 
   return (
     <div className="flex h-full min-h-0 flex-col gap-3 px-3 pb-3 md:flex-row md:px-5 md:pb-4">
-      <div className="scroll-thin max-h-52 shrink-0 overflow-auto rounded-xl border bg-card p-1.5 shadow-xs md:max-h-none md:w-64">
+      {/* On a phone the tree and the file take turns: one screen each. */}
+      <div className={cn("scroll-thin min-h-0 flex-1 overflow-auto rounded-xl border bg-card p-1.5 shadow-xs md:w-64 md:flex-none", file && "hidden md:block")}>
         {error ? <p className="p-2 text-[13px] text-destructive">{error}</p>
           : rootLoading ? <div className="flex flex-col gap-2 p-2" aria-busy="true">{[60, 45, 70, 50, 65, 40].map((w, k) => <Skeleton key={k} className="h-3.5" style={{ width: `${w}%` }} />)}</div>
           : <ul role="tree" aria-label="Repository files">{list("", 0)}</ul>}
       </div>
-      <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden rounded-xl border bg-card shadow-xs">
+      <div className={cn("flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden rounded-xl border bg-card shadow-xs", !file && "hidden md:flex")}>
         {file ? (
           <>
             <div className="flex shrink-0 flex-wrap items-center gap-2 border-b bg-muted/40 px-3 py-2">
+              <Button size="icon-sm" variant="ghost" className="md:hidden" aria-label="Back to files" onClick={() => setFile(null)}><ArrowLeftIcon /></Button>
               <span className="min-w-0 flex-1 basis-24 break-all font-mono text-[12.5px] font-medium">{file.path}</span>
               <Button size="sm" variant="outline" onClick={() => onNewIssue(file)}><PlusIcon />New issue</Button>
               <Button size="sm" variant="outline" onClick={() => onAsk(file)}><SparklesIcon />Ask Claude</Button>

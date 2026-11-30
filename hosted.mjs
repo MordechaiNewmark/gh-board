@@ -22,9 +22,9 @@ export function prepareHosted(env = process.env) {
   return { dir, providersFile, model: models[0] };
 }
 
-const LOCAL_ONLY = /^POST \/api\/(runner\/|settings\/|auth\/device$|models\/|tunnel\/)/;
+const LOCAL_ONLY = /^POST \/api\/(runner\/|settings\/|auth\/device$|models\/|tunnel\/|login\/claude\/)/;
 /** Routes whose changes go to the database. */
-export const savesState = (key) => /^POST \/api\/(auth\/(token|logout|default|reconnect)|providers\/(save|add|remove)|repo\/account)$/.test(key);
+export const savesState = (key) => /^POST \/api\/(auth\/(token|logout|default|reconnect)|providers\/(save|add|remove)|login\/openrouter|repo\/account)$/.test(key);
 export const localOnlyRoute = (key) => LOCAL_ONLY.test(key);
 
 const PRIVATE_HOST = /^(localhost|.*\.(localhost|local|internal)|0\.|10\.|127\.|169\.254\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.|\[)/i;

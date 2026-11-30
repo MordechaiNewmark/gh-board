@@ -76,6 +76,13 @@ The billing difference matters: with an API key, every chat message and repo ana
 - **Model** (same dialog) picks the model for the chat; leave it empty for your account's default.
 - Order of precedence: what you saved in Settings, then `.env` (`CLAUDE_CODE_OAUTH_TOKEN` first, then `ANTHROPIC_API_KEY`), then the login session. An `ANTHROPIC_API_KEY` that is only exported in your shell, and not written in `.env` or saved in Settings, is ignored, so starting the server never moves you onto API billing by accident.
 
+**Signing in from the chat:** type `/login` in the message box, or choose **Sign in…** in the model menu. It opens the sign-in for the selected provider; `/login claude`, `openai`, `gemini`, `openrouter` or `github` names one. The command is not sent to the model.
+
+- **Claude** runs `claude auth login` on the computer running gh-board (subscription or Console billing), only for someone at that computer. It replaces that computer's Claude login, which Claude Code uses too. On the hosted board Claude runs through Vercel AI Gateway, so there is no Claude sign-in there.
+- **OpenRouter** signs in in the browser and stores the key it issues with your other provider keys.
+- **OpenAI, Gemini and custom providers** use API keys: the panel links to the key page and takes the key.
+- **GitHub** opens the account dialog.
+
 **GitHub:** connect in the UI. Click **Connect GitHub** (it opens by itself on first run) and either:
 
 - paste a classic personal access token with `repo` and `read:org` scopes (the dialog links to GitHub's token page with those scopes ticked). If an org uses SSO, authorize the token for that org; or

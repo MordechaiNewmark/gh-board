@@ -241,7 +241,7 @@ export function IssueDialog({ repo, target, meta, actor, onActorChange, onClose,
                     onKeyDown={(e) => { if ((e.key === "Enter" && !e.ctrlKey && !e.metaKey) || e.key === ",") { e.preventDefault(); commitWho(); } }} />
                 </Field>
 
-                <Field label="Labels" hint={<button type="button" className="rounded text-[11px] font-medium text-brand hover:underline" onClick={() => setCreating((c) => !c)}>{creating ? "Cancel" : "New label"}</button>}>
+                <Field label="Labels" hint={<button type="button" className="rounded text-[11px] font-medium text-brand hover:underline pointer-coarse:min-h-9 pointer-coarse:px-2 pointer-coarse:text-[13px]" onClick={() => setCreating((c) => !c)}>{creating ? "Cancel" : "New label"}</button>}>
                   {pickable.length > 10 && (
                     <Input aria-label="Filter labels" name="label-filter" autoComplete="off" placeholder="Filter labels" value={labelQuery} onChange={(e) => setLabelQuery(e.target.value)}
                       onKeyDown={(e) => { if (e.key === "Enter" && !e.ctrlKey && !e.metaKey) e.preventDefault(); }} className="h-8 bg-background text-[13px] md:text-[13px]" />
@@ -252,7 +252,7 @@ export function IssueDialog({ repo, target, meta, actor, onActorChange, onClose,
                       const on = labels.includes(l.name);
                       return (
                         <button key={l.name} type="button" aria-pressed={on} onClick={() => toggle(l.name)} style={on ? labelStyle(l.color) : undefined}
-                          className={cn("inline-flex max-w-full items-center gap-1 rounded-full border px-2 py-px text-[11.5px] font-medium leading-5 transition-colors", !on && "border-input bg-background text-muted-foreground hover:text-foreground")}>
+                          className={cn("inline-flex max-w-full items-center gap-1 rounded-full border px-2 py-px text-[11.5px] font-medium leading-5 transition-colors pointer-coarse:min-h-9 pointer-coarse:px-3 pointer-coarse:text-[13px]", !on && "border-input bg-background text-muted-foreground hover:text-foreground")}>
                           {on ? <CheckIcon aria-hidden className="size-3" /> : <span aria-hidden className="size-2 rounded-full" style={{ backgroundColor: `#${l.color}` }} />}
                           <span className="truncate">{l.name}</span>
                         </button>

@@ -55,6 +55,8 @@ const cookieOf = (res) => res.headers['set-cookie'][0].split(';')[0];
 
 test('every path needs a session, pages included', async () => {
   for (const path of ['/', '/api/repos', '/api/issues?repo=acme/timesheet']) assert.equal((await send(path, { auth: false })).status, 401);
+  // Open without a session: what a phone needs to install the app, and nothing else.
+  for (const path of ['/manifest.webmanifest', '/apple-touch-icon.png']) assert.notEqual((await send(path, { auth: false })).status, 401, path);
   const inAddress = await send(`/?key=${KEY}`, { auth: false });
   assert.deepEqual([inAddress.status, inAddress.headers['set-cookie']], [401, undefined], 'the hosted board takes no key in an address');
   assert.match((await send('/', { auth: false })).text, /<form method="post" action="\/signin">/);
@@ -100,12 +102,15 @@ test('issues work with the environment token', async () => {
 });
 
 test('the runner and saved settings are refused', async () => {
-  for (const path of ['/api/runner/start', '/api/runner/skill', '/api/settings/claude', '/api/auth/device', '/api/tunnel/enable']) {
+  for (const path of ['/api/runner/start', '/api/runner/skill', '/api/settings/claude', '/api/auth/device', '/api/tunnel/enable', '/api/login/claude/start']) {
     const r = await send(path, { body: { confirm: true } });
     assert.equal(r.status, 403, path);
     assert.match(r.json.error, /Not available on the hosted board/);
   }
   assert.deepEqual((await send('/api/tunnel')).json, { hosted: true });
+  assert.deepEqual((await send('/api/login/claude')).json, { hosted: true });
+  // The OpenRouter return page opens before sign-in (the cookie is not sent from another site) and reveals nothing.
+  assert.equal((await send('/oauth/openrouter?code=a&state=b', { auth: false })).status, 200);
 });
 
 test('chat set to Claude goes to the gateway, and says what is missing without a key', async () => {

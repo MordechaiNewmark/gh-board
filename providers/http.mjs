@@ -41,6 +41,11 @@ export function httpError(provider, model, status, bodyText) {
   if (/tool|function.?call/i.test(d) && /not support|unsupported|no endpoints|does not|doesn't|cannot|invalid.*tools?\b/i.test(d) && [400, 404, 422, 501].includes(status)) {
     return new ProviderError(`${provider.label}: the model "${model}" does not support tool calling, which gh-board needs to read the board and the repo. Pick a tool-capable model${tail}.`, { status, kind: 'no-tools' });
   }
+  // The hosted board's gateway credential belongs to the deployment: there is no key in Settings to replace.
+  if ((status === 401 || status === 403) && provider.id === 'ai-gateway') {
+    const fix = /credit card/i.test(d) ? 'needs a credit card on the Vercel account before it answers. Add one in Vercel, or pick another provider from the model menu' : `refused the deployment's credential (HTTP ${status}). Check AI Gateway in the Vercel project, or pick another provider from the model menu`;
+    return new ProviderError(`${provider.label} ${fix}${tail}.`, { status, kind: 'auth' });
+  }
   if (status === 401 || status === 403) return new ProviderError(`${provider.label} rejected the API key (HTTP ${status}). Check or replace it in ${where}${tail}.`, { status, kind: 'auth' });
   if (status === 429) return new ProviderError(`${provider.label} rate limit or quota reached (HTTP 429). Wait a moment and retry, or check your plan and billing${tail}.`, { status, kind: 'rate-limit' });
   if (status === 404) return new ProviderError(`${provider.label} did not find the model "${model}" or the endpoint (HTTP 404). Check the model id and base URL in ${where}${tail}.`, { status, kind: 'not-found' });

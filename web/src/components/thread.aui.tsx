@@ -42,6 +42,7 @@ import {
   type ImageMessagePartComponent,
   type TextMessagePartComponent,
   type ToolCallMessagePartComponent,
+  useAui,
   useAuiState,
 } from "@assistant-ui/react";
 import {
@@ -73,6 +74,7 @@ import {
   useState,
   type ComponentType,
   type FC,
+  type SyntheticEvent,
   type PropsWithChildren,
 } from "react";
 
@@ -134,6 +136,8 @@ export type ThreadComponents = {
   ComposerExtra?: ComponentType | undefined;
   ComposerEnd?: ComponentType | undefined;
   ComposerFooter?: ComponentType | undefined;
+  /** A hook returning a handler for typed commands: true means it was handled and must not be sent. */
+  useComposerCommand?: (() => (text: string) => boolean) | undefined;
 };
 
 const messageGroupBy = groupPartByType({
@@ -532,9 +536,25 @@ const ThreadSuggestionItem: FC = () => {
   );
 };
 
+const useNoCommand = () => () => false;
+
 const Composer: FC<{ autoFocus: boolean }> = ({ autoFocus }) => {
+  const { useComposerCommand = useNoCommand } = useContext(ThreadComponentsContext);
+  const command = useComposerCommand();
+  const aui = useAui();
+  const intercept = (e: SyntheticEvent) => {
+    if (!command(aui.composer().getState().text.trim())) return;
+    e.preventDefault();
+    e.stopPropagation();
+    aui.composer().setText("");
+  };
   return (
-    <ComposerPrimitive.Root className="aui-composer-root relative flex w-full flex-col">
+    <ComposerPrimitive.Root
+      className="aui-composer-root relative flex w-full flex-col"
+      onSubmit={intercept}
+      // The send button sends directly rather than submitting the form, so it is caught here.
+      onClickCapture={(e) => { if ((e.target as Element).closest(".aui-composer-send")) intercept(e); }}
+    >
       <ComposerPrimitive.AttachmentDropzone asChild>
         <div
           data-slot="aui_composer-shell"

@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type HTMLAttributes } from "react";
-import { CircleAlertIcon, FolderGit2Icon, KanbanIcon, LockIcon, PlusIcon, RefreshCwIcon, SearchIcon, SettingsIcon, XIcon } from "lucide-react";
+import { ChevronDownIcon, CircleAlertIcon, FileCode2Icon, FolderGit2Icon, InboxIcon, KanbanIcon, ListTreeIcon, LockIcon, MessageSquareIcon, PlusIcon, RefreshCwIcon, SearchIcon, SettingsIcon, ShieldCheckIcon, XIcon } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Skeleton } from "@/components/ui/skeleton";
@@ -13,7 +13,10 @@ import { AuthDialog } from "./AuthDialog";
 import { IssueDialog, type IssueTarget } from "./IssueDialog";
 import { SettingsDialog } from "./SettingsDialog";
 import { ChatWelcome } from "./chat/Analyze";
-import { ChatControlsContext, ComposerFooter, ComposerModel, ComposerModes } from "./chat/ComposerControls";
+import { ChatControlsContext, ComposerFooter, ComposerModel, ComposerModes, useChatCommand } from "./chat/ComposerControls";
+import { SignInDialog, type SignInRequest } from "./chat/SignInDialog";
+import { OPENROUTER, takeOpenRouterCallback } from "./chat/login";
+import { refreshProviders } from "./settings/providers";
 import { ChatRuntimeProvider, chatCtx, setChatRepo } from "./chat/runtime";
 import { Thread } from "./chat/thread";
 import { ToolCard } from "./chat/ToolCard";
@@ -30,8 +33,15 @@ import { Hierarchy, HierarchySkeleton } from "./views/Hierarchy";
 
 type View = "board" | "tree" | "code" | "inbox" | "repo" | "chat";
 type BoardMode = "auto" | "loop" | "classic";
+/* The phone's bottom bar; wider screens use the tabs in the header. */
+const PHONE_VIEWS = [
+  { id: "board", label: "Board", icon: KanbanIcon }, { id: "chat", label: "Chat", icon: MessageSquareIcon }, { id: "inbox", label: "Inbox", icon: InboxIcon },
+  { id: "tree", label: "Tree", icon: ListTreeIcon }, { id: "code", label: "Code", icon: FileCode2Icon }, { id: "repo", label: "Repo", icon: ShieldCheckIcon },
+] as const;
+/* A touch screen should not open its keyboard just because the chat is on screen. */
+const TOUCH = typeof window !== "undefined" && window.matchMedia("(pointer: coarse)").matches;
 const REPO_RE = /^[\w.-]+\/[\w.-]+$/;
-const THREAD_COMPONENTS = { ToolFallback: ToolCard, ToolGroup, Welcome: ChatWelcome, ComposerExtra: ComposerModes, ComposerEnd: ComposerModel, ComposerFooter };
+const THREAD_COMPONENTS = { ToolFallback: ToolCard, ToolGroup, Welcome: ChatWelcome, ComposerExtra: ComposerModes, ComposerEnd: ComposerModel, ComposerFooter, useComposerCommand: useChatCommand };
 const EMPTY: BoardData = { columns: [], prefix: "status:", issues: [] };
 
 const stored = (key: string) => { try { return localStorage.getItem(key) ?? ""; } catch { return ""; } };
@@ -67,6 +77,8 @@ export default function App() {
   const [booted, setBooted] = useState(false);
   const [authOpen, setAuthOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [signIn, setSignIn] = useState<SignInRequest | null>(null);
+  const [pickingRepo, setPickingRepo] = useState(false); // the full-screen repository list on phones
   const [repos, setRepos] = useState<Repo[]>([]);
   const [reposLoading, setReposLoading] = useState(false);
   const [repoQuery, setRepoQuery] = useState("");
@@ -154,10 +166,20 @@ export default function App() {
   };
   useEffect(() => { if (acctFilter &&!accounts.some((a) => a.login === acctFilter)) setAcctFilter(""); }, [accounts, acctFilter]);
 
+  // Coming back from OpenRouter: finish the sign-in and say how it went.
+  useEffect(() => {
+    const finish = takeOpenRouterCallback();
+    if (!finish) return;
+    finish().then(
+      async () => { await refreshProviders(); setSignIn({ target: OPENROUTER, note: "Signed in to OpenRouter." }); },
+      (e) => setSignIn({ target: OPENROUTER, error: errMsg(e) }),
+    );
+  }, []);
+
   // Keep the chat in sync with what the board is showing.
   useEffect(() => { setChatRepo(repo); chatCtx.autoApprove = autoApprove; chatCtx.onDone = () => { void load(repo); void loop.reloadData(true); }; }, [repo, autoApprove, load, loop.reloadData]);
 
-  const pickRepo = (name: string) => { store("repo", name); setRepo(name); setFilter(""); setInboxSel(""); void load(name); };
+  const pickRepo = (name: string) => { setPickingRepo(false); store("repo", name); setRepo(name); setFilter(""); setInboxSel(""); void load(name); };
   // The Loop board is the default wherever the delivery loop has tasks; the classic status:<Column> board stays one click away.
   const loopMode = boardMode === "loop" || (boardMode === "auto" && (loop.data?.cards.length ?? 0) > 0);
   const pickBoard = (m: "loop" | "classic") => { store("gh-board:board-mode", m); setBoardMode(m); };
@@ -232,7 +254,7 @@ export default function App() {
         gh-board shows the issues of any repository you can access as a Kanban board. {auth.error}
       </EmptyState>
     );
-    if (!repo) return <EmptyState icon={<FolderGit2Icon />} title="Pick a repository">Choose one from the list, or type <span className="font-mono">owner/name</span> in the search box and press Enter.</EmptyState>;
+    if (!repo) return <EmptyState icon={<FolderGit2Icon />} title="Pick a repository" action={<Button variant="outline" className="md:hidden" onClick={() => setPickingRepo(true)}>Choose repository</Button>}>Choose one from the list, or type <span className="font-mono">owner/name</span> in the search box and press Enter.</EmptyState>;
     if (view === "repo") return <RepoReadiness repo={repo} loop={loop} onAsk={askChat} onOpenSettings={() => setSettingsOpen(true)} onToast={toast} />;
     if (view === "inbox") {
       if (!loop.data) return loop.error ? <EmptyState icon={<CircleAlertIcon />} title="Could not load the inbox" action={<Button variant="outline" onClick={refresh}><RefreshCwIcon />Try again</Button>}>{loop.error}</EmptyState> : <HierarchySkeleton />;
@@ -257,19 +279,23 @@ export default function App() {
   return (
     <ChatRuntimeProvider>
       <div className="flex h-dvh flex-col bg-background" style={{ "--nav-w": `${nav.width}px`, "--chat-w": `${chatPane.width}px` } as CSSProperties}>
-        <header className="flex shrink-0 flex-wrap items-center gap-x-4 gap-y-2 border-b bg-card px-3 py-2 md:px-4">
-          <div className="flex items-center gap-2 text-[15px] font-semibold tracking-[-0.01em]">
+        <header className="flex shrink-0 flex-wrap items-center gap-x-4 gap-y-2 border-b bg-card px-3 pb-2 pt-[calc(0.5rem+env(safe-area-inset-top))] md:px-4">
+          <div className="hidden items-center gap-2 text-[15px] font-semibold tracking-[-0.01em] md:flex">
             <span className="flex size-6 items-center justify-center rounded-md bg-brand text-brand-foreground"><KanbanIcon aria-hidden className="size-4" /></span>
             gh-board
           </div>
-          <Tabs value={view} onValueChange={(v) => setView(v as View)} className="order-2 w-full md:order-none md:w-auto">
+          <button type="button" aria-haspopup="dialog" aria-expanded={pickingRepo} onClick={() => setPickingRepo(true)} className="flex min-h-10 min-w-0 flex-1 items-center gap-2 text-left text-[15px] font-semibold md:hidden">
+            <span className="flex size-7 shrink-0 items-center justify-center rounded-md bg-brand text-brand-foreground"><KanbanIcon aria-hidden className="size-4" /></span>
+            <span className="min-w-0 truncate">{repo ? name : "Choose repository"}</span>
+            <ChevronDownIcon aria-hidden className="size-4 shrink-0 text-muted-foreground" />
+          </button>
+          <Tabs value={view} onValueChange={(v) => setView(v as View)} className="hidden md:flex">
             <TabsList className="h-8 w-full md:w-auto">
               <TabsTrigger value="board" className="px-2 text-[13px] sm:px-3">Board</TabsTrigger>
               <TabsTrigger value="tree" className="px-2 text-[13px] sm:px-3">Hierarchy</TabsTrigger>
               <TabsTrigger value="code" className="px-2 text-[13px] sm:px-3">Code</TabsTrigger>
               <TabsTrigger value="inbox" className="gap-1.5 px-2 text-[13px] sm:px-3">Inbox{(loop.data?.inbox.length ?? 0) > 0 && <span className="rounded-full bg-brand px-1.5 text-[10.5px] font-semibold leading-4 text-brand-foreground tabular-nums">{loop.data!.inbox.length}</span>}</TabsTrigger>
               <TabsTrigger value="repo" className="px-2 text-[13px] sm:px-3">Repo</TabsTrigger>
-              <TabsTrigger value="chat" className="px-2 text-[13px] sm:px-3 md:hidden">Chat</TabsTrigger>
             </TabsList>
           </Tabs>
           <div className="ml-auto flex items-center gap-1">
@@ -281,9 +307,9 @@ export default function App() {
                     <span className="flex items-center -space-x-1.5">
                       {accounts.slice(0, 3).map((a) => <UserAvatar key={a.login} login={a.login} src={a.avatar || undefined} size={22} className="ring-2 ring-card" />)}
                     </span>
-                    <span className="text-[13px]">{accounts.length} accounts</span>
+                    <span className="hidden text-[13px] md:inline">{accounts.length} accounts</span>
                   </>
-                ) : <><UserAvatar login={auth.login} src={auth.avatar} size={22} className="ring-0" /><span className="text-[13px]">{auth.login}</span></>
+                ) : <><UserAvatar login={auth.login} src={auth.avatar} size={22} className="ring-0" /><span className="hidden text-[13px] md:inline">{auth.login}</span></>
               ) : <><GithubIcon />Connect GitHub</>}
               {attention.length > 0 && <span aria-hidden title="An account needs attention" className="size-2 rounded-full bg-amber-500" />}
             </Button>
@@ -292,8 +318,13 @@ export default function App() {
         </header>
 
         <div className="flex min-h-0 flex-1 flex-col md:flex-row">
-          <nav aria-label="Repositories" className={cn("shrink-0 border-b bg-sidebar md:flex md:w-[min(var(--nav-w),32vw)] md:flex-col md:border-b-0", chat && "hidden md:flex")}>
-            <div className="p-2 md:p-3 md:pb-2">
+          <nav aria-label="Repositories" onKeyDown={(e) => { if (e.key === "Escape") setPickingRepo(false); }}
+            className={cn("shrink-0 flex-col bg-sidebar md:static md:z-auto md:flex md:w-[min(var(--nav-w),32vw)] md:p-0", pickingRepo ? "fixed inset-0 z-40 flex pb-[env(safe-area-inset-bottom)] pt-[env(safe-area-inset-top)]" : "hidden")}>
+            <div className="flex items-center justify-between px-3 pt-2 md:hidden">
+              <h2 className="text-base font-semibold">Repositories</h2>
+              <Button variant="ghost" size="icon-sm" aria-label="Close repository list" onClick={() => setPickingRepo(false)}><XIcon /></Button>
+            </div>
+            <div className="p-3 pb-2">
               <div className="relative">
                 <SearchIcon aria-hidden className="pointer-events-none absolute left-2.5 top-1/2 size-3.5 -translate-y-1/2 text-muted-foreground" />
                 <Input aria-label="Find repository" name="repo-search" type="search" autoComplete="off" data-1p-ignore data-lpignore="true" spellCheck={false}
@@ -308,28 +339,28 @@ export default function App() {
                 </select>
               )}
             </div>
-            <div className="scroll-thin flex gap-1.5 overflow-x-auto px-2 pb-2 md:block md:min-h-0 md:flex-1 md:overflow-x-hidden md:overflow-y-auto md:pb-3">
+            <div className="scroll-thin min-h-0 flex-1 overflow-y-auto px-2 pb-3">
               {reposLoading && repos.length === 0 && (
-                <div className="hidden flex-col gap-2.5 px-2 pt-2 md:flex" aria-busy="true" aria-label="Loading repositories">
+                <div className="flex flex-col gap-2.5 px-2 pt-2" aria-busy="true" aria-label="Loading repositories">
                   {[70, 55, 80, 60, 75, 50, 65].map((w, k) => <Skeleton key={k} className="h-4" style={{ width: `${w}%` }} />)}
                 </div>
               )}
               {groups.map(([o, list]) => (
-                <div key={o} className="contents md:mb-2 md:block" role="group" aria-label={o}>
-                  <div className="hidden truncate px-2 pb-1 pt-2 text-[11px] font-semibold uppercase tracking-wider text-muted-foreground md:block">{o}</div>
+                <div key={o} className="mb-2" role="group" aria-label={o}>
+                  <div className="truncate px-2 pb-1 pt-2 text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">{o}</div>
                   {list.map((r) => {
                     const selected = r.name === repo;
                     return (
                       <button key={r.name} type="button" onClick={() => pickRepo(r.name)} aria-current={selected ? "page" : undefined} title={`${r.name} · ${r.role}${r.private ? " · private" : ""}${multi && r.account ? ` · as @${r.account}${(r.accounts?.length ?? 0) > 1 ? ` (also: ${r.accounts!.filter((a) => a.login !== r.account).map((a) => `@${a.login}`).join(", ")})` : ""}` : ""}`}
                         className={cn(
-                          "relative flex shrink-0 items-center gap-1.5 rounded-full border bg-background px-3 py-1 text-left text-[13px] transition-colors md:w-full md:rounded-md md:border-0 md:bg-transparent md:px-2 md:py-[5px]",
-                          selected ? "border-brand/50 bg-brand/10 font-medium text-foreground md:bg-accent" : "text-foreground/80 hover:text-foreground md:hover:bg-accent/60",
+                          "relative flex min-h-11 w-full items-center gap-1.5 rounded-md px-2 py-[5px] text-left text-[15px] transition-colors md:min-h-0 md:text-[13px]",
+                          selected ? "bg-accent font-medium text-foreground" : "text-foreground/80 hover:bg-accent/60 hover:text-foreground",
                         )}>
-                        {selected && <span aria-hidden className="absolute inset-y-1.5 -left-2 hidden w-[3px] rounded-r bg-brand md:block" />}
-                        <span className="min-w-0 truncate"><span className="text-muted-foreground md:hidden">{o}/</span>{r.name.slice(o.length + 1)}</span>
+                        {selected && <span aria-hidden className="absolute inset-y-1.5 -left-2 w-[3px] rounded-r bg-brand" />}
+                        <span className="min-w-0 truncate">{r.name.slice(o.length + 1)}</span>
                         {r.private && <LockIcon aria-label="Private" className="size-3 shrink-0 text-muted-foreground" />}
-                        {r.role !== "admin" && <span className="ml-auto hidden shrink-0 rounded border px-1 text-[10px] leading-4 text-muted-foreground md:inline">{r.role}</span>}
-                        {multi && r.account && <UserAvatar login={r.account} src={avatarOf(r.account)} size={14} className={cn("ring-0", r.role === "admin" && "md:ml-auto")} />}
+                        {r.role !== "admin" && <span className="ml-auto shrink-0 rounded border px-1 text-[10px] leading-4 text-muted-foreground">{r.role}</span>}
+                        {multi && r.account && <UserAvatar login={r.account} src={avatarOf(r.account)} size={14} className={cn("ring-0", r.role === "admin" && "ml-auto")} />}
                       </button>
                     );
                   })}
@@ -346,7 +377,7 @@ export default function App() {
 
           <main className={cn("min-h-0 min-w-0 flex-1 flex-col", chat ? "hidden md:flex" : "flex")}>
             <div className="flex shrink-0 flex-wrap items-center gap-2 px-3 py-2.5 md:px-5 md:py-3">
-              <div className="flex min-w-0 flex-1 basis-0 items-baseline gap-2">
+              <div className="hidden min-w-0 flex-1 basis-0 items-baseline gap-2 md:flex">
                 <h1 className="truncate text-[15px] font-semibold tracking-[-0.01em]">
                   {repo ? <>{owner && <span className="hidden font-normal text-muted-foreground sm:inline">{owner} / </span>}{name}</> : "No repository"}
                 </h1>
@@ -355,17 +386,17 @@ export default function App() {
                 )}
               </div>
               {view === "board" && repo && (
-                <div role="group" aria-label="Board type" className="flex h-8 items-center rounded-md border bg-muted p-0.5 text-[12.5px]">
+                <div role="group" aria-label="Board type" className="flex h-8 items-center rounded-md border bg-muted p-0.5 text-[12.5px] pointer-coarse:h-10">
                   {(["loop", "classic"] as const).map((m) => (
                     <button key={m} type="button" aria-pressed={(m === "loop") === loopMode} onClick={() => pickBoard(m)} title={m === "loop" ? "The delivery loop's own states. The loop moves the cards." : "Your status:<Column> board. You move the cards."}
-                      className={cn("h-full rounded px-2.5 font-medium transition-colors", (m === "loop") === loopMode ? "bg-background text-foreground shadow-xs" : "text-muted-foreground hover:text-foreground")}>
+                      className={cn("h-full rounded px-2.5 font-medium transition-colors pointer-coarse:min-w-14", (m === "loop") === loopMode ? "bg-background text-foreground shadow-xs" : "text-muted-foreground hover:text-foreground")}>
                       {m === "loop" ? "Loop" : "Classic"}
                     </button>
                   ))}
                 </div>
               )}
               {(view === "board" || view === "tree") && (
-                <div className="relative order-last w-full sm:order-none sm:w-64">
+                <div className="relative order-last w-full md:order-none md:w-64">
                   <SearchIcon aria-hidden className="pointer-events-none absolute left-2.5 top-1/2 size-3.5 -translate-y-1/2 text-muted-foreground" />
                   <Input ref={filterRef} aria-label="Filter issues" aria-keyshortcuts="/" name="issue-filter" autoComplete="off" spellCheck={false} placeholder="Filter by title, label, @person" value={filter}
                     onChange={(e) => setFilter(e.target.value)}
@@ -379,7 +410,7 @@ export default function App() {
               <Button variant="outline" size="icon-sm" aria-label="Refresh" aria-keyshortcuts="r" title="Refresh (r)" disabled={!repo || loading} onClick={refresh}>
                 <RefreshCwIcon className={cn((loading || loop.loading) && "animate-spin")} />
               </Button>
-              <Button size="sm" className="bg-brand text-brand-foreground hover:bg-brand/90" aria-keyshortcuts="n" title="New issue (n)" onClick={() => newIssue()}><PlusIcon />New issue</Button>
+              <Button size="sm" className="ml-auto bg-brand text-brand-foreground hover:bg-brand/90 md:ml-0" aria-keyshortcuts="n" title="New issue (n)" onClick={() => newIssue()}><PlusIcon />New issue</Button>
             </div>
             {loadError && loadedRepo === repo && (
               <p role="alert" className="mx-3 mb-2 flex items-center gap-2 rounded-lg border border-destructive/40 bg-destructive/10 px-3 py-2 text-[13px] text-destructive md:mx-5"><CircleAlertIcon aria-hidden className="size-4 shrink-0" />Refresh failed: {loadError}</p>
@@ -390,16 +421,32 @@ export default function App() {
           <Splitter {...chatPane.handleProps} />
           <aside id="chat" aria-label="Claude chat" className={cn("min-h-0 flex-1 flex-col bg-background md:flex md:w-[min(var(--chat-w),45vw)] md:flex-none", chat ? "flex" : "hidden")}>
             <div className="min-h-0 flex-1">
-              <ChatControlsContext.Provider value={{ auth, actor, autoApprove, setAutoApprove, changeActor, changeClaudeModel, openSettings: () => setSettingsOpen(true) }}>
-                <Thread components={THREAD_COMPONENTS} />
+              <ChatControlsContext.Provider value={{ auth, actor, autoApprove, setAutoApprove, changeActor, changeClaudeModel, openSettings: () => setSettingsOpen(true), openSignIn: setSignIn, openGitHub: () => { setSignIn(null); setAuthOpen(true); } }}>
+                <Thread components={THREAD_COMPONENTS} autoFocus={!TOUCH} />
               </ChatControlsContext.Provider>
             </div>
           </aside>
         </div>
+
+        <nav aria-label="Views" className="bottom-nav flex shrink-0 border-t bg-card pb-[env(safe-area-inset-bottom)] md:hidden">
+          {PHONE_VIEWS.map((v) => {
+            const on = view === v.id;
+            const waiting = v.id === "inbox" ? loop.data?.inbox.length ?? 0 : 0;
+            return (
+              <button key={v.id} type="button" aria-current={on ? "page" : undefined} onClick={() => { setPickingRepo(false); setView(v.id); }}
+                className={cn("relative flex h-14 min-w-0 flex-1 flex-col items-center justify-center gap-0.5 text-[11px] font-medium", on ? "text-brand" : "text-muted-foreground")}>
+                <v.icon aria-hidden className="size-5" />
+                {v.label}
+                {waiting > 0 && <span className="absolute left-1/2 top-1 ml-1.5 rounded-full bg-brand px-1.5 text-[10px] font-semibold leading-4 text-brand-foreground tabular-nums">{waiting}</span>}
+              </button>
+            );
+          })}
+        </nav>
       </div>
 
       <AuthDialog open={authOpen} auth={auth} onOpenChange={setAuthOpen} onChanged={() => void boot()} />
       <SettingsDialog open={settingsOpen} onOpenChange={setSettingsOpen} onChanged={() => void refreshAuth()} />
+      <SignInDialog request={signIn} auth={auth} onChange={setSignIn} onGitHub={() => { setSignIn(null); setAuthOpen(true); }} onAuthChanged={() => void refreshAuth()} />
       {target && (
         <IssueDialog
           key={`${target.number ?? "new"}-${target.parent ?? ""}-${target.column ?? ""}`}

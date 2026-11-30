@@ -146,7 +146,7 @@ export function publicView() {
  */
 export function resolveProvider(id, { requireReady = true } = {}) {
   const p = merged(load()).find((x) => x.id === id);
-  if (!p) throw new Error(`Unknown provider "${String(id).slice(0, 60)}". Pick one in the chat header.`);
+  if (!p) throw new Error(`Unknown provider "${String(id).slice(0, 60)}". Pick one in the chat's model menu.`);
   if (p.kind === 'claude-agent-sdk') return { ...p };
   const { key, source } = keyOf(p);
   if (requireReady) {
@@ -207,6 +207,20 @@ export function addCustom(input = {}) {
   state.custom.push(entry);
   persist(state);
   return { id: entry.id, ...publicView() };
+}
+
+/** Save the key of an OpenRouter sign-in, adding the provider the first time. Its address is fixed here. */
+export function connectOpenRouter(apiKey) {
+  const state = load();
+  const isOpenRouter = (u) => { try { return new URL(u).origin === 'https://openrouter.ai'; } catch { return false; } };
+  const found = state.custom.find((c) => isOpenRouter(c.baseUrl));
+  if (found) {
+    Object.assign(found, { apiKey: checkApiKey(apiKey), needsKey: true, enabled: true });
+    persist(state);
+    return { id: found.id, ...publicView() };
+  }
+  const taken = merged(state).some((p) => p.label.toLowerCase() === 'openrouter');
+  return addCustom({ label: taken ? 'OpenRouter (signed in)' : 'OpenRouter', baseUrl: 'https://openrouter.ai/api/v1', apiKey, needsKey: true, models: ['openai/gpt-5-mini'] });
 }
 
 /** Remove a custom provider, or forget everything saved for a built-in one (its key included). */

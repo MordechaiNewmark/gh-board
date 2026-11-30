@@ -18,7 +18,7 @@ export function useToasts() {
 
 export function Toaster({ toasts, onDismiss }: { toasts: Toast[]; onDismiss: (id: number) => void }) {
   return (
-    <div aria-live="polite" role="status" className="pointer-events-none fixed inset-x-0 bottom-4 z-[60] flex flex-col items-center gap-2 px-4">
+    <div aria-live="polite" role="status" className="pointer-events-none fixed inset-x-0 bottom-[calc(4.5rem+env(safe-area-inset-bottom))] z-[60] md:bottom-4 flex flex-col items-center gap-2 px-4">
       {toasts.map((t) => (
         <div key={t.id} className={cn("toast-in pointer-events-auto flex max-w-md items-start gap-2.5 rounded-lg border bg-popover py-2.5 pl-3 pr-2 text-[13px] text-popover-foreground shadow-lg", t.kind === "error" && "border-destructive/40")}>
           {t.kind === "error" ? <CircleAlertIcon aria-hidden className="mt-0.5 size-4 shrink-0 text-destructive" /> : <CircleCheckIcon aria-hidden className="mt-0.5 size-4 shrink-0 text-success" />}

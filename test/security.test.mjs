@@ -12,6 +12,7 @@ import { startMock, TOK } from './mock.mjs';
 import { createAccounts } from '../accounts.mjs';
 import { assertApiPath, assertRepo, issueNumber } from '../security.mjs';
 import { checkHostedProvider } from '../hosted.mjs';
+import { httpError } from '../providers/http.mjs';
 import { initProviders, saveProvider, resolveProvider } from '../providers/store.mjs';
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
@@ -68,6 +69,13 @@ test('a saved provider key does not follow a changed address', () => {
   assert.equal(resolveProvider('openai').apiKey, key);
   saveProvider('openai', { baseUrl: 'https://elsewhere.example/v1' });
   assert.throws(() => resolveProvider('openai'), /key/i);
+});
+
+test('a gateway refusal says what the owner can actually do', () => {
+  const gateway = { id: 'ai-gateway', label: 'Vercel AI Gateway', apiKey: 'k' };
+  const card = httpError(gateway, 'm', 403, JSON.stringify({ error: { message: 'AI Gateway requires a valid credit card on file.' } })).message;
+  assert.match(card, /needs a credit card on the Vercel account/);
+  assert.doesNotMatch(card + httpError(gateway, 'm', 401, '').message, /Settings/);
 });
 
 test('the hosted board refuses provider settings that could carry its keys away', () => {

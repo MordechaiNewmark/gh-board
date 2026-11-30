@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { DropdownMenu } from "radix-ui";
-import { CheckIcon, ChevronDownIcon, Settings2Icon, SparklesIcon, TriangleAlertIcon } from "lucide-react";
+import { CheckIcon, ChevronDownIcon, LogInIcon, Settings2Icon, SparklesIcon, TriangleAlertIcon } from "lucide-react";
 import { api } from "@/lib/api";
 import { cn } from "@/lib/utils";
 import { CAPABILITY_NOTE, CLAUDE, lastModel, selectModel, selectionProblem, useProviders, useSelection, type Provider } from "@/settings/providers";
@@ -9,6 +9,7 @@ type Props = { onOpenSettings: () => void };
 type PickerProps = Props & {
   claudeModel: string; // the saved choice; "" means the server picks
   onClaudeModel: (model: string) => void;
+  onSignIn: () => void;
 };
 
 /* "claude-opus-5-5" reads as "Opus 5.5"; anything else is shown as typed. */
@@ -22,7 +23,7 @@ const item = "relative flex cursor-default select-none items-center gap-2 rounde
 
 /* Composer control: which provider and model answer in this chat. The provider is remembered per browser (Claude unless
    changed); the Claude model is the server setting also found in Settings > Claude. */
-export function ProviderPicker({ claudeModel, onClaudeModel, onOpenSettings }: PickerProps) {
+export function ProviderPicker({ claudeModel, onClaudeModel, onOpenSettings, onSignIn }: PickerProps) {
   const { view } = useProviders();
   const [choices, setChoices] = useState<string[]>([]);
   const loadChoices = (open: boolean) => {
@@ -84,6 +85,9 @@ export function ProviderPicker({ claudeModel, onClaudeModel, onOpenSettings }: P
           )}
 
           <DropdownMenu.Separator className="my-1 h-px bg-border" />
+          <DropdownMenu.Item onSelect={onSignIn} className={item}>
+            <LogInIcon aria-hidden className="absolute left-2 size-3.5 text-muted-foreground" />Sign in…<span className="ml-auto font-mono text-[11px] text-muted-foreground">/login</span>
+          </DropdownMenu.Item>
           <DropdownMenu.Item onSelect={onOpenSettings} className={item}>
             <Settings2Icon aria-hidden className="absolute left-2 size-3.5 text-muted-foreground" />Manage providers…
           </DropdownMenu.Item>

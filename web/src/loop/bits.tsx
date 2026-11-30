@@ -57,14 +57,14 @@ export function ConfirmDialog({ open, title, description, children, confirmLabel
 }) {
   return (
     <Dialog open={open} onOpenChange={(o) => { if (!o && !busy) onClose(); }}>
-      <DialogContent className="max-h-[90dvh] gap-0 overflow-y-auto p-0 sm:max-w-lg">
+      <DialogContent className="max-h-[90dvh] gap-0 overflow-y-auto p-0 sm:max-w-lg max-md:flex max-md:flex-col">
         <div className="border-b px-5 py-4">
           <DialogTitle className="text-[15px]">{title}</DialogTitle>
           {description && <DialogDescription className="mt-1 text-[13px]">{description}</DialogDescription>}
         </div>
         {children && <div className="flex flex-col gap-3 px-5 py-4 text-[13px]">{children}</div>}
         {error && <p role="alert" className="mx-5 mb-3 rounded-md border border-destructive/40 bg-destructive/10 px-3 py-2 text-[13px] text-destructive [overflow-wrap:anywhere]">{error}</p>}
-        <div className="flex justify-end gap-2 border-t bg-muted/40 px-5 py-3">
+        <div className="flex justify-end gap-2 border-t bg-muted/40 px-5 py-3 max-md:mt-auto">
           <Button variant="outline" size="sm" disabled={busy} onClick={onClose}>Cancel</Button>
           <Button size="sm" disabled={disabled || busy} onClick={onConfirm} className={danger ? "bg-destructive text-white hover:bg-destructive/90" : "bg-brand text-brand-foreground hover:bg-brand/90"}>
             {busy && <LoaderIcon className="animate-spin" />}{confirmLabel}
