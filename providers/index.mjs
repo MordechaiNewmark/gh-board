@@ -100,7 +100,7 @@ export const _sessions = sessions; // for tests
  */
 export async function runProviderChat({
   providerId, model, sessionId, autoApprove,
-  repoName, checkout, systemPrompt, content,
+  repoName, checkout, systemPrompt, content, earlier,
   defs, readNames, previewTools, readOnly, trunc,
   ensureSynced, send, signal, pending, mine,
 }) {
@@ -122,7 +122,9 @@ export async function runProviderChat({
 
   const text = content.filter((b) => b.type === 'text').map((b) => b.text).join('\n');
   const images = content.filter((b) => b.type === 'image' && b.source?.data).map((b) => ({ mediaType: b.source.media_type, data: b.source.data }));
-  session.messages.push({ role: 'user', text, ...(images.length ? { images } : {}) });
+  // A follow-up whose session is gone starts a new one: seed it with the browser's copy of the conversation.
+  const replay = sessionId && !session.messages.length && earlier ? `${earlier}\n\n` : '';
+  session.messages.push({ role: 'user', text: replay + text, ...(images.length ? { images } : {}) });
 
   // The same gate as the Claude path's canUseTool: read-only blocks, auto-approve allows, otherwise ask the user.
   const gate = async (tool, args, callId) => {

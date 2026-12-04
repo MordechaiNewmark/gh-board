@@ -12,6 +12,7 @@ import { createAccounts } from './accounts.mjs';
 import { createClaudeAuth } from './claude-auth.mjs';
 import { createLogin, openrouterLanding } from './login.mjs';
 import { createTunnel, isRemote } from './tunnel.mjs';
+import { replayHistory } from './history.mjs';
 import { locked, readForm } from './signin.mjs';
 import { createVault } from './vault.mjs';
 import { securityHeaders, allowInlineScripts, issueNumber } from './security.mjs';
@@ -590,7 +591,7 @@ const sessionCwd = new Map(); try { for (const [k, v] of Object.entries(JSON.par
 const saveSessions = () => { try { writeFileSync(SESSIONS_FILE, JSON.stringify(Object.fromEntries(sessionCwd))); } catch {} };
 
 async function chat(req, res) {
-  const { message, repo, sessionId, autoApprove, files, chatId, provider, model } = await readBody(req);
+  const { message, repo, sessionId, autoApprove, files, chatId, provider, model, history } = await readBody(req);
   res.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-cache', Connection: 'keep-alive' });
   const send = (o) => { if (!res.writableEnded) res.write(`data: ${JSON.stringify(o)}\n\n`); };
   const abort = new AbortController();
@@ -623,7 +624,7 @@ async function chat(req, res) {
     try {
       await runProviderChat({
         providerId: viaGateway ? GATEWAY_ID : provider, model: viaGateway ? HOSTED.model : model, sessionId, autoApprove, repoName, checkout, send, signal: abort.signal, pending, mine,
-        systemPrompt: prompt, content: buildPrompt(message, files, ctx.uploads),
+        systemPrompt: prompt, content: buildPrompt(message, files, ctx.uploads), earlier: replayHistory(history),
         defs: ghTools(ctx).filter((d) => !HOSTED || !HOSTED_TOOLS_OFF.has(d.name)), readNames: READ_NAMES, previewTools: PREVIEW_TOOLS, readOnly: READ_ONLY, trunc,
         ensureSynced: async () => { if (!isSynced(repoName)) await syncCheckout(repoName, { onProgress: (text) => send({ type: 'progress', text }) }); },
       });
@@ -653,8 +654,11 @@ async function chat(req, res) {
   const finished = new Promise((r) => (finish = r));
   const content = buildPrompt(message, files, ctx.uploads);
   const resume = sessionId && sessionCwd.get(sessionId) === cwd ? sessionId : undefined;
-  // Hosted, history sits on one short-lived server: say so when a follow-up lands somewhere that does not have it.
-  if (HOSTED && sessionId && !resume) send({ type: 'text', text: '_The server that held this conversation is gone, so Claude is starting without the earlier messages._' });
+  // A follow-up can land where the session is not (hosted history sits on one short-lived server): replay the
+  // browser's copy, and say so only when there is none.
+  const earlier = sessionId && !resume ? replayHistory(history) : '';
+  if (earlier) content.unshift({ type: 'text', text: earlier });
+  else if (HOSTED && sessionId && !resume) send({ type: 'text', text: '_The server that held this conversation is gone, so Claude is starting without the earlier messages._' });
   async function* input() {
     yield { type: 'user', message: { role: 'user', content }, parent_tool_use_id: null, session_id: resume || '' };
     await finished;

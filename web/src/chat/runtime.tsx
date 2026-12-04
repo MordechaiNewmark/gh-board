@@ -92,6 +92,22 @@ type Part =
   | { type: "text"; text: string }
   | { type: "tool-call"; toolCallId: string; toolName: string; args: Record<string, unknown>; argsText: string; result?: unknown; isError?: boolean };
 
+/* Which repo and backend each message was sent to, so a replay never carries one conversation into another. */
+const sentTo = new Map<string, string>();
+function earlierTurns(messages: readonly any[], key: string) {
+  const out: { role: string; text: string }[] = [];
+  let replies: { role: string; text: string }[] = [];
+  for (let i = messages.length - 1; i >= 0 && out.length < 24; i--) {
+    const m = messages[i];
+    const text = (m.content ?? []).filter((p: any) => p.type === "text").map((p: any) => p.text).join("\n").slice(0, 6000);
+    if (m.role !== "user") { replies.unshift({ role: m.role, text }); continue; }
+    if (sentTo.get(m.id) !== key) break;
+    out.unshift({ role: m.role, text }, ...replies);
+    replies = [];
+  }
+  return out;
+}
+
 /* One run = one POST /api/chat; the server streams events until the agent is done. */
 const adapter: ChatModelAdapter = {
   async *run({ messages, abortSignal }) {
@@ -99,10 +115,15 @@ const adapter: ChatModelAdapter = {
     const message = (last?.content ?? []).filter((p: any) => p.type === "text").map((p: any) => p.text).join("\n");
     const files = ((last as any)?.attachments ?? []).map((a: any) => uploads.get(a.id)).filter(Boolean);
 
+    const key = `${chatCtx.repo}|${chatCtx.provider === "claude"}`;
+    if (last) sentTo.set(last.id, key);
+    // Only a follow-up has history; the server ignores it while it still holds the session.
+    const history = chatCtx.sessionId ? earlierTurns(messages.slice(0, -1), key) : [];
+
     const res = await fetch("/api/chat", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ message, files, repo: chatCtx.repo, sessionId: chatCtx.sessionId, autoApprove: chatCtx.autoApprove, chatId: chatCtx.chatId, provider: chatCtx.provider, model: chatCtx.model }),
+      body: JSON.stringify({ message, files, repo: chatCtx.repo, sessionId: chatCtx.sessionId, autoApprove: chatCtx.autoApprove, chatId: chatCtx.chatId, provider: chatCtx.provider, model: chatCtx.model, history }),
       signal: abortSignal,
     });
     if (!res.ok || !res.body) throw new Error((await res.json().catch(() => ({}))).error || res.statusText);

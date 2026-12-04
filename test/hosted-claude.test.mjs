@@ -65,6 +65,8 @@ test('a Claude chat runs Claude Code with the token, no other secret and no file
   const chat = await send('/api/chat', { headers: { cookie }, body: { message: 'hi', repo: 'acme/timesheet', sessionId: 'from-another-server' } });
   assert.doesNotMatch(chat.text, /AI Gateway/);
   assert.match(chat.text, /without the earlier messages/);
+  const replayed = await send('/api/chat', { headers: { cookie }, body: { message: 'again', repo: 'acme/timesheet', sessionId: 'from-another-server', history: [{ role: 'user', text: 'hi' }] } });
+  assert.doesNotMatch(replayed.text, /without the earlier messages/);
   assert.ok(!chat.text.includes(OAUTH));
   assert.ok(existsSync(dump), chat.text);
   const run = JSON.parse(readFileSync(dump, 'utf8'));

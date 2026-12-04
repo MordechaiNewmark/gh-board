@@ -451,8 +451,9 @@ optionally `GITHUB_TOKEN` and `AI_GATEWAY_API_KEY` (otherwise the deployment's O
 Available: boards, issue view/create/update/close/comment, loop status and review pages, and a chat that reads the repo
 through the GitHub API. Not available: the runner, local code search, the Claude sign-in settings. GitHub tokens and provider keys
 added in the UI are saved, encrypted with a key derived from `ACCESS_KEY` (`vault.mjs`), in an Upstash Redis database
-connected under the project's Storage tab (`KV_REST_API_URL`, `KV_REST_API_TOKEN`). Changing `ACCESS_KEY` discards them. Chat history and
-pending approvals live in one server instance's memory, so a conversation can reset, and an approval can fail to arrive.
+connected under the project's Storage tab (`KV_REST_API_URL`, `KV_REST_API_TOKEN`). Changing `ACCESS_KEY` discards them. Chat sessions and
+pending approvals live in one server instance's memory. When a follow-up reaches an instance without the session, the
+browser's copy of the conversation is replayed (newest turns, without tool results). An approval can still fail to arrive.
 
 ### Claude on your subscription (opt-in)
 
@@ -464,8 +465,8 @@ redeploy:
    are a Vercel beta). With it set, the build installs Claude Code; without it, chat says what is missing.
 
 Optionally set `CLAUDE_MODEL`; the model menu cannot be saved on the hosted board. The agent process gets the token and
-a scratch home folder, none of the project's other secrets, and no file or shell tools. History lives on one server
-instance, so a conversation can restart without it. Anyone who can sign in to the board spends your subscription, so
+a scratch home folder, none of the project's other secrets, and no file or shell tools. A lost session is replayed
+from the browser, as above. Anyone who can sign in to the board spends your subscription, so
 this is for a board only you use: Anthropic does not allow offering your subscription to other people. Remove the token
 to go back to AI Gateway.
 

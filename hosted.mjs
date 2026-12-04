@@ -77,4 +77,5 @@ export const hostedNote = (repo) => `
 
 # This is the hosted board (overrides anything above that says otherwise)
 - ${repo ? `The selected repo is ${repo}.` : 'No repo is selected; ask the user to pick one.'} There is no local checkout, and sync_repo, Read, Glob and Grep do not exist here. Read code with list_tree, read_file and search_code.
-- The delivery loop cannot run here and run_loop_skill does not exist. Help with reviewing, writing, updating, closing and analysing issues; for loop runs, tell the user to use the board on their computer.`;
+- The delivery loop cannot run here and run_loop_skill does not exist. Help with reviewing, writing, updating, closing and analysing issues; for loop runs, tell the user to use the board on their computer.
+- The user can drive that board, loop included, from a phone or another computer: this already exists. On the computer running gh-board, turn on Settings > Remote access (needs Tailscale) and open the private link it gives. The computer must stay on and awake. This hosted board cannot connect to it itself.`;
