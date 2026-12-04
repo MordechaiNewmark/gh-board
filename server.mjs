@@ -13,12 +13,14 @@ import { createClaudeAuth } from './claude-auth.mjs';
 import { createLogin, openrouterLanding } from './login.mjs';
 import { createTunnel, isRemote } from './tunnel.mjs';
 import { replayHistory } from './history.mjs';
+import { scope, perUser, currentMember } from './tenancy.mjs';
+import { createUsers, MEMBER_ROUTES, checkMemberBody } from './users.mjs';
 import { locked, readForm } from './signin.mjs';
 import { createVault } from './vault.mjs';
 import { securityHeaders, allowInlineScripts, issueNumber } from './security.mjs';
 import { createSessions, fileStore, redisStore, sessionCookie, readSessionCookie, clientAddress, IDLE_S, MAX_S } from './session.mjs';
 import { initProviders, providerRoutes, isClaude, runProviderChat, defineTool, offerKey, snapshotProviders, restoreProviders, connectOpenRouter } from './providers/index.mjs';
-import { isHosted, prepareHosted, localOnlyRoute, savesState, checkHostedProvider, hostedNote, hostedClaude, hostedAgent, NO_CLAUDE_CODE, HOSTED_TOOLS_OFF, GATEWAY_ID, GATEWAY_KEY_ENV } from './hosted.mjs';
+import { isHosted, prepareHosted, localOnlyRoute, savesState, checkHostedProvider, hostedNote, memberNote, hostedClaude, hostedAgent, NO_CLAUDE_CODE, HOSTED_TOOLS_OFF, GATEWAY_ID, GATEWAY_KEY_ENV } from './hosted.mjs';
 import { createRunner } from './runner/index.mjs';
 import { RUNNABLE_SKILLS } from './runner/command.mjs';
 import { createLoopApi } from './loop/github.mjs';
@@ -62,30 +64,42 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const DATA_DIR = HOSTED?.dir || process.env.GH_BOARD_DATA_DIR || __dirname; // where .gh-accounts.json and .claude-auth.json live
 const GITHUB_API = (process.env.GITHUB_API_URL || 'https://api.github.com').replace(/\/+$/, '');
 const CLIENT_ID = process.env.GITHUB_CLIENT_ID || '';
-const accounts = createAccounts({
+const ownerAccounts = createAccounts({
   dir: DATA_DIR, apiBase: GITHUB_API, readOnly: READ_ONLY,
   envToken: process.env.GITHUB_TOKEN || '',
   // The GitHub CLI session belongs to github.com: never send it to an overridden API host.
   cliToken: () => (!HOSTED && GITHUB_API === 'https://api.github.com' ? execFileSync('gh', ['auth', 'token'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], windowsHide: true }).trim() : ''),
 });
 const tunnel = createTunnel({ dir: DATA_DIR, port: PORT });
-const claudeAuth = createClaudeAuth({ dir: DATA_DIR, envFile: join(__dirname, '.env') });
+const ownerClaudeAuth = createClaudeAuth({ dir: DATA_DIR, envFile: join(__dirname, '.env') });
+// Inside a member's request these are the member's own (tenancy.mjs); otherwise the owner's.
+const accounts = perUser('accounts', ownerAccounts);
+const claudeAuth = perUser('claudeAuth', ownerClaudeAuth);
+const users = createUsers({ dataDir: DATA_DIR, apiBase: GITHUB_API, readOnly: READ_ONLY });
 // Sign-ins started from the chat's /login. OPENROUTER_API_URL exists for tests.
 const login = createLogin({ ...(process.env.OPENROUTER_API_URL && { openrouterApi: process.env.OPENROUTER_API_URL }) });
 // The delivery loop: gh-board drives the delivery-loop plugin (runner/) and shows its state (loop/). See docs/PLATFORM.md.
-const runner = createRunner({
-  dataDir: DATA_DIR, accounts, claudeAuth, readOnly: READ_ONLY,
+const ownerRunner = createRunner({
+  dataDir: DATA_DIR, accounts: ownerAccounts, claudeAuth: ownerClaudeAuth, readOnly: READ_ONLY,
   workRoot: process.env.RUNNER_WORKSPACES || join(DATA_DIR, '.workspaces'), runsRoot: process.env.RUNNER_RUNS || join(DATA_DIR, '.runs'),
 });
-const loopApi = createLoopApi({ forRepo: (repo) => accounts.forRepo(repo), getModules: (repo) => runner.modulesOf(repo) });
+const runner = perUser('runner', ownerRunner);
+const loopApi = perUser('loopApi', createLoopApi({ forRepo: (repo) => ownerAccounts.forRepo(repo), getModules: (repo) => ownerRunner.modulesOf(repo) }));
 let device = null;
 
 async function authStatus() {
   const s = await accounts.status();
+  const who = scope.getStore() || {};
+  const me = { signedIn: !!who.signedIn, ...(who.user && { me: who.user.login }) };
+  if (who.member) {
+    const c = claudeAuth.status();
+    const mine = c.method === 'apikey';
+    return { ...s, ...me, member: true, hosted: !!HOSTED, database: !vault || vault.configured, deviceFlow: false, device: null, readOnly: READ_ONLY, chatMode: PLANNER ? 'planner' : 'classic', plannerModel: chatModel(), claude: { method: 'apikey', label: mine ? c.label : 'add your Claude API key', source: c.source, tail: mine ? c.tail : '', model: c.model, billing: 'api' } };
+  }
   const { method, label, source, tail, model, billing } = claudeAuth.status();
   // Hosted, say what actually answers: the owner's subscription, or the gateway (which has no sign-in of its own).
   const claude = HOSTED && !SUBSCRIPTION ? { method: 'login', label: 'Vercel AI Gateway', source: 'env', tail: '', model: '', billing: 'subscription' } : { method, label, source, tail, model, billing };
-  return { ...s, hosted: !!HOSTED, database: !!vault?.configured, deviceFlow: !!CLIENT_ID, device, readOnly: READ_ONLY, chatMode: PLANNER ? 'planner' : 'classic', plannerModel: chatModel(), claude, ...(HOSTED && { hostedClaude: SUBSCRIPTION ? (SUBSCRIPTION.bin ? 'subscription' : 'unbuilt') : 'gateway' }) };
+  return { ...s, ...me, hosted: !!HOSTED, database: !!vault?.configured, deviceFlow: !!CLIENT_ID, device, readOnly: READ_ONLY, chatMode: PLANNER ? 'planner' : 'classic', plannerModel: chatModel(), claude, ...(HOSTED && { hostedClaude: SUBSCRIPTION ? (SUBSCRIPTION.bin ? 'subscription' : 'unbuilt') : 'gateway' }) };
 }
 async function connectToken(token) {
   const added = await accounts.addToken(token, 'token');
@@ -93,6 +107,7 @@ async function connectToken(token) {
 }
 async function disconnect(login) {
   const { removed, orphaned } = await accounts.remove(login);
+  if (currentMember()) return { ...(await authStatus()), removed }; // members have no checkouts, and no say over the owner's
   device = null;
   // Checkouts of repos only that account could reach are private to it: drop them with the account.
   await Promise.all(orphaned.map((r) => dropCheckout(r).catch(() => {})));
@@ -420,7 +435,7 @@ const issueIn = {
 const R = z.string().describe('owner/name');
 
 // Tools that always show an approval card, even with "Auto-approve writes": they start agents that spend money and push branches.
-const ALWAYS_ASK = new Set(['run_loop_skill']);
+const ALWAYS_ASK = new Set(['run_loop_skill', 'dispatch_agents']);
 
 /**
  * Run one real delivery-loop skill (implement, review, patch, decompose, ...) in the runner's sandbox and wait for it,
@@ -428,9 +443,7 @@ const ALWAYS_ASK = new Set(['run_loop_skill']);
  */
 async function runLoopSkill(ctx, a) {
   const repo = checkRepo(a.repo);
-  if (a.skill === 'delivery-tick') await runner.start(repo, { mode: 'once', confirm: true });
-  else if (a.skill === 'init') await runner.setup(repo, { confirm: true });
-  else await runner.runSkill(repo, { skill: a.skill, args: a.args, confirm: true });
+  await startRun(repo, a.skill, a.args);
   let last = '';
   for (;;) {
     await new Promise((r) => setTimeout(r, 2500));
@@ -444,7 +457,53 @@ async function runLoopSkill(ctx, a) {
   }
 }
 
-const READ_NAMES = ['sync_repo', 'list_repos', 'list_issues', 'get_issue', 'list_sub_issues', 'list_labels', 'list_milestones', 'list_assignees', 'list_tree', 'read_file', 'search_code', 'generate_file', 'check_issues', 'use_skill'];
+function startRun(repo, skill, args) {
+  if (skill === 'delivery-tick') return runner.start(repo, { mode: 'once', confirm: true });
+  if (skill === 'init') return runner.setup(repo, { confirm: true });
+  return runner.runSkill(repo, { skill, args, confirm: true });
+}
+
+/**
+ * The main agent's side of the loop: start one agent per repo and return at once. Each is an ordinary runner session
+ * (same sandbox, caps and one-run-per-repo rule) that keeps going if the chat stops. A repo that is refused does not
+ * hold back the others. The chat's approval card for the whole list is the confirmation.
+ */
+async function dispatchAgents(a) {
+  const repos = a.tasks.map((t) => checkRepo(t.repo));
+  if (new Set(repos.map((r) => r.toLowerCase())).size !== repos.length) throw new Error('One agent per repository: each repo may appear only once. Nothing was started.');
+  const agents = [];
+  for (const [i, t] of a.tasks.entries()) {
+    try { await startRun(repos[i], t.skill, t.args); agents.push({ repo: repos[i], skill: t.skill, started: true }); }
+    catch (e) { agents.push({ repo: repos[i], skill: t.skill, started: false, error: redact(e.message || e) }); }
+  }
+  return { agents, note: 'Started agents run in the background. Follow them with agent_status.' };
+}
+
+const agentReport = (repo) => {
+  const st = runner.status(repo);
+  const t = st.lastTick;
+  return {
+    repo, status: st.status, activity: st.tick?.activity || undefined, error: st.lastError || undefined,
+    lastRun: st.tick || !t ? undefined : { startedAt: t.startedAt, ok: !!t.ok, error: t.error || undefined, turns: t.turns, costUsd: t.costUsd, did: t.did, denials: (t.denials || []).slice(0, 5), result: String(t.text || '').slice(0, 2000) },
+  };
+};
+
+/** Report on agents, optionally waiting until one of the running ones finishes. */
+async function agentStatus(ctx, a) {
+  const repos = a.repos?.length ? a.repos.map(checkRepo) : runner.activeRepos();
+  const running = () => repos.filter((r) => runner.status(r).status !== 'idle');
+  const before = running().length;
+  const until = Date.now() + Math.min(600, Math.max(0, a.wait_seconds || 0)) * 1000;
+  let last = '';
+  while (before && running().length === before && Date.now() < until && !ctx.signal?.aborted) {
+    await new Promise((r) => setTimeout(r, 2000));
+    const line = running().map((r) => `${r}: ${runner.status(r).tick?.activity || 'starting'}`).join(' | ').slice(0, 400);
+    if (line && line !== last) { last = line; ctx.send?.({ type: 'progress', tool: 'agent_status', text: line }); }
+  }
+  return { agents: repos.map(agentReport), stillRunning: running() };
+}
+
+const READ_NAMES = ['agent_status', 'sync_repo', 'list_repos', 'list_issues', 'get_issue', 'list_sub_issues', 'list_labels', 'list_milestones', 'list_assignees', 'list_tree', 'read_file', 'search_code', 'generate_file', 'check_issues', 'use_skill'];
 // Planner drafts can name each other before they have numbers.
 const draftIn = { ...issueIn, key: z.string().optional().describe('Short id for this draft, unique in the call, so other drafts can depend on it'), depends_on: z.array(z.string()).optional().describe('Keys of drafts in this call and/or existing issues as "#12". The server writes the Depends-on line and the status label') };
 
@@ -454,6 +513,11 @@ function ghTools(ctx, T = defineTool) {
       T('list_repos', 'Repos the user can access, including ones they were invited to.', {}, () => listRepos()),
       T('list_issues', 'Issues with board column, labels, parent and sub-issue progress. Pass compact: true for a short list (number, title, state, labels, column, parent) when you only need to list or count issues.', { repo: R, state: z.enum(['open', 'closed', 'all']).default('open'), label: z.string().optional(), milestone: z.number().optional(), compact: z.boolean().default(false) }, async (a) => { const l = await listIssues(a.repo, a.state, a.label, a.milestone); return a.compact ? l.map(({ number, title, state, labels, column, parent, assignees }) => ({ number, title, state, labels, column, parent, assignees })) : l; }),
       ...(PLANNER ? [T('run_loop_skill', `Run a real delivery-loop skill in the sandboxed runner and wait for it: ${Object.entries(RUNNABLE_SKILLS).map(([k, v]) => `${k} (${v.hint})`).join('; ')}; delivery-tick (one orchestrator tick); init (set the repo up for the loop). It can push branches and open pull requests, never merge. The user approves every run.`, { repo: R, skill: z.enum([...Object.keys(RUNNABLE_SKILLS), 'delivery-tick', 'init']), args: z.string().default('') }, (a) => runLoopSkill(ctx, a))] : []),
+      ...(PLANNER ? [
+        T('dispatch_agents', 'Act as the main agent: start delivery-loop agents on several repositories at once, one per repo, and return without waiting. Same skills and sandbox as run_loop_skill; they can push branches and open pull requests, never merge. The user approves the whole list.', { tasks: z.array(z.object({ repo: R, skill: z.enum([...Object.keys(RUNNABLE_SKILLS), 'delivery-tick', 'init']), args: z.string().default('') })).min(1).max(runner.limits.maxRepos) }, (a) => dispatchAgents(a)),
+        T('agent_status', 'What the loop agents are doing and how finished ones ended. Omit repos for every running one. wait_seconds (up to 600) waits until one of them finishes.', { repos: z.array(R).optional(), wait_seconds: z.number().default(0) }, (a) => agentStatus(ctx, a)),
+        T('stop_agent', 'Stop the agent running on one repository.', { repo: R }, (a) => { runner.stop(checkRepo(a.repo)); return { stopping: a.repo }; }),
+      ] : []),
       ...(PLANNER ? [T('use_skill', 'Load the playbook that fits the user\'s ask. Call it before acting on a request; it returns the steps to follow.', { name: z.enum(skillNames()) }, (a) => { const k = getSkill(a.name); if (!k) throw new Error(`No skill ${a.name}`); return { skill: k.name, instructions: k.body }; })] : []),
       T('get_issue', 'One issue: full body, comments, parent and sub-issues.', { repo: R, number: z.number() }, (a) => getIssue(a.repo, a.number)),
       T('list_sub_issues', 'Children of an issue.', { repo: R, number: z.number() }, (a) => listSubIssues(a.repo, a.number)),
@@ -495,7 +559,7 @@ function ghTools(ctx, T = defineTool) {
   // Planner mode: issues are the only product of the chat. Nothing that writes to the repo's git content is offered.
   return PLANNER ? all.filter((t) => t.name !== 'commit_file') : all;
 }
-const makeServer = (ctx) => createSdkMcpServer({ name: 'gh', version: '2.0.0', tools: ghTools(ctx).filter((d) => !HOSTED || !HOSTED_TOOLS_OFF.has(d.name)).map((d) => T(d.name, d.description, d.shape, d.run)) });
+const makeServer = (ctx, offered) => createSdkMcpServer({ name: 'gh', version: '2.0.0', tools: ghTools(ctx).filter(offered).map((d) => T(d.name, d.description, d.shape, d.run)) });
 
 const READ_TOOLS = READ_NAMES.map((t) => `mcp__gh__${t}`);
 const pending = new Map();
@@ -598,14 +662,22 @@ async function chat(req, res) {
   const mine = new Set();
   res.on('close', () => { abort.abort(); for (const id of mine) { pending.get(id)?.(false); pending.delete(id); } });
 
+  // A member of a multi-user board is limited the way the hosted board is: no checkout, no file tools, no loop.
+  const member = currentMember();
+  const limited = !!HOSTED || !!member;
   // The agent's working directory is the selected repo's checkout (created empty here; sync_repo fills it).
   let checkout = null, repoName = '';
-  try { repoName = parseRepo(repo).full; if (!HOSTED) checkout = checkoutDir(repoName); } catch {}
-  const hosted = HOSTED && SUBSCRIPTION ? hostedAgent(claudeAuth.agentEnv(process.env), HOSTED.dir) : null;
+  try { repoName = parseRepo(repo).full; if (!limited) checkout = checkoutDir(repoName); } catch {}
+  // A member's Claude process gets their key and a home folder of its own: nothing of the owner's sign-in.
+  const own = member ? hostedAgent({ ...process.env, CLAUDE_CODE_OAUTH_TOKEN: '' }, member.dir) : null;
+  if (own) own.env.ANTHROPIC_API_KEY = claudeAuth.agentEnv({}).ANTHROPIC_API_KEY || '';
+  const hosted = own || (HOSTED && SUBSCRIPTION ? hostedAgent(claudeAuth.agentEnv(process.env), HOSTED.dir) : null);
   const cwd = hosted?.cwd || checkout || EMPTY_DIR;
   if (!HOSTED) mkdirSync(cwd, { recursive: true });
+  const note = () => (member ? memberNote(repoName) : HOSTED ? hostedNote(repoName) : '');
+  const offered = (d) => !limited || !HOSTED_TOOLS_OFF.has(d.name);
 
-  const ctx = { ...filesFor(chatId), send, repo: repoName, checkout, signal: abort.signal };
+  const ctx = { ...filesFor(`${member?.id || ''}:${chatId || ''}`), send, repo: repoName, checkout, signal: abort.signal };
   // The agent process gets one Claude credential (the method chosen in Settings) and no GitHub token at all:
   // GitHub calls happen in this process, through forRepo(), with the token of the account that owns the repo.
   const env = hosted?.env || claudeAuth.agentEnv(process.env);
@@ -618,21 +690,23 @@ async function chat(req, res) {
 
   // Any provider other than Claude runs on the generic tool loop in providers/, with the same tools, prompt and approval gate.
   // Hosted, a chat set to "Claude" runs through the AI Gateway unless the owner opted into their subscription.
-  const viaGateway = HOSTED && !SUBSCRIPTION && isClaude(provider);
+  const viaGateway = HOSTED && !SUBSCRIPTION && !member && isClaude(provider); // the gateway is the owner's bill
   if (viaGateway || !isClaude(provider)) {
-    const prompt = systemPrompt(repoName || repo, checkout, '', loopCtx) + (HOSTED ? hostedNote(repoName) : '');
+    const prompt = systemPrompt(repoName || repo, checkout, '', loopCtx) + note();
     try {
       await runProviderChat({
         providerId: viaGateway ? GATEWAY_ID : provider, model: viaGateway ? HOSTED.model : model, sessionId, autoApprove, repoName, checkout, send, signal: abort.signal, pending, mine,
         systemPrompt: prompt, content: buildPrompt(message, files, ctx.uploads), earlier: replayHistory(history),
-        defs: ghTools(ctx).filter((d) => !HOSTED || !HOSTED_TOOLS_OFF.has(d.name)), readNames: READ_NAMES, previewTools: PREVIEW_TOOLS, readOnly: READ_ONLY, trunc,
+        owner: String(member?.id || ''), defs: ghTools(ctx).filter(offered), readNames: READ_NAMES, previewTools: PREVIEW_TOOLS, readOnly: READ_ONLY, trunc,
         ensureSynced: async () => { if (!isSynced(repoName)) await syncCheckout(repoName, { onProgress: (text) => send({ type: 'progress', text }) }); },
       });
     } catch (e) { if (!abort.signal.aborted) send({ type: 'error', error: String(e.message || e) }); }
     return res.end();
   }
 
-  if (HOSTED && !SUBSCRIPTION.bin) { send({ type: 'error', error: NO_CLAUDE_CODE }); return res.end(); }
+  if (member && !own.env.ANTHROPIC_API_KEY) { send({ type: 'error', error: 'Add your own Anthropic API key in Settings to chat with Claude, or pick OpenAI or Gemini and add that key.' }); return res.end(); }
+  const claudeBin = HOSTED ? (SUBSCRIPTION?.bin || (member ? hostedClaude({ ...process.env, CLAUDE_CODE_OAUTH_TOKEN: 'present' }).bin : '')) : '';
+  if (HOSTED && !claudeBin) { send({ type: 'error', error: member ? 'Claude is not available on this deployment. Pick OpenAI or Gemini.' : NO_CLAUDE_CODE }); return res.end(); }
 
   // Read / Glob / Grep are allowed only inside the checkout. First use syncs the repo if this server has not yet.
   const guard = async (toolName, inp, toolUseId) => {
@@ -671,13 +745,13 @@ async function chat(req, res) {
         abortController: abort, env, cwd,
         model: chatModel(repoName) || undefined, // the planner defaults to the top model; Settings > Claude > Model overrides it
         resume,
-        systemPrompt: systemPrompt(repoName || repo, checkout, actor, loopCtx) + (HOSTED ? hostedNote(repoName) : ''),
-        mcpServers: { gh: makeServer(ctx) },
-        ...(HOSTED && { pathToClaudeCodeExecutable: SUBSCRIPTION.bin }),
+        systemPrompt: systemPrompt(repoName || repo, checkout, actor, loopCtx) + note(),
+        mcpServers: { gh: makeServer(ctx, offered) },
+        ...(HOSTED && { pathToClaudeCodeExecutable: claudeBin }),
         // Built-ins: read-only exploration only. No shell, no writes, no network, no subagents.
         // Hosted there is no checkout, so no file tools at all.
-        tools: HOSTED ? [] : ['Read', 'Glob', 'Grep'],
-        allowedTools: HOSTED ? READ_TOOLS.filter((t) => !BUILTIN_READS.has(t) && !HOSTED_TOOLS_OFF.has(t.replace('mcp__gh__', ''))) : READ_TOOLS,
+        tools: limited ? [] : ['Read', 'Glob', 'Grep'],
+        allowedTools: limited ? READ_TOOLS.filter((t) => !BUILTIN_READS.has(t) && !HOSTED_TOOLS_OFF.has(t.replace('mcp__gh__', ''))) : READ_TOOLS,
         disallowedTools: ['Bash', 'BashOutput', 'KillShell', 'Write', 'Edit', 'MultiEdit', 'NotebookEdit', 'WebFetch', 'WebSearch', 'Task', 'Agent', 'TodoWrite', 'Skill', 'SlashCommand', 'ExitPlanMode', 'EnterWorktree', 'ExitWorktree'],
         // No settings, CLAUDE.md, skills, hooks or MCP config are loaded from disk: the checkout is untrusted content.
         settingSources: [],
@@ -777,18 +851,19 @@ const q = (url, k) => url.searchParams.get(k);
 // Remote access settings change only from this computer: a remote session can neither widen nor re-key it.
 const localOnly = (req) => { if (isRemote(req, PORT)) throw new Error('Remote access can only be changed on the computer running gh-board.'); };
 // A sign-in changes the Claude login of this computer, so only someone at it may run or watch one.
+const memberStub = () => !!currentMember();
 const atThisComputer = (req) => { if (isRemote(req, PORT)) throw new Error('Claude sign-in only works on the computer running gh-board.'); };
 const routes = {
-  'GET /api/tunnel': (url, body, req) => (HOSTED ? { hosted: true } : tunnel.status({ reveal: !isRemote(req, PORT) })),
+  'GET /api/tunnel': (url, body, req) => (HOSTED || memberStub() ? { hosted: true } : tunnel.status({ reveal: !isRemote(req, PORT) })),
   'POST /api/tunnel/enable': (url, body, req) => { localOnly(req); if (body?.confirm !== true) throw new Error('Confirmation required: turning on remote access.'); return tunnel.enable(); },
   'POST /api/tunnel/disable': (url, body, req) => { localOnly(req); return tunnel.disable(); },
   'POST /api/tunnel/rotate': (url, body, req) => { localOnly(req); return tunnel.rotate(); },
   'GET /api/session': (url, body, req) => ({ signedIn: !!req.session, idleHours: IDLE_S / 3600, maxDays: MAX_S / 86400 }),
   'POST /api/session/logout': async (url, body, req) => { await sessions.signOut(req.session); req.endSession = true; return { ok: true }; },
-  'POST /api/session/logout-all': async (url, body, req) => { await sessions.signOutAll(); req.endSession = true; return { ok: true }; },
+  'POST /api/session/logout-all': async (url, body, req) => { await sessions.signOutAll(currentMember()?.id); req.endSession = true; return { ok: true }; },
   'GET /api/auth/status': () => authStatus(),
   // ?check=1 re-validates every token, so a revoked one shows as "needs attention".
-  'GET /api/auth/accounts': async (u) => ({ ...(q(u, 'check') ? await accounts.check() : await accounts.list()), deviceFlow: !!CLIENT_ID, device, readOnly: READ_ONLY }),
+  'GET /api/auth/accounts': async (u) => ({ ...(q(u, 'check') ? await accounts.check() : await accounts.list()), ...(currentMember() ? { deviceFlow: false, device: null } : { deviceFlow: !!CLIENT_ID, device }), readOnly: READ_ONLY }),
   'POST /api/auth/token': (u, b) => connectToken(b.token), // adds an account, or refreshes the token of the same login
   'POST /api/auth/device': () => deviceStart(),
   'POST /api/auth/logout': (u, b) => disconnect(b.login), // { login }; without one, the default account
@@ -801,9 +876,10 @@ const routes = {
   'GET /api/chat/tools': () => ({ mode: PLANNER ? 'planner' : 'classic', tools: ghTools({}).map((t) => t.name), readOnly: READ_ONLY }),
   'POST /api/settings/claude': (u, b) => ({ claude: claudeAuth.update({ ...(b.method !== undefined && { method: b.method, secret: b.secret }), ...(b.model !== undefined && { model: b.model }) }) }),
   'POST /api/settings/claude/remove': (u, b) => ({ claude: claudeAuth.remove(b.method) }),
-  'POST /api/settings/claude/test': () => claudeAuth.test({ runAgent: agentPing }),
+  // A member is tested only with their own API key (a free request): never through this computer's Claude sign-in.
+  'POST /api/settings/claude/test': () => (currentMember() && claudeAuth.status().method !== 'apikey' ? { ok: false, error: 'Save your Anthropic API key first.' } : claudeAuth.test(currentMember() ? {} : { runAgent: agentPing })),
   /* ---- /login ---- */
-  'GET /api/login/claude': async (u, b, req) => { if (HOSTED) return { hosted: true }; atThisComputer(req); return { ...login.state(), ...(q(u, 'check') && { session: await login.session() }) }; },
+  'GET /api/login/claude': async (u, b, req) => { if (HOSTED || memberStub()) return { hosted: true }; atThisComputer(req); return { ...login.state(), ...(q(u, 'check') && { session: await login.session() }) }; },
   'POST /api/login/claude/start': (u, b, req) => { atThisComputer(req); return login.start({ console: b.console === true }); },
   'POST /api/login/claude/code': (u, b, req) => { atThisComputer(req); return login.code(b.code); },
   'POST /api/login/claude/cancel': (u, b, req) => { atThisComputer(req); return login.cancel(); },
@@ -843,6 +919,7 @@ const routes = {
   /* ---- the runner: start / stop delivery ticks ---- */
   'GET /api/runner': (u) => runner.preflight(checkRepo(q(u, 'repo'))),
   'GET /api/runner/status': (u) => runner.status(checkRepo(q(u, 'repo'))),
+  'GET /api/runner/agents': () => ({ agents: runner.agents() }),
   'GET /api/runner/log': async (u) => { const repo = checkRepo(q(u, 'repo')); const ticks = await runner.history(repo); const id = q(u, 'tick') || ticks[0]; return { ticks, tick: id || null, events: id ? await runner.log(repo, id) : [] }; },
   'POST /api/runner/start': (u, b) => runner.start(checkRepo(b.repo), { mode: b.mode, confirm: b.confirm }),
   'POST /api/runner/setup': (u, b) => runner.setup(checkRepo(b.repo), { confirm: b.confirm }),
@@ -887,14 +964,56 @@ let applied = ''; // the stored entry this instance currently holds
 const sessions = createSessions({
   store: vault ? redisStore(async (args) => { vault.needDb(); return vault.command(args); }) : fileStore(join(DATA_DIR, '.sessions.json')),
   keys: () => [KEY, tunnel.key()],
+  userKey: users.sessionSecret,
 });
 async function useStored() {
-  const sealed = await vault.read();
-  if (sealed === applied) return;
+  const member = currentMember();
+  const sealed = await vault.read(member?.id);
+  if (sealed === (member ? member.applied : applied)) return;
   const state = sealed ? vault.open(sealed) : null;
   await accounts.restore(state?.accounts);
-  restoreProviders(state?.providers || BASE_PROVIDERS);
-  applied = sealed;
+  restoreProviders(state?.providers || (member ? { providers: {}, custom: [] } : BASE_PROVIDERS));
+  if (member) claudeAuth.restore(state?.claude);
+  remember(sealed);
+}
+const remember = (sealed) => { const member = currentMember(); if (member) member.applied = sealed; else applied = sealed; };
+async function saveStored() {
+  const sealed = vault.seal({ accounts: accounts.snapshot(), providers: snapshotProviders(), ...(currentMember() && { claude: claudeAuth.snapshot() }) });
+  await vault.write(sealed, currentMember()?.id);
+  remember(sealed);
+}
+
+/* ---- "Sign in with GitHub" (users.mjs) ---- */
+const STATE_COOKIE = 'ghbo';
+const stateCookie = (value, secure) => `${STATE_COOKIE}=${value}; HttpOnly; SameSite=Lax; Path=/auth/; Max-Age=${value ? 600 : 0}${secure ? '; Secure' : ''}`;
+async function githubSignIn(req, res, url, secure) {
+  const redirect = `${secure ? 'https' : 'http'}://${req.headers.host}/auth/github/callback`;
+  if (url.pathname === '/auth/github') {
+    const state = users.newState();
+    res.writeHead(302, { 'Set-Cookie': stateCookie(state, secure), Location: users.authorizeUrl(state, redirect), 'Cache-Control': 'no-store' });
+    return res.end();
+  }
+  const fail = (message) => locked(req, res, url, message, { github: true });
+  const given = url.searchParams.get('state') || '';
+  const kept = new RegExp(`(?:^|;\\s*)${STATE_COOKIE}=([A-Za-z0-9_-]+)`).exec(req.headers.cookie || '')?.[1] || '';
+  // The state ties the answer to the browser that asked, so nobody can sign another person in as themselves.
+  if (!users.sameState(given, kept)) return fail('That sign-in expired. Try again.');
+  try {
+    const { user, token } = await users.exchange(url.searchParams.get('code') || '', redirect);
+    if (users.isBlocked(user)) return fail('This account cannot use this board.');
+    if (!users.isOwner(user)) {
+      const member = users.member(user);
+      await scope.run({ member, user }, async () => {
+        if (vault) { vault.needDb(); await useStored(); }
+        await accounts.addToken(token, 'device');
+        if (vault) await saveStored();
+      });
+    }
+    const { token: session } = await sessions.signInUser(user);
+    // A page, not a redirect: the browser is still arriving from github.com, and would withhold a Strict cookie.
+    res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store', 'Set-Cookie': [sessionCookie(session, secure), stateCookie('', secure)] });
+    res.end('<!doctype html><meta charset="utf-8"><meta http-equiv="refresh" content="0;url=/"><title>Signed in</title><p><a href="/">Open the board</a></p>');
+  } catch (e) { fail(redact(e.message || e).replace(/[<>&]/g, '')); }
 }
 
 export async function handler(req, res) {
@@ -912,8 +1031,14 @@ export async function handler(req, res) {
   if (!allowed(req.headers.host) || (origin && !allowed(origin.replace(/^https?:\/\//, '')))) return json(res, 403, { error: 'Requests are only accepted from this app on localhost.' });
   if (key === 'GET /oauth/openrouter') return openrouterLanding(url, res);
   if (req.method === 'GET' && APP_FILES.has(url.pathname) && await serveBuilt(url.pathname, res)) return;
+  const who = { member: null, user: null, signedIn: false };
   if (KEY || isRemote(req, PORT)) {
     const secure = !!HOSTED || req.headers['x-forwarded-proto'] === 'https';
+    const page = { github: users.enabled };
+    if (users.enabled && req.method === 'GET' && (url.pathname === '/auth/github' || url.pathname === '/auth/github/callback')) {
+      try { return await githubSignIn(req, res, url, secure); }
+      catch (e) { return json(res, 500, { error: redact(e.message || e) }); }
+    }
     const form = key === 'POST /signin';
     // The hosted board takes the key only in a request body: an address can end up in history and logs.
     const given = String((form ? (await readForm(req)).get('key') : !HOSTED && url.searchParams.get('key')) || '').trim();
@@ -925,17 +1050,31 @@ export async function handler(req, res) {
           return res.end();
         }
         await sleep(700); // slows guessing
-        return locked(req, res, url, r.locked ? 'Too many attempts. Wait 15 minutes and try again.' : 'That key is not right.');
+        return locked(req, res, url, r.locked ? 'Too many attempts. Wait 15 minutes and try again.' : 'That key is not right.', page);
       }
       const token = readSessionCookie(req.headers.cookie);
-      if (!(await sessions.check(token, { touch: !req.headers['x-gh-background'] }))) return locked(req, res, url);
+      const session = await sessions.check(token, { touch: !req.headers['x-gh-background'] });
+      if (!session) return locked(req, res, url, users.enabled ? 'Sign in with GitHub, or enter the access key.' : undefined, page);
       req.session = token;
+      who.signedIn = true;
+      if (session !== true) {
+        if (users.isBlocked(session)) { await sessions.signOut(token); return locked(req, res, url, 'This account cannot use this board.', page); }
+        who.user = session;
+        if (!users.isOwner(session)) who.member = users.member(session);
+      }
     } catch (e) { return json(res, 500, { error: redact(e.message || e) }); }
   }
+  return scope.run(who, () => serve(req, res, url, key));
+}
+
+async function serve(req, res, url, key) {
+  const member = currentMember();
+  // Closed unless listed, so a new route is not open to members by accident.
+  if (member && url.pathname.startsWith('/api/') && !MEMBER_ROUTES.has(key)) return json(res, 403, { error: 'Only the owner of this board can do that.' });
   if (HOSTED) {
     const oidc = req.headers['x-vercel-oidc-token'];
     if (oidc) offerKey(GATEWAY_KEY_ENV, String(oidc));
-    if (localOnlyRoute(key)) return json(res, 403, { error: 'Not available on the hosted board. Do this on the board running on your computer, or set it in the Vercel environment variables.' });
+    if (localOnlyRoute(key) && !(member && key.startsWith('POST /api/settings/'))) return json(res, 403, { error: 'Not available on the hosted board. Do this on the board running on your computer, or set it in the Vercel environment variables.' });
   }
   try {
     // Pages and files do not need the database, so an outage cannot hide the UI.
@@ -962,23 +1101,20 @@ export async function handler(req, res) {
     }
     if (key === 'POST /api/chat') return await chat(req, res);
     if (routes[key]) {
-      const saves = !!vault && savesState(key);
+      const saves = !!vault && (savesState(key) || (!!member && /^POST \/api\/settings\/claude(\/remove)?$/.test(key)));
       if (saves) vault.needDb();
       const body = req.method === 'POST' ? await readBody(req) : undefined;
+      if (member) checkMemberBody(key, body);
       if (HOSTED && /^POST \/api\/providers\/(save|add)$/.test(key)) checkHostedProvider(body);
       const out = await routes[key](url, body, req);
-      if (saves) {
-        const sealed = vault.seal({ accounts: accounts.snapshot(), providers: snapshotProviders() });
-        await vault.write(sealed);
-        applied = sealed;
-      }
+      if (saves) await saveStored();
       if (req.endSession) res.setHeader('Set-Cookie', sessionCookie('', !!HOSTED || req.headers['x-forwarded-proto'] === 'https'));
       return json(res, 200, out);
     }
     if (req.method === 'GET' && !url.pathname.startsWith('/api/') && await serveBuilt(url.pathname, res)) return;
     json(res, 404, { error: 'not found' });
   } catch (e) {
-    if (vault && savesState(key)) applied = null; // memory may be ahead of the database: reload next time
+    if (vault && req.method === 'POST') remember(null); // memory may be ahead of the database: reload next time
     if (!res.headersSent) json(res, 500, { error: redact(e.message || e) });
     else res.end();
   }
@@ -996,4 +1132,4 @@ if (!HOSTED) http.createServer(handler).listen(PORT, HOST, () => {
 });
 
 // Stopping the server stops every delivery-loop session it started (whole process tree).
-for (const sig of ['SIGINT', 'SIGTERM', 'SIGBREAK']) process.on(sig, () => { runner.stopAll(); login.cancel(); setTimeout(() => process.exit(0), 300).unref(); });
+for (const sig of ['SIGINT', 'SIGTERM', 'SIGBREAK']) process.on(sig, () => { ownerRunner.stopAll(); login.cancel(); setTimeout(() => process.exit(0), 300).unref(); });

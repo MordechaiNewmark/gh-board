@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type HTMLAttributes } from "react";
-import { ChevronDownIcon, CircleAlertIcon, FileCode2Icon, FolderGit2Icon, InboxIcon, KanbanIcon, ListTreeIcon, LockIcon, MessageSquareIcon, PlusIcon, RefreshCwIcon, SearchIcon, SettingsIcon, ShieldCheckIcon, XIcon } from "lucide-react";
+import { ChevronDownIcon, CircleAlertIcon, CircleHelpIcon, FileCode2Icon, FolderGit2Icon, InboxIcon, KanbanIcon, ListTreeIcon, LockIcon, LogOutIcon, MessageSquareIcon, PlusIcon, RefreshCwIcon, SearchIcon, SettingsIcon, ShieldCheckIcon, XIcon } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Skeleton } from "@/components/ui/skeleton";
@@ -17,7 +17,10 @@ import { ChatControlsContext, ComposerFooter, ComposerModel, ComposerModes, useC
 import { SignInDialog, type SignInRequest } from "./chat/SignInDialog";
 import { OPENROUTER, takeOpenRouterCallback } from "./chat/login";
 import { refreshProviders } from "./settings/providers";
-import { ChatRuntimeProvider, chatCtx, setChatRepo } from "./chat/runtime";
+import { ChatRuntimeProvider, activateSession, chatCtx, setChatRepo, useChatSessions } from "./chat/runtime";
+import { SessionBar } from "./chat/SessionBar";
+import { AgentsBar } from "./loop/AgentsBar";
+import { Tour, tourDone } from "./Tour";
 import { Thread } from "./chat/thread";
 import { ToolCard } from "./chat/ToolCard";
 import { ToolGroup } from "./chat/ToolGroup";
@@ -49,7 +52,7 @@ const store = (key: string, value: string) => { try { localStorage.setItem(key, 
 
 /* Put text in the chat composer without depending on a specific assistant-ui runtime API. */
 function prefillChat(text: string) {
-  const el = document.querySelector<HTMLTextAreaElement>("#chat textarea");
+  const el = document.querySelector<HTMLTextAreaElement>("#chat [data-active-session] textarea");
   if (!el) return;
   Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")?.set?.call(el, text);
   el.dispatchEvent(new Event("input", { bubbles: true }));
@@ -177,9 +180,17 @@ export default function App() {
   }, []);
 
   // Keep the chat in sync with what the board is showing.
+  const chats = useChatSessions();
+  const [tour, setTour] = useState(() => !tourDone());
   useEffect(() => { setChatRepo(repo); chatCtx.autoApprove = autoApprove; chatCtx.onDone = () => { void load(repo); void loop.reloadData(true); }; }, [repo, autoApprove, load, loop.reloadData]);
 
   const pickRepo = (name: string) => { setPickingRepo(false); store("repo", name); setRepo(name); setFilter(""); setInboxSel(""); void load(name); };
+  // A chat session keeps its repo, so showing one brings the board to it.
+  const showSession = (key: number) => {
+    const next = chats.list.find((s) => s.key === key);
+    activateSession(key);
+    if (next?.repo && next.repo !== repo) pickRepo(next.repo);
+  };
   // The Loop board is the default wherever the delivery loop has tasks; the classic status:<Column> board stays one click away.
   const loopMode = boardMode === "loop" || (boardMode === "auto" && (loop.data?.cards.length ?? 0) > 0);
   const pickBoard = (m: "loop" | "classic") => { store("gh-board:board-mode", m); setBoardMode(m); };
@@ -268,7 +279,7 @@ export default function App() {
     if (view === "tree") return <Hierarchy prefix={current.prefix} issues={shown} filtered={filtered} onOpen={(n) => setTarget({ number: n })} onAddSub={(p) => setTarget({ number: null, parent: p })} />;
     if (loopMode) return (
       <div className="flex h-full min-h-0 flex-col">
-        <RunPanel repo={repo} loop={loop} onToast={toast} />
+        {!auth.member && <RunPanel repo={repo} loop={loop} onToast={toast} />}
         {loop.error && !loop.data && <div className="px-3 md:px-5"><Notice kind="bad">Could not load the loop state: {loop.error}</Notice></div>}
         <div className="min-h-0 flex-1">{loop.data ? <LoopBoard data={loop.data} filter={filter} onOpen={(n) => setTarget({ number: n })} onReview={review} onAsk={askChat} /> : !loop.error && <BoardSkeleton columns={["Blocked", "Ready", "Claimed", "In review", "Approved"]} />}</div>
       </div>
@@ -277,7 +288,7 @@ export default function App() {
   };
 
   return (
-    <ChatRuntimeProvider>
+    <>
       <div className="flex h-dvh flex-col bg-background" style={{ "--nav-w": `${nav.width}px`, "--chat-w": `${chatPane.width}px` } as CSSProperties}>
         <header className="flex shrink-0 flex-wrap items-center gap-x-4 gap-y-2 border-b bg-card px-3 pb-2 pt-[calc(0.5rem+env(safe-area-inset-top))] md:px-4">
           <div className="hidden items-center gap-2 text-[15px] font-semibold tracking-[-0.01em] md:flex">
@@ -313,6 +324,13 @@ export default function App() {
               ) : <><GithubIcon />Connect GitHub</>}
               {attention.length > 0 && <span aria-hidden title="An account needs attention" className="size-2 rounded-full bg-amber-500" />}
             </Button>
+            {auth.signedIn && (
+              <Button variant="ghost" size="sm" className="h-8 gap-1.5 px-2" title={auth.me ? `Signed in as ${auth.me}. Sign out` : "Sign out"} aria-label="Sign out"
+                onClick={() => { void api("/api/session/logout", {}).then(() => window.location.assign("/")).catch((e) => toast(errMsg(e), "error")); }}>
+                <LogOutIcon /><span className="hidden text-[13px] md:inline">Sign out</span>
+              </Button>
+            )}
+            <Button variant="ghost" size="icon-sm" className="size-8" aria-label="Walkthrough" title="Walkthrough" onClick={() => setTour(true)}><CircleHelpIcon /></Button>
             <Button variant="ghost" size="icon-sm" className="size-8" aria-label="Settings" title="Settings" onClick={() => setSettingsOpen(true)}><SettingsIcon /></Button>
           </div>
         </header>
@@ -420,9 +438,21 @@ export default function App() {
 
           <Splitter {...chatPane.handleProps} />
           <aside id="chat" aria-label="Claude chat" className={cn("min-h-0 flex-1 flex-col bg-background md:flex md:w-[min(var(--chat-w),45vw)] md:flex-none", chat ? "flex" : "hidden")}>
+            <SessionBar onShow={showSession} />
+            <AgentsBar onOpen={(name) => { const known = repos.find((r) => r.name.toLowerCase() === name.toLowerCase())?.name ?? name; pickRepo(known); setView("board"); }} />
             <div className="min-h-0 flex-1">
               <ChatControlsContext.Provider value={{ auth, actor, autoApprove, setAutoApprove, changeActor, changeClaudeModel, openSettings: () => setSettingsOpen(true), openSignIn: setSignIn, openGitHub: () => { setSignIn(null); setAuthOpen(true); } }}>
-                <Thread components={THREAD_COMPONENTS} autoFocus={!TOUCH} />
+                {/* Every session stays mounted, so a hidden one keeps streaming. */}
+                {chats.list.map((s) => {
+                  const on = s.key === chats.active;
+                  return (
+                    <ChatRuntimeProvider key={s.key} slot={s}>
+                      <div className={on ? "h-full" : "hidden"} data-active-session={on ? "" : undefined}>
+                        <Thread components={THREAD_COMPONENTS} autoFocus={on && !TOUCH} />
+                      </div>
+                    </ChatRuntimeProvider>
+                  );
+                })}
               </ChatControlsContext.Provider>
             </div>
           </aside>
@@ -445,7 +475,7 @@ export default function App() {
       </div>
 
       <AuthDialog open={authOpen} auth={auth} onOpenChange={setAuthOpen} onChanged={() => void boot()} />
-      <SettingsDialog open={settingsOpen} onOpenChange={setSettingsOpen} onChanged={() => void refreshAuth()} />
+      <SettingsDialog open={settingsOpen} member={auth.member} onOpenChange={setSettingsOpen} onChanged={() => void refreshAuth()} />
       <SignInDialog request={signIn} auth={auth} onChange={setSignIn} onGitHub={() => { setSignIn(null); setAuthOpen(true); }} onAuthChanged={() => void refreshAuth()} />
       {target && (
         <IssueDialog
@@ -458,7 +488,8 @@ export default function App() {
           onAttach={(n) => { setTarget(null); askChat(`Attach the file(s) to #${n}`); }}
         />
       )}
+      <Tour open={tour && booted} hosted={!!auth.hosted || !!auth.member} onClose={() => setTour(false)} />
       <Toaster toasts={toasts} onDismiss={dismiss} />
-    </ChatRuntimeProvider>
+    </>
   );
 }

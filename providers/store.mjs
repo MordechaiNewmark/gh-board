@@ -8,6 +8,7 @@ import { readFileSync, writeFileSync, renameSync, chmodSync, statSync, unlinkSyn
 import { randomBytes } from 'node:crypto';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { currentMember } from '../tenancy.mjs';
 import { BUILTIN, CLAUDE_ID, PRESETS, builtin, checkApiKey, checkBaseUrl, checkKeyEnv, checkLabel, checkModels, isKeyEnvName } from './registry.mjs';
 
 const ROOT = dirname(dirname(fileURLToPath(import.meta.url)));
@@ -35,7 +36,10 @@ export function initProviders({ env = process.env, file } = {}) {
   return [...envKeys.keys()];
 }
 
-export const providersFile = () => FILE;
+export const providersFile = () => currentMember()?.providersFile || FILE;
+// A member of a multi-user board never gets a key or an address from the owner's environment.
+const envKey = (name) => (currentMember() ? undefined : envKeys.get(name));
+const envUrl = (id) => (currentMember() ? undefined : envUrls.get(id));
 
 /** A short-lived key the platform hands over per request. A key set by the user wins. */
 const offered = new Set();
@@ -50,7 +54,7 @@ const blank = () => ({ version: 1, providers: {}, custom: [] });
 
 function load() {
   let text;
-  try { text = readFileSync(FILE, 'utf8'); } catch (e) { if (e.code === 'ENOENT') return blank(); throw new Error(`Cannot read the provider settings file: ${e.code || 'error'}`); }
+  try { text = readFileSync(providersFile(), 'utf8'); } catch (e) { if (e.code === 'ENOENT') return blank(); throw new Error(`Cannot read the provider settings file: ${e.code || 'error'}`); }
   try {
     const j = JSON.parse(text);
     return { version: 1, providers: j.providers && typeof j.providers === 'object' ? j.providers : {}, custom: Array.isArray(j.custom) ? j.custom.filter((c) => c && typeof c.id === 'string') : [] };
@@ -59,18 +63,19 @@ function load() {
 
 function persist(state) {
   // Write to a temp file that is owner-only from the first byte, then swap it in.
-  const tmp = `${FILE}.${process.pid}.${randomBytes(4).toString('hex')}.tmp`;
+  const file = providersFile();
+  const tmp = `${file}.${process.pid}.${randomBytes(4).toString('hex')}.tmp`;
   try {
     writeFileSync(tmp, `${JSON.stringify(state, null, 2)}\n`, { mode: 0o600, flag: 'wx' });
-    renameSync(tmp, FILE);
+    renameSync(tmp, file);
   } catch (e) { try { unlinkSync(tmp); } catch {} throw new Error(`Cannot save provider settings: ${e.code || 'error'}`); }
-  try { chmodSync(FILE, 0o600); } catch {}
+  try { chmodSync(file, 0o600); } catch {}
 }
 
 /** POSIX only: true when group or others can read the settings file. */
 export function fileTooOpen() {
   if (process.platform === 'win32') return false;
-  try { return (statSync(FILE).mode & 0o077) !== 0; } catch { return false; }
+  try { return (statSync(providersFile()).mode & 0o077) !== 0; } catch { return false; }
 }
 
 /** The saved settings, keys included: server-side only (the hosted board encrypts this into its database). */
@@ -93,7 +98,7 @@ function merged(state) {
     if (b.kind === 'claude-agent-sdk') { out.push({ ...b, builtin: true, enabled: true }); continue; }
     out.push({
       id: b.id, label: b.label, kind: b.kind, builtin: true, needsKey: b.needsKey, keyUrl: b.keyUrl,
-      baseUrlDefault: b.baseUrl, baseUrl: s.baseUrl || envUrls.get(b.id) || b.baseUrl, baseUrlSource: s.baseUrl ? 'saved' : envUrls.has(b.id) ? `env:${b.baseUrlEnv}` : 'default',
+      baseUrlDefault: b.baseUrl, baseUrl: s.baseUrl || envUrl(b.id) || b.baseUrl, baseUrlSource: s.baseUrl ? 'saved' : envUrl(b.id) ? `env:${b.baseUrlEnv}` : 'default',
       models: Array.isArray(s.models) && s.models.length ? s.models : b.models,
       enabled: s.enabled !== false, savedKey: s.apiKey || '', keyEnv: b.keyEnv,
     });
@@ -110,7 +115,7 @@ function merged(state) {
 
 function keyOf(p) {
   if (p.savedKey) return { key: p.savedKey, source: 'saved' };
-  for (const name of p.keyEnv || []) if (envKeys.has(name)) return { key: envKeys.get(name), source: `env:${name}` };
+  for (const name of p.keyEnv || []) if (envKey(name)) return { key: envKey(name), source: `env:${name}` };
   return { key: '', source: null };
 }
 
@@ -178,8 +183,8 @@ export function saveProvider(id, patch = {}) {
     const raw = String(patch.baseUrl ?? '').trim();
     // A saved key belongs to the server it was entered for: pointing the provider elsewhere forgets it.
     const origin = (u) => { try { return new URL(u).origin; } catch { return ''; } };
-    const before = target.baseUrl || (b ? envUrls.get(id) || b.baseUrl : '');
-    const after = raw ? origin(checkBaseUrl(raw).url) : origin(b ? envUrls.get(id) || b.baseUrl : '');
+    const before = target.baseUrl || (b ? envUrl(id) || b.baseUrl : '');
+    const after = raw ? origin(checkBaseUrl(raw).url) : origin(b ? envUrl(id) || b.baseUrl : '');
     if (origin(before) !== after && !String(patch.apiKey ?? '').trim()) delete target.apiKey;
     if (b && (!raw || checkBaseUrl(raw).url === b.baseUrl)) delete target.baseUrl;
     else target.baseUrl = checkBaseUrl(raw).url;

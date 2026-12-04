@@ -432,6 +432,21 @@ Every run needs an approval card, and "Auto-approve writes" does not cover it. A
 per-skill pattern before anything starts (`runner/command.mjs`, `RUNNABLE_SKILLS`). Progress streams into the chat; stopping
 the chat stops the run.
 
+## Several sessions, and a main agent
+
+The chat pane holds up to four sessions. Each has its own conversation and repo and keeps running while another is on
+screen; showing a session brings the board to its repo. Provider and Auto-approve apply to all of them.
+
+A planner chat can act as a main agent. `dispatch_agents` starts one delivery-loop session per repo and returns,
+`agent_status` reports on them (and can wait for the next one to finish), and `stop_agent` stops one. Each is an ordinary
+runner session: same sandbox, daily cap and one run per repo, up to `RUNNER_MAX_REPOS` (default 4) at once, never
+merging. The dispatch needs an approval card listing every task, even with Auto-approve. Dispatched agents keep running
+if the chat is stopped or closed; stop them from each repo's Run panel or by asking the chat. Running several at once
+spends your Claude usage correspondingly faster.
+
+Above the chat, an agents list shows every repo with a run: working, needs you (failed or escalated), or done and not yet
+opened. Selecting one opens that repo's board. The list is held in memory and starts empty after a restart.
+
 ## Remote access (Settings > Remote access)
 
 `tunnel.mjs` publishes the board to your tailnet with `tailscale serve` on HTTPS port 8443. The server stays bound to
@@ -469,6 +484,26 @@ a scratch home folder, none of the project's other secrets, and no file or shell
 from the browser, as above. Anyone who can sign in to the board spends your subscription, so
 this is for a board only you use: Anthropic does not allow offering your subscription to other people. Remove the token
 to go back to AI Gateway.
+
+## Multiple users (opt-in)
+
+Set all three, then restart or redeploy:
+
+- `GITHUB_CLIENT_ID` and `GITHUB_CLIENT_SECRET`: a GitHub OAuth app whose callback URL is
+  `https://<the board's address>/auth/github/callback`.
+- `OWNER_GITHUB_LOGIN`: your GitHub username.
+
+The sign-in page then offers **Sign in with GitHub** to anyone with a GitHub account; there is no invite list.
+`BLOCKED_GITHUB_LOGINS` (comma separated) shuts out particular accounts. The access key still signs in as the owner.
+
+The owner keeps the whole board. Everyone else is a member, with their own GitHub token (from the sign-in, scope
+`repo read:org`), OpenAI or Gemini keys, Anthropic API key and chats, stored under `.users/<GitHub id>` locally or in
+their own encrypted database entry when hosted. A member never gets the owner's tokens, keys, Claude sign-in or AI
+Gateway, a local checkout, the delivery loop, remote access settings, or a custom provider address. Members may only call
+the routes listed in `users.mjs`.
+
+Know before turning it on: anyone can create an account and use your server's time and bandwidth, and whoever runs the
+board can technically read the tokens members save on it.
 
 ## Sign-in sessions
 

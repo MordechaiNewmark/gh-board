@@ -42,7 +42,7 @@ export function createVault(secret, env = process.env) {
   return {
     configured, seal, open, needDb, command,
     /** The stored entry as sealed text, or ''. */
-    read: async () => (configured ? String((await command(['GET', ENTRY])) || '') : ''),
-    write: async (sealed) => { needDb(); await command(['SET', ENTRY, sealed]); },
+    read: async (user) => (configured ? String((await command(['GET', user ? `${ENTRY}:u:${user}` : ENTRY])) || '') : ''),
+    write: async (sealed, user) => { needDb(); await command(['SET', user ? `${ENTRY}:u:${user}` : ENTRY, sealed]); },
   };
 }

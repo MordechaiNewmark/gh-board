@@ -71,11 +71,17 @@ export function checkHostedProvider(body = {}) {
   if (u.protocol !== 'https:' || PRIVATE_HOST.test(u.hostname)) throw new Error('On the hosted board the base URL must be a public https:// address.');
 }
 
-export const HOSTED_TOOLS_OFF = new Set(['sync_repo', 'run_loop_skill']);
+export const HOSTED_TOOLS_OFF = new Set(['sync_repo', 'run_loop_skill', 'dispatch_agents', 'agent_status', 'stop_agent']);
+
+export const memberNote = (repo) => `
+
+# You are helping a member of a shared board (overrides anything above that says otherwise)
+- ${repo ? `The selected repo is ${repo}.` : 'No repo is selected; ask the user to pick one.'} There is no local checkout, and sync_repo, Read, Glob and Grep do not exist here. Read code with list_tree, read_file and search_code.
+- The delivery loop runs only for the owner of this board: run_loop_skill, dispatch_agents, agent_status and stop_agent do not exist. Help with reviewing, writing, updating, closing and analysing issues.`;
 
 export const hostedNote = (repo) => `
 
 # This is the hosted board (overrides anything above that says otherwise)
 - ${repo ? `The selected repo is ${repo}.` : 'No repo is selected; ask the user to pick one.'} There is no local checkout, and sync_repo, Read, Glob and Grep do not exist here. Read code with list_tree, read_file and search_code.
-- The delivery loop cannot run here and run_loop_skill does not exist. Help with reviewing, writing, updating, closing and analysing issues; for loop runs, tell the user to use the board on their computer.
+- The delivery loop cannot run here and run_loop_skill, dispatch_agents, agent_status and stop_agent do not exist. Help with reviewing, writing, updating, closing and analysing issues; for loop runs, tell the user to use the board on their computer.
 - The user can drive that board, loop included, from a phone or another computer: this already exists. On the computer running gh-board, turn on Settings > Remote access (needs Tailscale) and open the private link it gives. The computer must stay on and awake. This hosted board cannot connect to it itself.`;

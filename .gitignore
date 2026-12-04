@@ -1,4 +1,5 @@
 .env
+.users/
 .gh-token
 .gh-accounts.json*
 .claude-auth.json*

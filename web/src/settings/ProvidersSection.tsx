@@ -83,7 +83,7 @@ function TestLine({ result, busy }: { result: TestResult | null; busy: boolean }
     : <p role="alert" className="flex items-start gap-1.5 rounded-md border border-destructive/40 bg-destructive/10 px-2.5 py-2 text-xs leading-snug text-destructive"><CircleAlertIcon aria-hidden className="mt-px size-3.5 shrink-0" /><span className="min-w-0 break-words">{result.message}</span></p>;
 }
 
-function ProviderCard({ p }: { p: Provider }) {
+function ProviderCard({ p, member }: { p: Provider; member?: boolean }) {
   const uid = useId();
   const [open, setOpen] = useState(p.status !== "ready" && p.status !== "off" && !p.builtin);
   const [key, setKey] = useState("");
@@ -144,19 +144,20 @@ function ProviderCard({ p }: { p: Provider }) {
         <form id={`${uid}-body`} onSubmit={onSave} className="flex flex-col gap-3.5 border-t px-3 pb-3 pt-3 sm:pl-[2.6rem]">
           <Field label={p.needsKey ? "API key" : "API key (optional)"} htmlFor={`${uid}-key`}
             hint={<>
-              {p.keySource === "saved" && <>A key is saved on this computer ({p.keyTail}). It is never shown again; paste a new one to replace it.{" "}<button type="button" className="font-medium text-foreground underline underline-offset-2" onClick={onClearKey}>Remove saved key</button></>}
+              {p.keySource === "saved" && <>A key is saved {member ? "for you" : "on this computer"} ({p.keyTail}). It is never shown again; paste a new one to replace it.{" "}<button type="button" className="font-medium text-foreground underline underline-offset-2" onClick={onClearKey}>Remove saved key</button></>}
               {envName && <>Using <code className="rounded bg-secondary px-1 font-mono text-foreground">{envName}</code> from the environment. A key saved here takes priority.</>}
-              {!p.hasKey && (p.needsKey ? <>Stored only on the computer running gh-board, never sent to the browser.{p.keyEnv?.length ? <> Or set <code className="rounded bg-secondary px-1 font-mono text-foreground">{p.keyEnv[0]}</code> in <code className="font-mono">.env</code>.</> : null}</> : "Local servers such as Ollama and LM Studio do not need one.")}
+              {!p.hasKey && member && "Stored on the board's server, never sent to the browser."}
+              {!p.hasKey && !member && (p.needsKey ? <>Stored only on the computer running gh-board, never sent to the browser.{p.keyEnv?.length ? <> Or set <code className="rounded bg-secondary px-1 font-mono text-foreground">{p.keyEnv[0]}</code> in <code className="font-mono">.env</code>.</> : null}</> : "Local servers such as Ollama and LM Studio do not need one.")}
               {p.keyUrl && !p.hasKey && <>{" "}<a className="font-medium text-brand underline underline-offset-2" href={p.keyUrl} target="_blank" rel="noopener noreferrer">Get a key</a></>}
             </>}>
             <Input id={`${uid}-key`} name={`provider-key-${uid}`} {...secretProps} className="font-mono" placeholder={p.hasKey ? `${p.keyTail}  (paste to replace)` : "Paste the API key"} value={key} onChange={(e) => setKey(e.target.value)} />
           </Field>
 
-          <Field label={p.builtin ? "Base URL (advanced)" : "Base URL"} htmlFor={`${uid}-url`}
+          {!member && <Field label={p.builtin ? "Base URL (advanced)" : "Base URL"} htmlFor={`${uid}-url`}
             hint={p.builtin && p.baseUrlSource !== "default" ? <>Overridden{p.baseUrlSource?.startsWith("env:") ? ` by ${p.baseUrlSource.slice(4)}` : ""}. Default: <span className="font-mono">{p.baseUrlDefault}</span>.{" "}{p.baseUrlSource === "saved" && <button type="button" className="font-medium text-foreground underline underline-offset-2" onClick={() => setBaseUrl("")}>Use the default</button>}</> : undefined}>
             <Input id={`${uid}-url`} name={`provider-url-${uid}`} type="url" inputMode="url" {...plainProps} className="font-mono text-[12.5px] md:text-[12.5px]" placeholder={p.baseUrlDefault ?? "https://api.example.com/v1"} value={shownUrl} onChange={(e) => setBaseUrl(e.target.value)} />
             {baseUrl === null && p.warnings.map((w) => <Warn key={w}>{w}</Warn>)}
-          </Field>
+          </Field>}
 
           <Field label="Models" htmlFor={`${uid}-model`} hint="Model ids exactly as the provider names them. These appear in the chat's model picker. Use a model that supports tool calling.">
             <ModelList id={`${uid}-model`} models={shownModels} onChange={setModels} suggestions={suggestions} />
@@ -224,7 +225,7 @@ function AddCustom({ presets, onDone }: { presets: Preset[]; onDone: () => void 
   );
 }
 
-export function ProvidersSection() {
+export function ProvidersSection({ member }: { member?: boolean }) {
   const { view, error, loading } = useProviders();
   const [adding, setAdding] = useState(false);
   const claude = view?.providers.find((p) => p.kind === "claude-agent-sdk");
@@ -253,15 +254,15 @@ export function ProvidersSection() {
             </span>
           </li>
         )}
-        {rest.map((p) => <ProviderCard key={p.id} p={p} />)}
+        {rest.map((p) => <ProviderCard key={p.id} p={p} member={member} />)}
       </ul>
 
-      {adding
+      {member ? null : adding
         ? <AddCustom presets={view?.presets ?? []} onDone={() => setAdding(false)} />
         : <Button type="button" variant="outline" size="sm" className="self-start" onClick={() => setAdding(true)} disabled={!view}><PlusIcon />Add custom provider</Button>}
 
       <p className="text-xs leading-relaxed text-muted-foreground">
-        Keys are kept in <code className="rounded bg-secondary px-1 font-mono text-foreground">.providers.json</code> next to the server (owner-only, git-ignored) and are sent only to their own provider. With a non-Claude provider, your prompts, issue text and the repo files the model reads go to that provider.
+        {member ? "Your keys are sent only to their own provider." : <>Keys are kept in <code className="rounded bg-secondary px-1 font-mono text-foreground">.providers.json</code> next to the server (owner-only, git-ignored) and are sent only to their own provider.</>} With a non-Claude provider, your prompts, issue text and the repo files the model reads go to that provider.
       </p>
     </section>
   );

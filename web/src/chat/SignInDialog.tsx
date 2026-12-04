@@ -39,7 +39,7 @@ function ClaudeSignIn({ auth, onAuthChanged }: Pick<Props, "auth" | "onAuthChang
   const { busy, error, run } = useAction();
   const check = () => api<Flow>("/api/login/claude?check=1").then(setFlow);
 
-  useEffect(() => { if (!auth.hosted) void run("check", check); }, [auth.hosted]);
+  useEffect(() => { if (!auth.hosted && !auth.member) void run("check", check); }, [auth.hosted, auth.member]);
   // While the browser sign-in is open, watch for it to finish.
   const pending = flow?.status === "pending";
   useEffect(() => {
@@ -54,6 +54,8 @@ function ClaudeSignIn({ auth, onAuthChanged }: Pick<Props, "auth" | "onAuthChang
     }, 2000);
     return () => window.clearInterval(t);
   }, [pending]);
+
+  if (auth.member) return <Note>Claude chat uses your own Anthropic API key. Add it in Settings, under Claude. You can also sign in to OpenAI or Google Gemini here.</Note>;
 
   if (auth.hosted) return (
     <div className="flex flex-col gap-2">
@@ -168,7 +170,7 @@ function OpenRouterSignIn({ p, hosted, onDone }: { p?: Provider; hosted?: boolea
 export function SignInDialog({ request, auth, onChange, onGitHub, onAuthChanged }: Props) {
   const { view } = useProviders();
   const target = request?.target ?? "";
-  const targets = loginTargets(view);
+  const targets = loginTargets(view).filter((t) => !auth.member || t.id !== OPENROUTER);
   const p = view?.providers.find((x) => (target === OPENROUTER ? isOpenRouter(x) : x.id === target));
   const done = () => onChange(null);
   return (

@@ -10,7 +10,7 @@ import { Label } from "@/components/ui/label";
 import { cn } from "@/lib/utils";
 import { api, errMsg, type ClaudeMethod, type ClaudeSettings } from "@/lib/api";
 
-type Props = { open: boolean; onOpenChange: (open: boolean) => void; onChanged: () => void };
+type Props = { open: boolean; member?: boolean; onOpenChange: (open: boolean) => void; onChanged: () => void };
 type TestResult = { ok: boolean; detail?: string; error?: string };
 
 const METHODS: { id: ClaudeMethod; title: string; body: string; placeholder?: string }[] = [
@@ -22,7 +22,7 @@ const SOURCE = { saved: "chosen here", env: "from .env", default: "default" } as
 const code = (text: string) => text.split("`").map((part, i) => (i % 2 ? <code key={i} className="rounded bg-secondary px-1 font-mono text-foreground">{part}</code> : part));
 
 /** Settings: how the chat authenticates to Claude, and which model it uses. Secrets are write-only from here. */
-export function SettingsDialog({ open, onOpenChange, onChanged }: Props) {
+export function SettingsDialog({ open, member, onOpenChange, onChanged }: Props) {
   const [cfg, setCfg] = useState<ClaudeSettings | null>(null);
   const [method, setMethod] = useState<ClaudeMethod>("login");
   const [secret, setSecret] = useState("");
@@ -31,7 +31,7 @@ export function SettingsDialog({ open, onOpenChange, onChanged }: Props) {
   const [error, setError] = useState("");
   const [result, setResult] = useState<TestResult | null>(null);
 
-  const adopt = (c: ClaudeSettings) => { setCfg(c); setMethod(c.method); setModel(c.model); setSecret(""); };
+  const adopt = (c: ClaudeSettings) => { setCfg(c); setMethod(member ? "apikey" : c.method); setModel(c.model); setSecret(""); };
   useEffect(() => {
     if (!open) { setSecret(""); setError(""); setResult(null); setBusy(""); return; }
     let live = true;
@@ -73,13 +73,13 @@ export function SettingsDialog({ open, onOpenChange, onChanged }: Props) {
       <DialogContent className="scroll-thin max-h-[92dvh] gap-5 overflow-y-auto rounded-xl sm:max-w-2xl" onOpenAutoFocus={(e) => e.preventDefault()}>
         <DialogHeader>
           <DialogTitle className="text-base">Settings</DialogTitle>
-          <DialogDescription>How the chat signs in to Claude. Keys and tokens are saved only on the computer running gh-board and are never shown again.</DialogDescription>
+          <DialogDescription>{member ? "Your own keys, for your own chats. They are stored on the board's server and are never shown again." : "How the chat signs in to Claude. Keys and tokens are saved only on the computer running gh-board and are never shown again."}</DialogDescription>
         </DialogHeader>
 
         <form className="flex flex-col gap-4" onSubmit={(e) => { e.preventDefault(); void save(); }}>
           <div className="flex items-baseline justify-between gap-3">
             <h3 className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">Claude</h3>
-            {cfg && (
+            {cfg && !(member && cfg.method !== "apikey") && (
               <p className="min-w-0 truncate text-xs text-muted-foreground">
                 Active: <span className="font-medium text-foreground">{cfg.label}</span>{cfg.tail && <span className="font-mono"> {cfg.tail}</span>} · {SOURCE[cfg.source]}
               </p>
@@ -87,7 +87,7 @@ export function SettingsDialog({ open, onOpenChange, onChanged }: Props) {
           </div>
 
           <div role="radiogroup" aria-label="Claude sign-in method" className="divide-y overflow-hidden rounded-lg border bg-muted/50">
-            {METHODS.map((m) => {
+            {METHODS.filter((m) => !member || m.id === "apikey").map((m) => {
               const on = method === m.id;
               const tail = m.id !== "login" && cfg ? cfg.saved[m.id] : null;
               const env = m.id !== "login" && !!cfg?.env[m.id];
@@ -151,11 +151,13 @@ export function SettingsDialog({ open, onOpenChange, onChanged }: Props) {
           </DialogFooter>
         </form>
         <div className="border-t pt-4">
-          <ProvidersSection />
+          <ProvidersSection member={member} />
         </div>
-        <div className="border-t pt-4">
-          <TunnelSection open={open} />
-        </div>
+        {!member && (
+          <div className="border-t pt-4">
+            <TunnelSection open={open} />
+          </div>
+        )}
         <SessionSection open={open} />
       </DialogContent>
     </Dialog>

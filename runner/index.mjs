@@ -27,7 +27,7 @@ export function limits(env = process.env) {
     dailyTicks: num(env.RUNNER_DAILY_TICKS, 40), // ticks per repo per UTC day
     intervalMs: num(env.RUNNER_INTERVAL_S, 120) * 1000, // pause between ticks in continuous mode
     idleMaxMs: num(env.RUNNER_IDLE_MAX_S, 1800) * 1000, // back off to this when ticks find nothing to do
-    maxRepos: num(env.RUNNER_MAX_REPOS, 2), // repos running at the same time
+    maxRepos: num(env.RUNNER_MAX_REPOS, 4), // repos running at the same time
     budgetUsd: num(env.RUNNER_TICK_BUDGET_USD, 0), // --max-budget-usd per tick (API billing); 0 = not passed
     parallelMax: 16,
   };
@@ -83,7 +83,7 @@ export function createRunner({ dataDir, workRoot, runsRoot, accounts, claudeAuth
   }
 
   function pub(key, repo) {
-    const s = state(key); const c = cfg(key); const d = day(key);
+    const s = state(key); s.repo = repo; const c = cfg(key); const d = day(key);
     const t = s.tick;
     return {
       repo, status: s.status, mode: s.mode, pausing: s.paused && s.status === 'running', autonomy: c.autonomy, parallel: c.parallel, readOnly,
@@ -422,7 +422,15 @@ export function createRunner({ dataDir, workRoot, runsRoot, accounts, claudeAuth
 
   const status = (repo) => { const { full, key } = parseRepo(repo); return pub(key, full); };
   const anyActive = () => [...live.values()].some(active);
+  /** Every repo with a run now or since the server started, for the agents list. */
+  const agents = () => [...live.entries()].filter(([, s]) => active(s) || s.lastTick || s.lastError).map(([key, s]) => {
+    const t = s.lastTick;
+    const problem = active(s) || t?.stopped ? '' : s.lastError || (t && !t.ok ? t.error : t?.did.escalation ? 'Escalated a task to you.' : '');
+    return { repo: s.repo || key, status: s.status, activity: s.tick?.activity || '', endedAt: active(s) ? '' : t?.endedAt || '', problem };
+  });
+  /** Repos (lowercase owner/name) with a run in progress. */
+  const activeRepos = () => [...live.entries()].filter(([, s]) => active(s)).map(([key]) => key);
   process.once('exit', () => { for (const s of live.values()) killTree(s.child); });
 
-  return { start, stop, stopAll, pause, resume, setup, runSkill, setAutonomy, status, preflight, readiness: repoReadiness, readerFor, modulesOf, modelChoice, setModelChoice, testModels, history, log, anyActive, workspaces, limits: lim };
+  return { start, stop, stopAll, pause, resume, setup, runSkill, setAutonomy, status, preflight, readiness: repoReadiness, readerFor, modulesOf, modelChoice, setModelChoice, testModels, history, log, anyActive, agents, activeRepos, workspaces, limits: lim };
 }

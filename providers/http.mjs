@@ -104,6 +104,10 @@ export async function* sse(res, { signal, provider } = {}) {
   const dec = new TextDecoder();
   let buf = '';
   const idle = IDLE_MS();
+  // fetch() can lose its hold on the abort signal once the headers have arrived (the link is garbage-collected), and
+  // then Stop would leave the model generating. Cancel the body here instead.
+  const stop = () => { reader.cancel(signal.reason).catch(() => {}); };
+  signal?.addEventListener('abort', stop, { once: true });
   try {
     for (;;) {
       let timer;
@@ -112,6 +116,7 @@ export async function* sse(res, { signal, provider } = {}) {
       try { chunk = await Promise.race([reader.read(), timeout]); }
       catch (e) { if (e instanceof ProviderError) throw e; throw networkError(provider || { label: 'The provider', baseUrl: '' }, e, signal); }
       finally { clearTimeout(timer); }
+      if (signal?.aborted) throw networkError(provider || { label: 'The provider', baseUrl: '' }, signal.reason, signal);
       if (chunk.done) break;
       buf += dec.decode(chunk.value, { stream: true });
       let m;
@@ -124,5 +129,5 @@ export async function* sse(res, { signal, provider } = {}) {
     }
     const data = buf.split(/\r?\n/).filter((l) => l.startsWith('data:')).map((l) => l.slice(5).replace(/^ /, '')).join('\n');
     if (data) yield data;
-  } finally { reader.cancel().catch(() => {}); }
+  } finally { signal?.removeEventListener('abort', stop); reader.cancel().catch(() => {}); }
 }

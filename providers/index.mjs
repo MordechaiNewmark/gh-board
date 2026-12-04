@@ -100,7 +100,7 @@ export const _sessions = sessions; // for tests
  */
 export async function runProviderChat({
   providerId, model, sessionId, autoApprove,
-  repoName, checkout, systemPrompt, content, earlier,
+  repoName, checkout, systemPrompt, content, earlier, owner = '',
   defs, readNames, previewTools, readOnly, trunc,
   ensureSynced, send, signal, pending, mine,
 }) {
@@ -115,7 +115,7 @@ export async function runProviderChat({
     return;
   }
 
-  const { id, session } = openSession(sessionId, String(repoName || '').toLowerCase());
+  const { id, session } = openSession(sessionId, `${owner}|${String(repoName || '').toLowerCase()}`);
   if (session.busy) { send({ type: 'error', error: 'This conversation is still running. Stop it first.' }); return; }
   session.busy = true;
   send({ type: 'session', sessionId: id });
@@ -133,7 +133,7 @@ export async function runProviderChat({
       send({ type: 'approval', id: '', blocked: true, toolUseId: callId, tool: tool.name, input: preview });
       return { allow: false, message: 'Blocked: this server is in read-only mode (READ_ONLY=1). Do not retry; present the proposal in chat instead.' };
     }
-    if (autoApprove && tool.name !== 'run_loop_skill') return { allow: true };
+    if (autoApprove && !['run_loop_skill', 'dispatch_agents'].includes(tool.name)) return { allow: true };
     const approvalId = randomUUID();
     mine.add(approvalId);
     send({ type: 'approval', id: approvalId, toolUseId: callId, tool: tool.name, input: preview });

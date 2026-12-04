@@ -1,6 +1,6 @@
 import { useEffect, useSyncExternalStore } from "react";
 import { api, errMsg } from "@/lib/api";
-import { chatCtx } from "@/chat/runtime";
+import { chatCtx, resetBackendSessions } from "@/chat/runtime";
 
 /* What the server tells the browser about a provider. It never includes a key: only whether one is set, its masked tail and where it came from. */
 export type ProviderKind = "claude-agent-sdk" | "openai" | "gemini" | "openai-compatible";
@@ -58,7 +58,7 @@ pushToChat();
 export function selectModel(provider: string, model = "") {
   if (provider === selection.provider && model === selection.model) return;
   // History lives with the backend that produced it: Claude's in the Agent SDK, everyone else's in the server's provider sessions.
-  if ((provider === CLAUDE) !== (selection.provider === CLAUDE)) chatCtx.sessionId = null;
+  if ((provider === CLAUDE) !== (selection.provider === CLAUDE)) resetBackendSessions();
   selection = { provider, model };
   write(P_KEY, provider);
   if (provider !== CLAUDE && model) write(mKey(provider), model);

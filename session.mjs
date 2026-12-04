@@ -59,7 +59,7 @@ export const redisStore = (command) => ({
 });
 
 /** @param {{ store: ReturnType<typeof fileStore>, keys: () => string[], now?: () => number }} o  keys = the access keys valid right now */
-export function createSessions({ store, keys, now = Date.now }) {
+export function createSessions({ store, keys, userKey = () => '', now = Date.now }) {
   const seconds = () => Math.floor(now() / 1000);
   const valid = () => keys().filter(Boolean);
   const mark = (key) => sha(`session-key:${key}`).toString('hex').slice(0, 32);
@@ -78,7 +78,15 @@ export function createSessions({ store, keys, now = Date.now }) {
     return { token };
   }
 
-  /** Is this session still good? `touch` counts the request as use (background refreshes do not). */
+  /** A session for someone who proved who they are another way (GitHub sign-in). */
+  async function signInUser(user) {
+    const token = randomBytes(32).toString('base64url');
+    const [epoch, mine] = await store.get([entry('epoch'), entry(`epoch:${user.id}`)]);
+    await store.set(sessionEntry(token), JSON.stringify({ c: seconds(), s: seconds(), k: mark(userKey()), e: epoch || '0', u: { id: user.id, login: user.login }, ue: mine || '0' }), IDLE_S);
+    return { token };
+  }
+
+  /** Is this session still good? Resolves to false, true, or the GitHub user it belongs to. `touch` counts the request as use (background refreshes do not). */
   async function check(token, { touch = true } = {}) {
     if (!token) return false;
     const id = sessionEntry(token);
@@ -86,13 +94,17 @@ export function createSessions({ store, keys, now = Date.now }) {
     if (!raw) return false;
     let r; try { r = JSON.parse(raw); } catch { return false; }
     const t = seconds();
-    if (!(t - r.c < MAX_S && t - r.s < IDLE_S && r.e === (epoch || '0') && valid().some((k) => mark(k) === r.k))) { await store.del(id); return false; }
+    const keyed = r.u
+      ? !!userKey() && r.k === mark(userKey()) && r.ue === ((await store.get([entry(`epoch:${r.u.id}`)]))[0] || '0')
+      : valid().some((k) => mark(k) === r.k);
+    if (!(t - r.c < MAX_S && t - r.s < IDLE_S && r.e === (epoch || '0') && keyed)) { await store.del(id); return false; }
     if (touch && t - r.s >= 60) await store.set(id, JSON.stringify({ ...r, s: t }), Math.min(IDLE_S, r.c + MAX_S - t));
-    return true;
+    return r.u || true;
   }
 
   const signOut = async (token) => { if (token) await store.del(sessionEntry(token)); };
-  const signOutAll = async () => { await store.count(entry('epoch')); };
+  /** Everyone, or only one GitHub user's own sessions. */
+  const signOutAll = async (userId) => { await store.count(entry(userId ? `epoch:${userId}` : 'epoch')); };
 
-  return { signIn, check, signOut, signOutAll };
+  return { signIn, signInUser, check, signOut, signOutAll };
 }

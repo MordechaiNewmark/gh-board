@@ -139,5 +139,12 @@ export function createClaudeAuth({ dir, envFile = join(dir, '.env'), env = proce
     }
   }
 
-  return { status, update, remove, agentEnv, model, test, effective: () => { const { method, source } = effective(); return { method, source }; }, scrub, FILE };
+  /** What is saved, secrets included: server-side only (the hosted board keeps a member's, encrypted). */
+  const snapshot = () => ({ ...saved });
+  function restore(state) {
+    saved = { method: METHODS.includes(state?.method) ? state.method : '', oauthToken: '', apiKey: String(state?.apiKey || ''), model: typeof state?.model === 'string' ? state.model : null };
+    save();
+  }
+
+  return { snapshot, restore, status, update, remove, agentEnv, model, test, effective: () => { const { method, source } = effective(); return { method, source }; }, scrub, FILE };
 }

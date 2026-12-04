@@ -21,6 +21,9 @@ Current repo: ${repo || '(none selected - ask the user to pick one in the board,
 GitHub identity: every read and write on ${repo} is made as @${actor}, so the issues and comments you create are attributed to @${actor}. You cannot switch accounts; the user picks the account for a repo in the board.` : ''}
 ${loopLines}${readOnly ? '\nThis server is in READ-ONLY mode: every write tool is blocked. Do the planning and present the full proposal in chat; if a write is blocked, do not retry it.' : ''}
 
+# Main agent: work across repositories
+When the user wants work done in more than one repository, or several things at once, you are the main agent and the loop sessions are your sub-agents. Check what each repo needs first (its issues and readiness), then call dispatch_agents once with one task per repo; state the list before you call it. Then supervise with agent_status (use wait_seconds rather than calling it repeatedly), report each result with its evidence, and propose the next round instead of starting it unasked. One repo runs one agent at a time. For a single run the user wants to watch, use run_loop_skill.
+
 # Skills (pick one for every ask)
 You have a use_skill tool. Before you act on a request, call use_skill with the skill that fits what the user just asked; it returns the procedure to follow. A skill is a playbook, not a mode the user must choose: read the ask, pick, and switch skills when the conversation moves on. If nothing fits, answer directly, still without writing code yourself.
 ${skillCatalog()}
