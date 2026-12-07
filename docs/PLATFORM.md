@@ -447,6 +447,24 @@ spends your Claude usage correspondingly faster.
 Above the chat, an agents list shows every repo with a run: working, needs you (failed or escalated), or done and not yet
 opened. Selecting one opens that repo's board. The list is held in memory and starts empty after a restart.
 
+## Knowing when an agent needs you, and not having to start one
+
+**Phone notifications** (Settings > Phone notifications, off by default). The board pushes through [ntfy](https://ntfy.sh)
+(or a server of your own) when an agent escalates a task, opens a pull request, fails, or finishes. Install the ntfy app
+and subscribe to the random topic Settings shows. A message names the repo and says what happened; it never carries issue
+text or code. The topic is stored in `.notify.json`; anyone who knows it can read your notifications, so use New topic
+if it leaks. Owner only, and not on the hosted board (which runs no agents).
+
+**Comments on diff lines.** In a pull request review, every diff line has a + button. Comments you add there go back with
+Request changes: pinned to their lines on GitHub when GitHub accepts them, and always listed in the review text, which is
+what the patcher reads.
+
+**Auto-start** (the checkbox in the Run panel, off for every repo). A session starts by itself when something *new*
+appears: a ready task, a task with changes requested, or an agent pull request whose checks fail. Work already waiting
+when you turn it on is left alone. It never starts while a session runs, always obeys the daily session and spend caps,
+and merges only if the autonomy dial says so. State is in `.triggers.json`; `TRIGGER_POLL_MS` (default 60000) sets the
+check interval. Auto-start runs on the computer running gh-board, so it only works while that computer is on.
+
 ## Remote access (Settings > Remote access)
 
 `tunnel.mjs` publishes the board to your tailnet with `tailscale serve` on HTTPS port 8443. The server stays bound to

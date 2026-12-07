@@ -92,6 +92,17 @@ test('human merge: squash, with the reviewed SHA, as the account that owns the r
   assert.ok(after.columns.find((c) => c.id === 'done').cards.includes(4), 'the merged task moved to Done');
 });
 
+test('request changes with comments on diff lines: pinned to the lines, and listed for the patcher', async () => {
+  const bad = await api('/api/loop/pr/request-changes', { repo: 'acme/timesheet', number: 23, confirm: true, lines: [{ path: 'src/a.ts', line: 0, text: 'x' }] });
+  assert.match(bad.json.error, /needs a file, a line number/);
+  const lines = [{ path: 'src/week.ts', line: 12, side: 'RIGHT', text: 'Use the Monday timezone.' }, { path: 'src/week.ts', line: 3, side: 'LEFT', text: 'Why was this removed?' }];
+  const r = await api('/api/loop/pr/request-changes', { repo: 'acme/timesheet', number: 23, body: '', lines, confirm: true });
+  assert.deepEqual([r.status, r.json.lines, r.json.pinned, r.json.form], [200, 2, 2, 'comment']);
+  const posted = mock.log.filter((e) => e.path === '/repos/acme/timesheet/pulls/23/reviews' && e.method === 'POST').at(-1).body;
+  assert.deepEqual(posted.comments, [{ path: 'src/week.ts', line: 12, side: 'RIGHT', body: 'Use the Monday timezone.' }, { path: 'src/week.ts', line: 3, side: 'LEFT', body: 'Why was this removed?' }]);
+  assert.ok(posted.body.includes(['Line comments:', '- `src/week.ts:12` Use the Monday timezone.', '- `src/week.ts:3` Why was this removed?'].join('\n')));
+});
+
 test('request changes: posts the reasons (comment-form on your own PR) and relabels so the loop patches', async () => {
   const r = await api('/api/loop/pr/request-changes', { repo: 'acme/timesheet', number: 22, body: 'The button is not reachable by keyboard.', confirm: true });
   assert.deepEqual([r.status, r.json.issue, r.json.form, r.json.as], [200, 5, 'comment', 'alice']);

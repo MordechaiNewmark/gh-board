@@ -6,6 +6,7 @@ import { errMsg } from "@/lib/api";
 import { ago, isActive, type Autonomy, type LoopHandle, type RunEvent } from "@/lib/loop";
 import { cn } from "@/lib/utils";
 import { ConfirmDialog, Fact, Notice, chip, tone } from "./bits";
+import { AutoStart } from "./AutoStart";
 
 const DIAL: { id: Autonomy; title: string; note: string }[] = [
   { id: "supervised", title: "Supervised", note: "One action per tick. You merge every pull request." },
@@ -85,6 +86,7 @@ export function RunPanel({ repo, loop, onToast }: { repo: string; loop: LoopHand
             {DIAL.map((d) => <option key={d.id} value={d.id}>{d.title}{d.id === "parallel" || d.id === "auto" ? ` ×${run.parallel}` : ""}</option>)}
           </select>
         </label>
+        <AutoStart repo={repo} readOnly={run.readOnly} onToast={onToast} />
 
         <div className="ml-auto flex flex-wrap items-center gap-1.5">
           {!active ? (

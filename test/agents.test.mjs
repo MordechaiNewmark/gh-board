@@ -7,6 +7,7 @@ import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import http from 'node:http';
 import { startMock, TOK } from './mock.mjs';
 import { startMock as startLlm, SCRIPTS } from './mock-llm.mjs';
 import { CONF, CHECK } from './loop-fixture.mjs';
@@ -48,7 +49,7 @@ const llm = await startLlm({ key: KEY });
 writeFileSync(join(data, '.gh-token'), TOK.alice);
 const child = spawn(process.execPath, ['server.mjs'], {
   cwd: ROOT, stdio: 'ignore',
-  env: { ...process.env, PORT: String(PORT), HOST: '127.0.0.1', ACCESS_KEY: '', ALLOWED_HOSTS: '', READ_ONLY: '', CHAT_MODE: '', GH_BOARD_DATA_DIR: data, GITHUB_API_URL: mock.base, ANTHROPIC_BASE_URL: mock.base,
+  env: { ...process.env, PORT: String(PORT), HOST: '127.0.0.1', ACCESS_KEY: '', ALLOWED_HOSTS: '', READ_ONLY: '', CHAT_MODE: '', GH_BOARD_DATA_DIR: data, TRIGGER_POLL_MS: '300', GITHUB_API_URL: mock.base, ANTHROPIC_BASE_URL: mock.base,
     GITHUB_TOKEN: '', GH_TOKEN: '', GITHUB_CLIENT_ID: '', CLAUDE_CODE_OAUTH_TOKEN: '', ANTHROPIC_API_KEY: '', CLAUDE_MODEL: '', CLAUDE_BIN: join(ROOT, 'test', 'stub-claude.mjs'), CLAUDE_CONFIG_DIR: cc,
     RUNNER_GIT_REMOTE_BASE: join(data, 'remotes'), RUNNER_WORKSPACES: '', RUNNER_RUNS: '', PROVIDERS_FILE: join(data, 'providers.json'), OPENAI_API_KEY: '', GEMINI_API_KEY: '', GOOGLE_API_KEY: '' },
 });
@@ -57,6 +58,11 @@ const url = (path) => `http://127.0.0.1:${PORT}${path}`;
 const post = (path, body) => fetch(url(path), { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
 for (let i = 0; i < 100; i++) { try { await fetch(url('/api/auth/status')); break; } catch { await new Promise((r) => setTimeout(r, 100)); } }
 await post('/api/auth/token', { token: TOK.bob });
+const pushed = [];
+const ntfy = http.createServer((req, res) => { let b = ''; req.on('data', (c) => (b += c)); req.on('end', () => { pushed.push(b); res.end('{}'); }); });
+await new Promise((r) => ntfy.listen(0, '127.0.0.1', r));
+test.after(() => ntfy.close());
+await post('/api/notify', { server: `http://127.0.0.1:${ntfy.address().port}`, enabled: true, kinds: ['finished', 'prOpened', 'needsYou', 'failed'] });
 await post('/api/providers/save', { id: 'openai', apiKey: KEY, baseUrl: `${llm.origin}/v1`, models: ['mock-gpt'] });
 
 /** One chat turn with Auto-approve on; every approval card that still appears is accepted and returned. */
@@ -82,6 +88,8 @@ test('one approval dispatches agents to several repos; a refused repo does not h
   for (const repo of REPOS) assert.match(started, new RegExp(`"repo":"${repo}","skill":"delivery-tick","started":true`));
   assert.match(started, /"repo":"acme\/missing","skill":"delivery-tick","started":false/);
   assert.match(status.at(-1), /"stillRunning":\[\]/);
+  for (let i = 0; i < 40 && pushed.length < 2; i++) await new Promise((r) => setTimeout(r, 100)); // the push leaves just after the run ends
+  assert.deepEqual(pushed.sort(), REPOS.map((r) => `${r}: an agent escalated a task to you.`).sort(), 'one push per agent, saying it needs you');
   const { agents } = await (await fetch(url('/api/runner/agents'))).json();
   assert.deepEqual(agents.map((a) => [a.repo, a.status, !!a.endedAt]).sort(), REPOS.map((r) => [r, 'idle', true]));
   for (const repo of REPOS) {
@@ -93,4 +101,25 @@ test('one approval dispatches agents to several repos; a refused repo does not h
 test('a repo cannot be given two agents in one dispatch', async () => {
   const { results } = await chat('twice');
   assert.match(results[0], /each repo may appear only once/);
+});
+
+test('auto-start: work already waiting is left alone, new work starts one session, and only one', async () => {
+  const repo = 'team/loop';
+  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+  const ticks = async () => (await (await fetch(url(`/api/runner/status?repo=${repo}`))).json()).counters.ticks;
+  const before = await ticks();
+  assert.match((await (await post('/api/triggers', { repo, enabled: true })).json()).error, /Confirmation required/);
+  assert.equal((await (await post('/api/triggers', { repo, enabled: true, confirm: true })).json()).enabled, true);
+  await sleep(1500);
+  assert.equal(await ticks(), before, 'tasks that were already ready do not start anything');
+
+  const w = mock.worlds[repo];
+  w.issues.push({ ...w.issues.find((i) => i.number === 8), number: 98, id: 1098, node_id: 'I_98', title: 'A brand new task' });
+  for (let i = 0; i < 60 && (await ticks()) === before; i++) await sleep(250);
+  assert.equal(await ticks(), before + 1, 'the new task started a session');
+  await sleep(1500);
+  assert.equal(await ticks(), before + 1, 'and the same task does not start another');
+  const view = await (await fetch(url(`/api/triggers?repo=${repo}`))).json();
+  assert.deepEqual([view.enabled, view.started], [true, ['ready:#98']]);
+  assert.equal((await (await post('/api/triggers', { repo, enabled: false })).json()).enabled, false);
 });

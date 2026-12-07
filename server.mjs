@@ -22,6 +22,8 @@ import { createSessions, fileStore, redisStore, sessionCookie, readSessionCookie
 import { initProviders, providerRoutes, isClaude, runProviderChat, defineTool, offerKey, snapshotProviders, restoreProviders, connectOpenRouter } from './providers/index.mjs';
 import { isHosted, prepareHosted, localOnlyRoute, savesState, checkHostedProvider, hostedNote, memberNote, hostedClaude, hostedAgent, NO_CLAUDE_CODE, HOSTED_TOOLS_OFF, GATEWAY_ID, GATEWAY_KEY_ENV } from './hosted.mjs';
 import { createRunner } from './runner/index.mjs';
+import { createNotifier } from './notify.mjs';
+import { createTriggers } from './triggers.mjs';
 import { RUNNABLE_SKILLS } from './runner/command.mjs';
 import { createLoopApi } from './loop/github.mjs';
 import { lintIssue } from './loop/lint.mjs';
@@ -79,12 +81,16 @@ const users = createUsers({ dataDir: DATA_DIR, apiBase: GITHUB_API, readOnly: RE
 // Sign-ins started from the chat's /login. OPENROUTER_API_URL exists for tests.
 const login = createLogin({ ...(process.env.OPENROUTER_API_URL && { openrouterApi: process.env.OPENROUTER_API_URL }) });
 // The delivery loop: gh-board drives the delivery-loop plugin (runner/) and shows its state (loop/). See docs/PLATFORM.md.
+const notifier = createNotifier({ dir: DATA_DIR });
 const ownerRunner = createRunner({
+  onFinish: (repo, run) => { void notifier.runEnded(repo, run); },
   dataDir: DATA_DIR, accounts: ownerAccounts, claudeAuth: ownerClaudeAuth, readOnly: READ_ONLY,
   workRoot: process.env.RUNNER_WORKSPACES || join(DATA_DIR, '.workspaces'), runsRoot: process.env.RUNNER_RUNS || join(DATA_DIR, '.runs'),
 });
 const runner = perUser('runner', ownerRunner);
-const loopApi = perUser('loopApi', createLoopApi({ forRepo: (repo) => ownerAccounts.forRepo(repo), getModules: (repo) => ownerRunner.modulesOf(repo) }));
+const ownerLoopApi = createLoopApi({ forRepo: (repo) => ownerAccounts.forRepo(repo), getModules: (repo) => ownerRunner.modulesOf(repo) });
+const loopApi = perUser('loopApi', ownerLoopApi);
+const triggers = createTriggers({ dir: DATA_DIR, snapshot: (repo) => ownerLoopApi.snapshot(repo, { fresh: true }), runner: ownerRunner });
 let device = null;
 
 async function authStatus() {
@@ -905,7 +911,7 @@ const routes = {
   'GET /api/loop/pr': (u) => loopApi.review(checkRepo(q(u, 'repo')), Number(q(u, 'number'))),
   // The three human actions. Each needs confirm: true from the UI's confirmation step, and READ_ONLY blocks all of them.
   'POST /api/loop/pr/merge': (u, b) => loopApi.merge(checkRepo(b.repo), { number: Number(b.number), sha: b.sha, confirm: b.confirm }),
-  'POST /api/loop/pr/request-changes': (u, b) => loopApi.requestChanges(checkRepo(b.repo), { number: Number(b.number), body: b.body, confirm: b.confirm, resetBudget: b.resetBudget === true }),
+  'POST /api/loop/pr/request-changes': (u, b) => loopApi.requestChanges(checkRepo(b.repo), { number: Number(b.number), body: b.body, lines: b.lines, confirm: b.confirm, resetBudget: b.resetBudget === true }),
   'POST /api/loop/pr/close': (u, b) => loopApi.close(checkRepo(b.repo), { number: Number(b.number), confirm: b.confirm, reason: b.reason }),
   'POST /api/loop/lint': async (u, b) => lintDrafts(Array.isArray(b.drafts) ? b.drafts : [], await loopApi.known(checkRepo(b.repo)).catch(() => ({}))),
   'GET /api/readiness': (u) => runner.readiness(checkRepo(q(u, 'repo'))),
@@ -919,6 +925,11 @@ const routes = {
   /* ---- the runner: start / stop delivery ticks ---- */
   'GET /api/runner': (u) => runner.preflight(checkRepo(q(u, 'repo'))),
   'GET /api/runner/status': (u) => runner.status(checkRepo(q(u, 'repo'))),
+  'GET /api/triggers': (u) => triggers.view(checkRepo(q(u, 'repo'))),
+  'POST /api/triggers': (u, b) => (b.enabled ? triggers.enable(checkRepo(b.repo), { confirm: b.confirm }) : triggers.disable(checkRepo(b.repo))),
+  'GET /api/notify': () => notifier.view(),
+  'POST /api/notify': (u, b) => notifier.update(b),
+  'POST /api/notify/test': () => notifier.test(),
   'GET /api/runner/agents': () => ({ agents: runner.agents() }),
   'GET /api/runner/log': async (u) => { const repo = checkRepo(q(u, 'repo')); const ticks = await runner.history(repo); const id = q(u, 'tick') || ticks[0]; return { ticks, tick: id || null, events: id ? await runner.log(repo, id) : [] }; },
   'POST /api/runner/start': (u, b) => runner.start(checkRepo(b.repo), { mode: b.mode, confirm: b.confirm }),
@@ -1132,4 +1143,4 @@ if (!HOSTED) http.createServer(handler).listen(PORT, HOST, () => {
 });
 
 // Stopping the server stops every delivery-loop session it started (whole process tree).
-for (const sig of ['SIGINT', 'SIGTERM', 'SIGBREAK']) process.on(sig, () => { ownerRunner.stopAll(); login.cancel(); setTimeout(() => process.exit(0), 300).unref(); });
+for (const sig of ['SIGINT', 'SIGTERM', 'SIGBREAK']) process.on(sig, () => { triggers.stop(); ownerRunner.stopAll(); login.cancel(); setTimeout(() => process.exit(0), 300).unref(); });

@@ -50,7 +50,7 @@ export function prepareHosted(env = process.env) {
   return { dir, providersFile, model: models[0] };
 }
 
-const LOCAL_ONLY = /^POST \/api\/(runner\/|settings\/|auth\/device$|models\/|tunnel\/|login\/claude\/)/;
+const LOCAL_ONLY = /^POST \/api\/(runner\/|notify|triggers|settings\/|auth\/device$|models\/|tunnel\/|login\/claude\/)/;
 /** Routes whose changes go to the database. */
 export const savesState = (key) => /^POST \/api\/(auth\/(token|logout|default|reconnect)|providers\/(save|add|remove)|login\/openrouter|repo\/account)$/.test(key);
 export const localOnlyRoute = (key) => LOCAL_ONLY.test(key);

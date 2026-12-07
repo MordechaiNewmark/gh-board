@@ -48,7 +48,7 @@ export function killTree(child) {
  * @param o.claudeAuth  claude-auth.mjs instance (agentEnv -> the one Claude credential)
  * @param o.readOnly    READ_ONLY=1: the runner refuses to start anything
  */
-export function createRunner({ dataDir, workRoot, runsRoot, accounts, claudeAuth, readOnly = false, env = process.env, apiHost = '', onChange = () => {} }) {
+export function createRunner({ dataDir, workRoot, runsRoot, accounts, claudeAuth, readOnly = false, env = process.env, apiHost = '', onChange = () => {}, onFinish = () => {} }) {
   const lim = limits(env);
   const FILE = join(dataDir, '.runner.json');
   const workspaces = createWorkspaces({ root: workRoot, remoteBase: env.RUNNER_GIT_REMOTE_BASE || 'https://github.com' });
@@ -229,6 +229,7 @@ export function createRunner({ dataDir, workRoot, runsRoot, accounts, claudeAuth
         await t.write;
         s.child = null; s.tick = null; s.lastTick = { ...summary, events: t.events.slice(-80) };
         save(); onChange(repo);
+        try { onFinish(repo, summary); } catch {}
         done(summary);
       };
       child.on('error', (e) => finish(null, e));

@@ -115,28 +115,48 @@ export function createLoopApi({ forRepo, getModules = async () => [], cacheMs = 
     return { merged: r?.merged !== false, number, sha: r?.sha || '', as: login, issue: linkedIssue(p) };
   }
 
+  /** Comments on lines of the diff, checked before anything is posted. */
+  function lineNotes(lines) {
+    if (lines === undefined || lines === null) return [];
+    if (!Array.isArray(lines) || lines.length > 30) throw new Error('At most 30 line comments.');
+    return lines.map((l) => {
+      const path = String(l?.path ?? ''), line = Number(l?.line), text = String(l?.text ?? '').trim().slice(0, 2000);
+      if (!path || path.length > 500 || /[\u0000-\u001f]/.test(path) || !Number.isInteger(line) || line < 1 || !text) throw new Error('A line comment needs a file, a line number and some text.');
+      return { path, line, side: l.side === 'LEFT' ? 'LEFT' : 'RIGHT', text };
+    });
+  }
+
   /**
    * Human "request changes": post the reasons on the PR and relabel the task so the loop's patcher picks it up.
    * resetBudget also clears needs-human and restarts the 3-round patch budget (the patcher reads the latest
    * "Patch iteration: n/3" comment).
    */
-  async function requestChanges(repo, { number, body, confirm, resetBudget = false }) {
+  async function requestChanges(repo, { number, body, lines, confirm, resetBudget = false }) {
     must(confirm, 'requesting changes');
+    const note = lineNotes(lines);
     const text = String(body || '').trim();
-    if (text.length < 3) throw new Error('Say what has to change: the patcher works from this comment.');
+    if (text.length < 3 && !note.length) throw new Error('Say what has to change: the patcher works from this comment.');
     const { gh, login } = await forRepo(repo);
     const p = normPr(await gh(`/repos/${repo}/pulls/${number}`));
     if (p.state !== 'open') throw new Error(`PR #${number} is not open.`);
-    const reviewBody = `${text}\n\n${HUMAN_MARK}`;
-    // GitHub refuses REQUEST_CHANGES on your own PR (agents and human often share one account): fall back to a
-    // comment-form review, exactly as the reviewer skill does. The status label carries the verdict.
-    let form = 'review';
-    try { await gh(`/repos/${repo}/pulls/${number}/reviews`, { method: 'POST', body: { event: 'REQUEST_CHANGES', body: reviewBody } }); }
-    catch (e) {
-      if (/Read-only mode/.test(String(e.message))) throw e;
-      form = 'comment';
-      await gh(`/repos/${repo}/pulls/${number}/reviews`, { method: 'POST', body: { event: 'COMMENT', body: reviewBody } });
+    // The notes are listed in the review text as well, so the patcher sees them even where GitHub will not pin them to a line.
+    const listed = note.length ? `Line comments:\n${note.map((l) => `- \`${l.path}:${l.line}\` ${l.text}`).join('\n')}` : '';
+    const reviewBody = `${[text, listed].filter(Boolean).join('\n\n')}\n\n${HUMAN_MARK}`;
+    // GitHub refuses REQUEST_CHANGES on your own PR (agents and human often share one account), so each is tried and
+    // the last resort is a comment-form review, as the reviewer skill does; the status label carries the verdict.
+    // Pinned to their lines first; if GitHub will not take those (a line outside the diff), without them.
+    const pinned = note.map((l) => ({ path: l.path, line: l.line, side: l.side, body: l.text }));
+    const attempts = [];
+    for (const event of ['REQUEST_CHANGES', 'COMMENT']) { if (pinned.length) attempts.push([event, pinned]); attempts.push([event, []]); }
+    let form = 'review', inline = 0, lastError;
+    for (const [event, comments] of attempts) {
+      try {
+        await gh(`/repos/${repo}/pulls/${number}/reviews`, { method: 'POST', body: { event, body: reviewBody, ...(comments.length && { comments }) } });
+        form = event === 'COMMENT' ? 'comment' : 'review'; inline = comments.length; lastError = null;
+        break;
+      } catch (e) { if (/Read-only mode/.test(String(e.message))) throw e; lastError = e; }
     }
+    if (lastError) throw lastError;
     const n = linkedIssue(p);
     if (resetBudget) {
       await gh(`/repos/${repo}/issues/${number}/comments`, { method: 'POST', body: { body: `Patch iteration: 0/3 (budget reset by @${login} from gh-board)` } });
@@ -144,7 +164,7 @@ export function createLoopApi({ forRepo, getModules = async () => [], cacheMs = 
     }
     if (n) await relabel(gh, repo, n, ['status:changes-requested'], ['status:approved', 'status:in-review', ...(resetBudget ? ['needs-human'] : [])]);
     drop(repo);
-    return { number, issue: n, form, as: login, reset: !!resetBudget };
+    return { number, issue: n, form, as: login, reset: !!resetBudget, lines: note.length, pinned: inline };
   }
 
   /** Close a PR without merging. The task is parked as needs-human so no agent re-claims it before you decide. */

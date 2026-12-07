@@ -3,6 +3,7 @@ import { CircleAlertIcon, CircleCheckIcon, Loader2Icon } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { ProvidersSection } from "./settings/ProvidersSection";
 import { TunnelSection } from "./settings/TunnelSection";
+import { NotifySection } from "./settings/NotifySection";
 import { SessionSection } from "./settings/SessionSection";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
@@ -158,6 +159,7 @@ export function SettingsDialog({ open, member, onOpenChange, onChanged }: Props)
             <TunnelSection open={open} />
           </div>
         )}
+        {!member && <NotifySection open={open} />}
         <SessionSection open={open} />
       </DialogContent>
     </Dialog>

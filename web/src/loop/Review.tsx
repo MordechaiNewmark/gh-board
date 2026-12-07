@@ -61,12 +61,13 @@ export function Review({ repo, number, readOnly, onBack, onDone, onOpenIssue }: 
   const [actErr, setActErr] = useState("");
   const [text, setText] = useState("");
   const [reset, setReset] = useState(false);
+  const [notes, setNotes] = useState<LineNote[]>([]);
 
   const load = useCallback(async () => {
     setError("");
     try { setR(await api<ReviewModel>(`/api/loop/pr?repo=${q(repo)}&number=${number}`)); } catch (e) { setError(errMsg(e)); }
   }, [repo, number]);
-  useEffect(() => { setR(null); setAction(null); setText(""); setReset(false); void load(); }, [load]);
+  useEffect(() => { setR(null); setAction(null); setText(""); setReset(false); setNotes([]); void load(); }, [load]);
 
   if (error) return <div className="p-6"><Notice kind="bad" action={<Button size="sm" variant="outline" onClick={() => void load()}>Try again</Button>}>Could not load PR #{number}: {error}</Notice></div>;
   if (!r) return <div className="flex flex-col gap-3 p-4 md:p-5" aria-busy="true"><Skeleton className="h-6 w-2/3" /><Skeleton className="h-4 w-1/3" /><Skeleton className="mt-3 h-40 w-full rounded-xl" /><Skeleton className="h-24 w-full rounded-xl" /></div>;
@@ -191,7 +192,7 @@ export function Review({ repo, number, readOnly, onBack, onDone, onOpenIssue }: 
                       <span className="shrink-0 tabular-nums text-success">+{f.additions}</span><span className="shrink-0 tabular-nums text-destructive">−{f.deletions}</span>
                     </summary>
                     {f.patch
-                      ? <pre className="scroll-thin max-h-80 overflow-auto border-t bg-muted/50 px-4 py-2 font-mono text-[11.5px] leading-relaxed">{f.patch.split("\n").map((l, i) => <span key={i} className={cn("block", l.startsWith("+") ? "text-success" : l.startsWith("-") ? "text-destructive" : l.startsWith("@@") ? "text-muted-foreground" : "")}>{l || " "}</span>)}</pre>
+                      ? <DiffLines path={f.filename} patch={f.patch} notes={notes} onChange={setNotes} canNote={!readOnly} onAsk={() => setAction("changes")} />
                       : <p className="border-t px-4 py-2 text-[12px] text-muted-foreground">No inline diff for this file.</p>}
                   </details>
                 </li>
@@ -227,8 +228,13 @@ export function Review({ repo, number, readOnly, onBack, onDone, onOpenIssue }: 
 
       <ConfirmDialog open={action === "changes"} busy={busy} error={actErr} onClose={close} title={`Request changes on PR #${r.pr.number}`} confirmLabel="Post and hand back to the loop"
         description="Your comment is posted on the pull request and the task is relabeled status:changes-requested, so the patcher picks it up on the next tick."
-        disabled={text.trim().length < 3} onConfirm={() => void submit("request-changes", { body: text, resetBudget: reset }, `Changes requested on PR #${r.pr.number}`)}>
-        <Textarea autoFocus value={text} onChange={(e) => setText(e.target.value)} rows={5} placeholder="What has to change, as concretely as you can. The patcher works from this text." className="text-[13px]" />
+        disabled={text.trim().length < 3 && !notes.length} onConfirm={() => void submit("request-changes", { body: text, resetBudget: reset, lines: notes }, `Changes requested on PR #${r.pr.number}`)}>
+        <Textarea autoFocus value={text} onChange={(e) => setText(e.target.value)} rows={5} placeholder={notes.length ? "Anything else? (optional)" : "What has to change, as concretely as you can. The patcher works from this text."} className="text-[13px]" />
+        {notes.length > 0 && (
+          <ul aria-label="Line comments" className="flex max-h-32 flex-col gap-1 overflow-auto text-[12px]">
+            {notes.map((n, i) => <li key={`${n.path}:${n.side}:${n.line}:${i}`} className="rounded border bg-muted/50 px-2 py-1"><span className="font-mono">{n.path}:{n.line}</span> {n.text}</li>)}
+          </ul>
+        )}
         {escalated && (
           <label className="flex cursor-pointer items-start gap-2">
             <Checkbox checked={reset} onCheckedChange={(c) => setReset(c === true)} className="mt-0.5" />
@@ -243,6 +249,65 @@ export function Review({ repo, number, readOnly, onBack, onDone, onOpenIssue }: 
         onConfirm={() => void submit("close", { reason: text }, `PR #${r.pr.number} closed`)}>
         <Textarea value={text} onChange={(e) => setText(e.target.value)} rows={3} placeholder="Reason (optional, posted on the task)" className="text-[13px]" />
       </ConfirmDialog>
+    </div>
+  );
+}
+
+export type LineNote = { path: string; line: number; side: "LEFT" | "RIGHT"; text: string };
+
+/** A file's diff with a "+" on every line: add a comment there and it goes back to the agent with Request changes. */
+function DiffLines({ path, patch, notes, onChange, canNote, onAsk }: { path: string; patch: string; notes: LineNote[]; onChange: (n: LineNote[]) => void; canNote: boolean; onAsk: () => void }) {
+  const [at, setAt] = useState("");
+  const [draft, setDraft] = useState("");
+  let oldN = 0, newN = 0;
+  const rows = patch.split("\n").map((l, i) => {
+    const hunk = /^@@ -(\d+)(?:,\d+)? \+(\d+)/.exec(l);
+    if (hunk) { oldN = Number(hunk[1]); newN = Number(hunk[2]); return { i, l, line: 0, side: "RIGHT" as const }; }
+    if (l.startsWith("-")) return { i, l, line: oldN++, side: "LEFT" as const };
+    if (l.startsWith("\\")) return { i, l, line: 0, side: "RIGHT" as const };
+    if (l.startsWith("+")) return { i, l, line: newN++, side: "RIGHT" as const };
+    oldN++; // an unchanged line is on both sides
+    return { i, l, line: newN++, side: "RIGHT" as const };
+  });
+  const mine = notes.filter((n) => n.path === path);
+  const add = (line: number, side: "LEFT" | "RIGHT") => {
+    if (!draft.trim()) return;
+    onChange([...notes, { path, line, side, text: draft.trim() }]); setAt(""); setDraft("");
+  };
+  return (
+    <div className="scroll-thin max-h-96 overflow-auto border-t bg-muted/50 py-1 font-mono text-[11.5px] leading-relaxed">
+      {rows.map(({ i, l, line, side }) => {
+        const key = `${side}:${line}`;
+        const here = mine.filter((n) => n.line === line && n.side === side);
+        return (
+          <div key={i}>
+            <div className={cn("group/line flex items-start", l.startsWith("+") ? "text-success" : l.startsWith("-") ? "text-destructive" : l.startsWith("@@") ? "text-muted-foreground" : "")}>
+              {canNote && line > 0
+                ? <button type="button" aria-label={`Comment on line ${line}`} onClick={() => { setAt(at === key ? "" : key); setDraft(""); }} className="w-8 shrink-0 text-center text-muted-foreground opacity-40 hover:text-brand hover:opacity-100 group-hover/line:opacity-100 focus-visible:opacity-100">+</button>
+                : <span className="w-8 shrink-0" />}
+              <span className="min-w-0 flex-1 whitespace-pre pr-4">{l || " "}</span>
+            </div>
+            {here.map((n, k) => (
+              <div key={k} className="ml-8 mr-4 my-0.5 flex items-start gap-2 rounded border border-brand/40 bg-brand/10 px-2 py-1 font-sans text-[12px] text-foreground">
+                <span className="min-w-0 flex-1 [overflow-wrap:anywhere]">{n.text}</span>
+                <button type="button" aria-label="Remove comment" className="text-muted-foreground hover:text-foreground" onClick={() => onChange(notes.filter((x) => x !== n))}>×</button>
+              </div>
+            ))}
+            {at === key && (
+              <form className="ml-8 mr-4 my-1 flex gap-2 font-sans" onSubmit={(e) => { e.preventDefault(); add(line, side); }}>
+                <input autoFocus value={draft} onChange={(e) => setDraft(e.target.value)} placeholder="What should change on this line?" className="min-w-0 flex-1 rounded border bg-background px-2 py-1 text-[12px]" />
+                <button type="submit" disabled={!draft.trim()} className="rounded border px-2 text-[12px] disabled:opacity-50">Add</button>
+              </form>
+            )}
+          </div>
+        );
+      })}
+      {mine.length > 0 && (
+        <div className="mx-4 mt-1 flex items-center gap-2 font-sans text-[12px] text-muted-foreground">
+          {notes.length} comment{notes.length === 1 ? "" : "s"} ready.
+          <button type="button" className="font-medium text-brand hover:underline" onClick={onAsk}>Send them back to the agent</button>
+        </div>
+      )}
     </div>
   );
 }
