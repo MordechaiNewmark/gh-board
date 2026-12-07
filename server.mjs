@@ -908,6 +908,7 @@ const routes = {
 
   /* ---- the delivery loop: live state, inbox, evidence-first review ---- */
   'GET /api/loop': (u) => loopApi.snapshot(checkRepo(q(u, 'repo')), { fresh: !!q(u, 'fresh') }),
+  'GET /api/loop/runs': async (u) => (runner.issueRuns ? runner.issueRuns(checkRepo(q(u, 'repo')), { issue: Number(q(u, 'issue')) || 0, pr: Number(q(u, 'pr')) || 0 }) : { runs: [], costUsd: 0, exactCostUsd: 0 }),
   'GET /api/loop/pr': (u) => loopApi.review(checkRepo(q(u, 'repo')), Number(q(u, 'number'))),
   // The three human actions. Each needs confirm: true from the UI's confirmation step, and READ_ONLY blocks all of them.
   'POST /api/loop/pr/merge': (u, b) => loopApi.merge(checkRepo(b.repo), { number: Number(b.number), sha: b.sha, confirm: b.confirm }),

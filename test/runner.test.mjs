@@ -390,3 +390,28 @@ test('RUNNER_PATH_PREPEND puts the configured directories first on the session P
   const p = d.env.PATH || d.env.Path;
   assert.ok(p.startsWith(['/opt/node26', '/opt/tools'].join(process.platform === 'win32' ? ';' : ':')) || p.split(process.platform === 'win32' ? ';' : ':').slice(0, 3).includes('/opt/node26'), 'the configured directories lead PATH');
 });
+
+test('issueRuns finds the saved sessions that touched a task and says when a session was shared', async () => {
+  const r = await make();
+  const d = join(r.dir, '.runs', 'acme__timesheet');
+  mkdirSync(d, { recursive: true });
+  const ev = (o) => JSON.stringify({ t: '2026-01-01T10:00:00.000Z', ...o });
+  writeFileSync(join(d, '2026-01-01T10-00-00-000Z.jsonl'), [
+    ev({ type: 'tool', name: 'Bash', summary: 'gh issue view 42 --json body' }),
+    ev({ type: 'tool', name: 'Bash', summary: 'gh pr create --title "Add thing (#42)"' }),
+    ev({ type: 'result', isError: false, turns: 7, costUsd: 0.5 }),
+  ].join('\n') + '\n');
+  writeFileSync(join(d, '2026-01-02T10-00-00-000Z.jsonl'), [
+    ev({ type: 'tool', name: 'Bash', summary: 'gh issue view 42' }),
+    ev({ type: 'tool', name: 'Bash', summary: 'gh issue view 43' }),
+    ev({ type: 'result', isError: false, turns: 3, costUsd: 0.25 }),
+  ].join('\n') + '\n');
+  writeFileSync(join(d, '2026-01-03T10-00-00-000Z.jsonl'), ev({ type: 'tool', name: 'Bash', summary: 'gh issue view 99' }) + '\n' + ev({ type: 'result', isError: false, turns: 1, costUsd: 9 }) + '\n');
+  const out = await r.runner.issueRuns('acme/timesheet', { issue: 42, pr: 0 });
+  assert.equal(out.runs.length, 2, 'the session about #99 is left out');
+  assert.equal(out.costUsd, 0.75);
+  assert.equal(out.exactCostUsd, 0.5, 'the shared session is not counted as this task\'s own');
+  assert.equal(out.runs[0].shared, true);
+  assert.equal(out.runs[1].shared, false);
+  assert.deepEqual((await r.runner.issueRuns('acme/timesheet', {})).runs, []);
+});

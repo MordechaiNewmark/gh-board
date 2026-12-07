@@ -421,6 +421,31 @@ export function createRunner({ dataDir, workRoot, runsRoot, accounts, claudeAuth
     return text.split('\n').filter(Boolean).slice(-2000).map((l) => { try { return JSON.parse(l); } catch { return null; } }).filter(Boolean);
   }
 
+  /**
+   * The sessions of a repo that touched one issue or PR, newest first, read from the saved logs. A session's cost is for
+   * the whole session, so when it also touched other issues the entry says so (shared) instead of claiming it all.
+   */
+  async function issueRuns(repo, { issue = 0, pr = 0 } = {}) {
+    const want = new Set([issue, pr].filter((n) => Number.isInteger(n) && n > 0));
+    const out = [];
+    if (!want.size) return { runs: [], costUsd: 0, exactCostUsd: 0 };
+    for (const id of await history(repo, 30)) {
+      const events = await log(repo, id).catch(() => []);
+      const touched = new Set(); const notes = []; let costUsd = 0; let turns = 0; let ok = true;
+      for (const e of events) {
+        const text = String(e.type === 'tool' ? e.summary : e.type === 'text' ? e.text : '');
+        for (const m of text.matchAll(/(?:#|issues\/|pull\/|(?:pr|issue)\s+(?:view|diff|review|merge|checks|edit|comment|close|reopen)\s+)(\d{1,7})\b/gi)) touched.add(Number(m[1]));
+        if (e.type === 'tool' && [...want].some((n) => new RegExp(`(?:#|/|\\s)${n}\\b`).test(text)) && notes.length < 6) notes.push(String(e.summary).slice(0, 160));
+        if (e.type === 'result') { costUsd = e.costUsd || 0; turns = e.turns || 0; ok = !e.isError; }
+      }
+      if (![...want].some((n) => touched.has(n))) continue;
+      const others = [...touched].filter((n) => !want.has(n)).length;
+      out.push({ id, at: events[0]?.t || '', costUsd: Math.round(costUsd * 10000) / 10000, turns, ok, shared: others > 0, notes });
+    }
+    const sum = (l) => Math.round(l.reduce((a, r) => a + r.costUsd, 0) * 100) / 100;
+    return { runs: out, costUsd: sum(out), exactCostUsd: sum(out.filter((r) => !r.shared)) };
+  }
+
   const status = (repo) => { const { full, key } = parseRepo(repo); return pub(key, full); };
   const anyActive = () => [...live.values()].some(active);
   /** Every repo with a run now or since the server started, for the agents list. */
@@ -433,5 +458,5 @@ export function createRunner({ dataDir, workRoot, runsRoot, accounts, claudeAuth
   const activeRepos = () => [...live.entries()].filter(([, s]) => active(s)).map(([key]) => key);
   process.once('exit', () => { for (const s of live.values()) killTree(s.child); });
 
-  return { start, stop, stopAll, pause, resume, setup, runSkill, setAutonomy, status, preflight, readiness: repoReadiness, readerFor, modulesOf, modelChoice, setModelChoice, testModels, history, log, anyActive, agents, activeRepos, workspaces, limits: lim };
+  return { start, stop, stopAll, pause, resume, setup, runSkill, setAutonomy, status, preflight, readiness: repoReadiness, readerFor, modulesOf, modelChoice, setModelChoice, testModels, history, log, issueRuns, anyActive, agents, activeRepos, workspaces, limits: lim };
 }

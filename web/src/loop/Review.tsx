@@ -1,11 +1,11 @@
 import { useCallback, useEffect, useState } from "react";
-import { ArrowLeftIcon, CircleAlertIcon, ExternalLinkIcon, FileDiffIcon, GitMergeIcon, GitPullRequestIcon, ImageIcon, MessageSquareWarningIcon, PaperclipIcon, RepeatIcon, ShieldCheckIcon, XCircleIcon } from "lucide-react";
+import { ArrowLeftIcon, BotIcon, CircleAlertIcon, ClipboardListIcon, ExternalLinkIcon, FileDiffIcon, GitMergeIcon, GitPullRequestIcon, ImageIcon, MessageSquareWarningIcon, PaperclipIcon, RepeatIcon, ShieldCheckIcon, XCircleIcon } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Textarea } from "@/components/ui/textarea";
 import { api, errMsg, q } from "@/lib/api";
-import { ago, type Media, type Review as ReviewModel } from "@/lib/loop";
+import { ago, type Media, type IssueRuns, type Review as ReviewModel } from "@/lib/loop";
 import { cn } from "@/lib/utils";
 import { CiChip, ConfirmDialog, Fact, Notice, StatusMark, chip, tone } from "./bits";
 
@@ -62,11 +62,18 @@ export function Review({ repo, number, readOnly, onBack, onDone, onOpenIssue }: 
   const [text, setText] = useState("");
   const [reset, setReset] = useState(false);
   const [notes, setNotes] = useState<LineNote[]>([]);
+  const [runs, setRuns] = useState<IssueRuns | null>(null);
 
   const load = useCallback(async () => {
     setError("");
     try { setR(await api<ReviewModel>(`/api/loop/pr?repo=${q(repo)}&number=${number}`)); } catch (e) { setError(errMsg(e)); }
   }, [repo, number]);
+  useEffect(() => {
+    setRuns(null);
+    const issue = r?.issue?.number ?? 0;
+    if (!r || readOnly) return;
+    api<IssueRuns>(`/api/loop/runs?repo=${q(repo)}&issue=${issue}&pr=${number}`).then(setRuns).catch(() => setRuns(null));
+  }, [repo, number, r?.pr.head.sha, r?.issue?.number, readOnly]); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => { setR(null); setAction(null); setText(""); setReset(false); setNotes([]); void load(); }, [load]);
 
   if (error) return <div className="p-6"><Notice kind="bad" action={<Button size="sm" variant="outline" onClick={() => void load()}>Try again</Button>}>Could not load PR #{number}: {error}</Notice></div>;
@@ -104,6 +111,35 @@ export function Review({ repo, number, readOnly, onBack, onDone, onOpenIssue }: 
               <span>· by @{r.pr.by}</span>
             </p>
           </header>
+
+          {(r.plan || runs) && (
+            <Section icon={<ClipboardListIcon aria-hidden />} title="Plan, agent runs and cost"
+              aside={runs ? <>{runs.runs.length} session{runs.runs.length === 1 ? "" : "s"} · <span className="tabular-nums">${runs.costUsd.toFixed(2)}</span></> : null}>
+              <div className="flex flex-col gap-3 px-4 py-3 text-[13px]">
+                {r.plan && (
+                  <details open={r.plan.length < 700}>
+                    <summary className="cursor-pointer text-[12.5px] font-medium text-muted-foreground hover:text-foreground">The plan: task #{r.issue?.number}</summary>
+                    <pre className="mt-2 max-h-72 overflow-auto whitespace-pre-wrap break-words rounded-lg bg-muted px-3 py-2 font-sans text-[12.5px] leading-relaxed">{r.plan}</pre>
+                  </details>
+                )}
+                {runs && runs.runs.length === 0 && <p className="text-muted-foreground">No saved agent session on this computer touched this task or PR.</p>}
+                {runs && runs.runs.length > 0 && (
+                  <ol className="flex flex-col gap-1.5">
+                    {runs.runs.map((x) => (
+                      <li key={x.id} className="flex items-start gap-2 text-[12.5px]">
+                        <BotIcon aria-hidden className={cn("mt-0.5 size-3.5 shrink-0", x.ok ? "text-muted-foreground" : "text-destructive")} />
+                        <span className="min-w-0 flex-1 text-muted-foreground [overflow-wrap:anywhere]">
+                          <span className="text-foreground">{ago(x.at)} ago</span> · {x.turns} turns · <span className="tabular-nums">${x.costUsd.toFixed(2)}</span>{x.shared && " (session shared with other tasks)"}{!x.ok && " · ended with an error"}
+                          {x.notes.length > 0 && <span className="block truncate font-mono text-[11.5px]" title={x.notes.join(" | ")}>{x.notes[0]}</span>}
+                        </span>
+                      </li>
+                    ))}
+                  </ol>
+                )}
+                {runs && runs.runs.length > 0 && <p className="border-t border-dashed pt-2 text-[12px] text-muted-foreground">${runs.exactCostUsd.toFixed(2)} was spent in sessions that worked only on this task. A session is billed as a whole, so shared sessions are not split.</p>}
+              </div>
+            </Section>
+          )}
 
           <Section icon={<ShieldCheckIcon aria-hidden />} title="Acceptance criteria"
             aside={r.criteria.length ? <><span className={cn(fail ? "text-destructive" : pass === r.criteria.length ? "text-success" : "")}>{pass}/{r.criteria.length} passed{fail > 0 && ` · ${fail} failed`}</span>{r.verdict.by && <span>· run by @{r.verdict.by} {ago(r.verdict.at)} ago</span>}</> : null}>

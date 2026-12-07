@@ -88,6 +88,7 @@ export function createLoopApi({ forRepo, getModules = async () => [], cacheMs = 
         comments: comments.map(normComment), runs: (checks.check_runs || []).map(normRun),
         files: files.map((f) => ({ filename: f.filename, status: f.status, additions: f.additions, deletions: f.deletions, patch: typeof f.patch === "string" ? f.patch.slice(0, 12000) : "" })),
       }),
+      plan: issue ? String(issue.body || '').slice(0, 6000) : '',
       deps: issue ? parseDeps(issue.body) : [],
     };
   }

@@ -61,7 +61,9 @@ export type Review = {
   patches: { iteration: number; of: number; rounds: { n: number; of: number; rebase: boolean; reset: boolean; by: string; at: string; note: string }[] };
   media: Media[]; files: { filename: string; status: string; additions: number; deletions: number; patch?: string }[]; diffUrl: string;
   merge: { ok: boolean; blockers: string[]; cautions: string[]; sha: string; method: string };
+  plan?: string;
 };
+export type IssueRuns = { runs: { id: string; at: string; costUsd: number; turns: number; ok: boolean; shared: boolean; notes: string[] }[]; costUsd: number; exactCostUsd: number };
 
 export const isActive = (s?: RunStatus | null) => !!s && s.status !== "idle";
 
