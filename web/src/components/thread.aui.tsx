@@ -549,7 +549,7 @@ const Composer: FC<{ autoFocus: boolean }> = ({ autoFocus }) => {
     aui.composer().setText("");
   };
   return (
-    <ComposerPrimitive.Root
+    <ComposerPrimitive.Root data-tour="composer"
       className="aui-composer-root relative flex w-full flex-col"
       onSubmit={intercept}
       // The send button sends directly rather than submitting the form, so it is caught here.

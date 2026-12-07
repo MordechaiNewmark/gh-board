@@ -93,7 +93,7 @@ export function RunPanel({ repo, loop, onToast }: { repo: string; loop: LoopHand
         <div className="ml-auto flex flex-wrap items-center gap-1.5">
           {!active ? (
             <>
-              <Button size="sm" variant="outline" className="h-8" disabled={!canStart} onClick={() => setDialog({ kind: "start", mode: "once" })}><PlayIcon />Run one tick</Button>
+              <Button size="sm" variant="outline" className="h-8" data-tour="run" disabled={!canStart} onClick={() => setDialog({ kind: "start", mode: "once" })}><PlayIcon />Run one tick</Button>
               <Button size="sm" className="h-8 bg-brand text-brand-foreground hover:bg-brand/90" disabled={!canStart} onClick={() => setDialog({ kind: "start", mode: "continuous" })}><RepeatIcon />Run continuously</Button>
             </>
           ) : (

@@ -295,7 +295,7 @@ export default function App() {
             <span className="flex size-6 items-center justify-center rounded-md bg-brand text-brand-foreground"><KanbanIcon aria-hidden className="size-4" /></span>
             gh-board
           </div>
-          <button type="button" aria-haspopup="dialog" aria-expanded={pickingRepo} onClick={() => setPickingRepo(true)} className="flex min-h-10 min-w-0 flex-1 items-center gap-2 text-left text-[15px] font-semibold md:hidden">
+          <button type="button" data-tour="repos" aria-haspopup="dialog" aria-expanded={pickingRepo} onClick={() => setPickingRepo(true)} className="flex min-h-10 min-w-0 flex-1 items-center gap-2 text-left text-[15px] font-semibold md:hidden">
             <span className="flex size-7 shrink-0 items-center justify-center rounded-md bg-brand text-brand-foreground"><KanbanIcon aria-hidden className="size-4" /></span>
             <span className="min-w-0 truncate">{repo ? name : "Choose repository"}</span>
             <ChevronDownIcon aria-hidden className="size-4 shrink-0 text-muted-foreground" />
@@ -305,12 +305,12 @@ export default function App() {
               <TabsTrigger value="board" className="px-2 text-[13px] sm:px-3">Board</TabsTrigger>
               <TabsTrigger value="tree" className="px-2 text-[13px] sm:px-3">Hierarchy</TabsTrigger>
               <TabsTrigger value="code" className="px-2 text-[13px] sm:px-3">Code</TabsTrigger>
-              <TabsTrigger value="inbox" className="gap-1.5 px-2 text-[13px] sm:px-3">Inbox{(loop.data?.inbox.length ?? 0) > 0 && <span className="rounded-full bg-brand px-1.5 text-[10.5px] font-semibold leading-4 text-brand-foreground tabular-nums">{loop.data!.inbox.length}</span>}</TabsTrigger>
+              <TabsTrigger value="inbox" data-tour="inbox" className="gap-1.5 px-2 text-[13px] sm:px-3">Inbox{(loop.data?.inbox.length ?? 0) > 0 && <span className="rounded-full bg-brand px-1.5 text-[10.5px] font-semibold leading-4 text-brand-foreground tabular-nums">{loop.data!.inbox.length}</span>}</TabsTrigger>
               <TabsTrigger value="repo" className="px-2 text-[13px] sm:px-3">Repo</TabsTrigger>
             </TabsList>
           </Tabs>
           <div className="ml-auto flex items-center gap-1">
-            <Button variant="ghost" size="sm" className="h-8 gap-2 px-2" onClick={() => setAuthOpen(true)}
+            <Button variant="ghost" size="sm" className="h-8 gap-2 px-2" data-tour="account" onClick={() => setAuthOpen(true)}
               aria-label={!auth.connected ? "Connect GitHub" : multi ? `GitHub accounts: ${accounts.map((a) => a.login).join(", ")}${attention.length ? `. ${attention.length} need attention` : ""}` : `GitHub account: ${auth.login}`}>
               {auth.connected && auth.login ? (
                 multi ? (
@@ -331,12 +331,12 @@ export default function App() {
               </Button>
             )}
             <Button variant="ghost" size="icon-sm" className="size-8" aria-label="Walkthrough" title="Walkthrough" onClick={() => setTour(true)}><CircleHelpIcon /></Button>
-            <Button variant="ghost" size="icon-sm" className="size-8" aria-label="Settings" title="Settings" onClick={() => setSettingsOpen(true)}><SettingsIcon /></Button>
+            <Button variant="ghost" size="icon-sm" className="size-8" aria-label="Settings" title="Settings" data-tour="settings" onClick={() => setSettingsOpen(true)}><SettingsIcon /></Button>
           </div>
         </header>
 
         <div className="flex min-h-0 flex-1 flex-col md:flex-row">
-          <nav aria-label="Repositories" onKeyDown={(e) => { if (e.key === "Escape") setPickingRepo(false); }}
+          <nav aria-label="Repositories" data-tour="repos" onKeyDown={(e) => { if (e.key === "Escape") setPickingRepo(false); }}
             className={cn("shrink-0 flex-col bg-sidebar md:static md:z-auto md:flex md:w-[min(var(--nav-w),32vw)] md:p-0", pickingRepo ? "fixed inset-0 z-40 flex pb-[env(safe-area-inset-bottom)] pt-[env(safe-area-inset-top)]" : "hidden")}>
             <div className="flex items-center justify-between px-3 pt-2 md:hidden">
               <h2 className="text-base font-semibold">Repositories</h2>
@@ -404,7 +404,7 @@ export default function App() {
                 )}
               </div>
               {view === "board" && repo && (
-                <div role="group" aria-label="Board type" className="flex h-8 items-center rounded-md border bg-muted p-0.5 text-[12.5px] pointer-coarse:h-10">
+                <div role="group" aria-label="Board type" data-tour="boardtype" className="flex h-8 items-center rounded-md border bg-muted p-0.5 text-[12.5px] pointer-coarse:h-10">
                   {(["loop", "classic"] as const).map((m) => (
                     <button key={m} type="button" aria-pressed={(m === "loop") === loopMode} onClick={() => pickBoard(m)} title={m === "loop" ? "The delivery loop's own states. The loop moves the cards." : "Your status:<Column> board. You move the cards."}
                       className={cn("h-full rounded px-2.5 font-medium transition-colors pointer-coarse:min-w-14", (m === "loop") === loopMode ? "bg-background text-foreground shadow-xs" : "text-muted-foreground hover:text-foreground")}>
@@ -437,7 +437,7 @@ export default function App() {
           </main>
 
           <Splitter {...chatPane.handleProps} />
-          <aside id="chat" aria-label="Claude chat" className={cn("min-h-0 flex-1 flex-col bg-background md:flex md:w-[min(var(--chat-w),45vw)] md:flex-none", chat ? "flex" : "hidden")}>
+          <aside id="chat" data-tour="chat" aria-label="Claude chat" className={cn("min-h-0 flex-1 flex-col bg-background md:flex md:w-[min(var(--chat-w),45vw)] md:flex-none", chat ? "flex" : "hidden")}>
             <SessionBar onShow={showSession} />
             <AgentsBar onOpen={(name) => { const known = repos.find((r) => r.name.toLowerCase() === name.toLowerCase())?.name ?? name; pickRepo(known); setView("board"); }} />
             <div className="min-h-0 flex-1">
@@ -463,7 +463,7 @@ export default function App() {
             const on = view === v.id;
             const waiting = v.id === "inbox" ? loop.data?.inbox.length ?? 0 : 0;
             return (
-              <button key={v.id} type="button" aria-current={on ? "page" : undefined} onClick={() => { setPickingRepo(false); setView(v.id); }}
+              <button key={v.id} type="button" data-tour={v.id === "inbox" ? "inbox" : v.id === "chat" ? "chat" : undefined} aria-current={on ? "page" : undefined} onClick={() => { setPickingRepo(false); setView(v.id); }}
                 className={cn("relative flex h-14 min-w-0 flex-1 flex-col items-center justify-center gap-0.5 text-[11px] font-medium", on ? "text-brand" : "text-muted-foreground")}>
                 <v.icon aria-hidden className="size-5" />
                 {v.label}

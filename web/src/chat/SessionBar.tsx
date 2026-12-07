@@ -32,7 +32,7 @@ export function SessionBar({ onShow }: { onShow: (key: number) => void }) {
           </div>
         );
       })}
-      <Button variant="ghost" size="icon-sm" className="size-7 shrink-0" aria-label="New chat session" title={list.length >= MAX_SESSIONS ? `Up to ${MAX_SESSIONS} chats at once` : "New chat session"} disabled={list.length >= MAX_SESSIONS} onClick={addSession}><PlusIcon /></Button>
+      <Button variant="ghost" size="icon-sm" className="size-7 shrink-0" data-tour="sessions" aria-label="New chat session" title={list.length >= MAX_SESSIONS ? `Up to ${MAX_SESSIONS} chats at once` : "New chat session"} disabled={list.length >= MAX_SESSIONS} onClick={addSession}><PlusIcon /></Button>
     </div>
   );
 }
