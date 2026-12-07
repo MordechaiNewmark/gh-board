@@ -4,15 +4,16 @@
 // caps, one run per repo), builds its sandbox-ish launch (runner/command.mjs), watches its output, and can kill
 // its whole process tree. State that matters (issues, labels, PRs) stays in GitHub.
 import { spawn } from 'node:child_process';
-import { appendFile, mkdir, readFile, readdir } from 'node:fs/promises';
+import { appendFile, mkdir, readFile, readdir, rm } from 'node:fs/promises';
 import { existsSync, readFileSync, writeFileSync, renameSync } from 'node:fs';
 import { delimiter, join } from 'node:path';
-import { parseRepo } from '../repo-cache.mjs';
+import { parseRepo, git } from '../repo-cache.mjs';
 import { parseConf, gateStatus, readiness, modulesOf as confModules, CONF_PATH } from '../loop/conf.mjs';
 import { checkPlugin } from './plugin.mjs';
 import { AUTONOMY, RUNNABLE_SKILLS, buildArgs, buildEnv, permissions, promptFor, jqShim, resolveClaude, skillPrompt, tokenKind, splitList } from './command.mjs';
 import { makeScrubber, parseStreamObject, effectOf, lineSplitter } from './log.mjs';
 import { createWorkspaces, apiReader } from './workspace.mjs';
+import { EXTERNAL_AGENTS, externalList, resolveExternal, externalPrompt, externalBranch, parseExternalLine } from './external.mjs';
 import { PRESETS, DEFAULT_PRESET, TIERS, checkTiers } from '../loop/models.mjs';
 
 const num = (v, d, min = 0) => (Number.isFinite(Number(v)) && Number(v) > min ? Number(v) : d);
@@ -310,6 +311,119 @@ export function createRunner({ dataDir, workRoot, runsRoot, accounts, claudeAuth
     return pub(key, full);
   }
 
+  /**
+   * Hand one task to another agent CLI (Codex). The agent edits a throwaway worktree with no GitHub token; this code
+   * then runs the repo's gate, commits, pushes the branch and opens the pull request as agent-authored. Never merges.
+   */
+  async function runExternal(repo, { agent = 'codex', issue, confirm } = {}) {
+    const { full, key } = parseRepo(repo);
+    const def = EXTERNAL_AGENTS[agent];
+    const n = Number(String(issue ?? '').replace(/^#/, ''));
+    if (!def) throw new Error(`Unknown agent "${agent}". Available: ${Object.keys(EXTERNAL_AGENTS).join(', ')}.`);
+    if (!Number.isInteger(n) || n < 1) throw new Error('issue must be an issue number.');
+    guardStart(key, { confirm }, `${def.label} will edit code for issue #${n} and gh-board will push a branch and open a pull request on this repository.`);
+    capCheck(key);
+    const bin = resolveExternal(agent, { env });
+    const s = state(key); const c = cfg(key);
+    s.status = 'starting'; s.mode = 'skill'; s.stopping = false; s.paused = false; s.lastError = '';
+    let prep;
+    try { prep = await prepare(full, 'skill', { gate: true }); } catch (e) { s.status = 'idle'; s.mode = ''; throw e; }
+    const { acct, ws, conf } = prep;
+    const base = ws.branch;
+    const branch = externalBranch(agent, n);
+    const wt = join(ws.dir, '.worktrees', `ext-${agent}-${n}`);
+    const agentEnv = buildEnv({ base: env, token: null, claudeEnv: {}, pass: [...def.envPass, ...envPass], apiHost });
+    const scrub = makeScrubber([acct.token, ...def.envPass.map((k) => env[k])], (x) => claudeAuth.scrub(accounts.scrub(x)));
+    const id = new Date().toISOString().replace(/[:.]/g, '-');
+    await mkdir(runsDir(full), { recursive: true });
+    const t = { id, kind: 'skill', startedAt: new Date().toISOString(), activity: `Starting ${def.label}…`, model: def.label, turns: 0, events: [], file: join(runsDir(full), `${id}.jsonl`), write: Promise.resolve(), prompt: `${def.label} implements #${n}`, tools: new Map(), did: { dispatched: 1, prOpened: 0, merged: 0, escalation: 0 } };
+    s.tick = t; s.status = 'running';
+    day(key).ticks += 1; c.counters.ticks += 1; save();
+    record(t, scrub, { type: 'note', text: `${def.label} started on #${n} as @${acct.login}'s task, branch ${branch}.` });
+    onChange(full);
+
+    const run = (async () => {
+      const g = (args, o = {}) => git(['-C', ws.dir, ...args], o);
+      const note = (text) => { t.activity = text; record(t, scrub, { type: 'note', text }); onChange(full); };
+      const issueData = await acct.gh(`/repos/${full}/issues/${n}`);
+      if (issueData.pull_request) throw new Error(`#${n} is a pull request, not a task.`);
+      if (issueData.state !== 'open') throw new Error(`#${n} is closed.`);
+      await rm(wt, { recursive: true, force: true });
+      await g(['worktree', 'prune']).catch(() => {});
+      await g(['worktree', 'add', '-B', branch, wt, `origin/${base}`]);
+      const w = (args, o = {}) => git(['-C', wt, ...args], o);
+      note(`Worktree ready; ${def.label} is working.`);
+      // The agent
+      const outcome = await new Promise((done) => {
+        const child = spawn(bin.command, [...bin.prefix, ...def.args()], { cwd: wt, env: agentEnv, shell: bin.shell, windowsHide: true, detached: process.platform !== 'win32', stdio: ['pipe', 'pipe', 'pipe'] });
+        s.child = child;
+        let timedOut = false; let spawnErr = null;
+        const timer = setTimeout(() => { timedOut = true; killTree(child); }, lim.tickTimeoutMs);
+        const out = lineSplitter((line) => { for (const ev of parseExternalLine(line)) { if (ev.type === 'tool') t.activity = `$ ${scrub(ev.summary)}`.slice(0, 240); else if (ev.type === 'text') t.activity = scrub(ev.text).split('\n')[0].slice(0, 240); record(t, scrub, ev); } onChange(full); });
+        child.stdout.setEncoding('utf8'); child.stderr.setEncoding('utf8');
+        child.stdout.on('data', (d) => out.push(d));
+        child.stderr.on('data', (d) => { const l = String(d).trim(); if (l) record(t, scrub, { type: 'stderr', text: l.slice(0, 800) }); });
+        child.stdin.on('error', () => {});
+        child.stdin.end(externalPrompt({ issue: issueData, conf, base }));
+        child.on('error', (e) => { spawnErr = e; });
+        child.on('close', (code) => { clearTimeout(timer); out.end(); done({ code, timedOut, spawnErr }); });
+      });
+      s.child = null;
+      if (s.stopping) throw new Error('Stopped.');
+      if (outcome.spawnErr) throw new Error(`Could not start ${def.label}: ${outcome.spawnErr.message}`);
+      if (outcome.timedOut) throw new Error(`${def.label} timed out after ${Math.round(lim.tickTimeoutMs / 60000)} minutes.`);
+      if (outcome.code !== 0) throw new Error(`${def.label} exited with code ${outcome.code}. Check its login (${def.help}).`);
+      // The result
+      const changed = (await w(['status', '--porcelain'])).trim();
+      if (!changed) throw new Error(`${def.label} made no changes.`);
+      note('Running the gate on its work…');
+      const gateCmd = String(conf.GATE_CMD || '').trim();
+      const gate = await new Promise((done) => {
+        const p = spawn(gateCmd, { cwd: wt, env: agentEnv, shell: true, windowsHide: true, detached: process.platform !== 'win32', stdio: ['ignore', 'pipe', 'pipe'] });
+        s.child = p;
+        let tail = ''; const keep = (d) => { tail = (tail + d).slice(-1500); };
+        p.stdout.on('data', keep); p.stderr.on('data', keep);
+        const timer = setTimeout(() => killTree(p), lim.tickTimeoutMs);
+        p.on('error', (e) => { clearTimeout(timer); done({ ok: false, tail: e.message }); });
+        p.on('close', (code) => { clearTimeout(timer); done({ ok: code === 0, tail }); });
+      });
+      s.child = null;
+      if (s.stopping) throw new Error('Stopped.');
+      if (!gate.ok) { record(t, scrub, { type: 'note', text: `Gate failed: ${gate.tail.trim().split('\n').slice(-6).join(' | ')}` }); throw new Error(`The gate failed on ${def.label}'s work, so nothing was pushed. Last output: ${scrub(gate.tail.trim().split('\n').slice(-3).join(' | ')).slice(0, 300)}`); }
+      const title = `${String(issueData.title || `Task ${n}`).slice(0, 120)} (#${n})`;
+      await w(['add', '-A']);
+      await w(['-c', `user.name=gh-board (${def.label})`, '-c', 'user.email=noreply@gh-board.invalid', 'commit', '--quiet', '-m', `${title}\n\nAuthored by ${def.label} through gh-board.`]);
+      note(`Gate passed; pushing ${branch}…`);
+      await w(['push', '--force-with-lease', 'origin', `HEAD:refs/heads/${branch}`], { token: acct.token, timeout: 120000 });
+      const pr = await acct.gh(`/repos/${full}/pulls`, { method: 'POST', body: { title, head: branch, base, body: `Closes #${n}\n\nImplemented by ${def.label} through gh-board. The gate (\`${gateCmd}\`) passed on this branch before it was pushed. It still needs the independent review and your merge.` } });
+      await acct.gh(`/repos/${full}/issues/${pr.number}/labels`, { method: 'POST', body: { labels: ['agent-authored', 'status:in-review'] } }).catch(() => {});
+      for (const l of ['status:ready', 'status:claimed']) await acct.gh(`/repos/${full}/issues/${n}/labels/${encodeURIComponent(l)}`, { method: 'DELETE' }).catch(() => {});
+      await acct.gh(`/repos/${full}/issues/${n}/labels`, { method: 'POST', body: { labels: ['status:in-review'] } }).catch(() => {});
+      t.did.prOpened += 1; c.counters.prsOpened += 1;
+      note(`Opened PR #${pr.number}.`);
+      return { pr: pr.number };
+    })();
+
+    void (async () => {
+      let error = '';
+      try { await run; } catch (e) { error = scrub(String(e?.message || e)).slice(0, 600); }
+      await rm(wt, { recursive: true, force: true }).catch(() => {});
+      await git(['-C', ws.dir, 'worktree', 'prune']).catch(() => {});
+      const stopped = s.stopping;
+      const summary = { id, kind: 'skill', startedAt: t.startedAt, endedAt: new Date().toISOString(), ok: !error, error, stopped, turns: 0, costUsd: 0, did: t.did, idle: false, denials: [], text: error ? '' : `${def.label} opened a pull request for #${n}.` };
+      record(t, scrub, { type: 'note', text: error ? `${def.label} run ended: ${error}` : `${def.label} run finished.` });
+      await t.write;
+      s.child = null; s.tick = null; s.lastTick = { ...summary, events: t.events.slice(-80) };
+      if (error && !stopped) s.lastError = error;
+      s.status = 'idle'; s.mode = ''; s.stopping = false;
+      save(); onChange(full);
+      try { onFinish(full, summary); } catch {}
+    })();
+    await new Promise((r) => setTimeout(r, 30));
+    return pub(key, full);
+  }
+  const externalAgents = () => externalList().map((a) => { try { return { ...a, ok: !!resolveExternal(a.id, { env }), error: '' }; } catch (e) { return { ...a, ok: false, error: String(e.message || e) }; } });
+
   /** Stop now: kill the session's whole process tree and cancel anything scheduled. */
   function stop(repo) {
     const { full, key } = parseRepo(repo);
@@ -458,5 +572,5 @@ export function createRunner({ dataDir, workRoot, runsRoot, accounts, claudeAuth
   const activeRepos = () => [...live.entries()].filter(([, s]) => active(s)).map(([key]) => key);
   process.once('exit', () => { for (const s of live.values()) killTree(s.child); });
 
-  return { start, stop, stopAll, pause, resume, setup, runSkill, setAutonomy, status, preflight, readiness: repoReadiness, readerFor, modulesOf, modelChoice, setModelChoice, testModels, history, log, issueRuns, anyActive, agents, activeRepos, workspaces, limits: lim };
+  return { start, stop, stopAll, pause, resume, setup, runSkill, setAutonomy, status, preflight, readiness: repoReadiness, readerFor, modulesOf, modelChoice, setModelChoice, testModels, history, log, issueRuns, runExternal, externalAgents, anyActive, agents, activeRepos, workspaces, limits: lim };
 }

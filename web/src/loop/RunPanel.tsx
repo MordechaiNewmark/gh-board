@@ -7,6 +7,7 @@ import { ago, isActive, type Autonomy, type LoopHandle, type RunEvent } from "@/
 import { cn } from "@/lib/utils";
 import { ConfirmDialog, Fact, Notice, chip, tone } from "./bits";
 import { AutoStart } from "./AutoStart";
+import { HandOff } from "./HandOff";
 
 const DIAL: { id: Autonomy; title: string; note: string }[] = [
   { id: "supervised", title: "Supervised", note: "One action per tick. You merge every pull request." },
@@ -87,6 +88,7 @@ export function RunPanel({ repo, loop, onToast }: { repo: string; loop: LoopHand
           </select>
         </label>
         <AutoStart repo={repo} readOnly={run.readOnly} onToast={onToast} />
+        <HandOff repo={repo} readOnly={run.readOnly} busyRun={active} onToast={onToast} onStarted={() => void loop.refresh()} />
 
         <div className="ml-auto flex flex-wrap items-center gap-1.5">
           {!active ? (

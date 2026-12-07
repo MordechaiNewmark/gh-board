@@ -935,6 +935,8 @@ const routes = {
   'GET /api/runner/log': async (u) => { const repo = checkRepo(q(u, 'repo')); const ticks = await runner.history(repo); const id = q(u, 'tick') || ticks[0]; return { ticks, tick: id || null, events: id ? await runner.log(repo, id) : [] }; },
   'POST /api/runner/start': (u, b) => runner.start(checkRepo(b.repo), { mode: b.mode, confirm: b.confirm }),
   'POST /api/runner/setup': (u, b) => runner.setup(checkRepo(b.repo), { confirm: b.confirm }),
+  'GET /api/runner/external': () => ({ agents: runner.externalAgents ? runner.externalAgents() : [] }),
+  'POST /api/runner/external': (u, b) => runner.runExternal(checkRepo(b.repo), { agent: b.agent, issue: b.issue, confirm: b.confirm }),
   'POST /api/runner/skill': (u, b) => runner.runSkill(checkRepo(b.repo), { skill: b.skill, args: b.args, confirm: b.confirm }),
   'POST /api/runner/stop': (u, b) => runner.stop(checkRepo(b.repo)),
   'POST /api/runner/stop-all': () => runner.stopAll(),

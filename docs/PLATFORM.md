@@ -542,3 +542,14 @@ repo's own scripts as your user, with your GitHub token in their environment. A 
 that steers them can read your files, call this server on localhost, or push and merge through the API, whatever the
 denied-command list says. Run the loop only on repositories you trust, protect the base branch on GitHub (require a
 human review), and give the runner a fine-grained token limited to that repository, or run it in a container or VM.
+
+## Other coding agents (Codex)
+
+The Claude Code plugin writes and patches tasks with Claude models. A task can instead be handed to **Codex**: Run panel > "Build a task with Codex…" (shown only when the `codex` CLI is installed on the computer running gh-board: `npm i -g @openai/codex`, then `codex login`; or set `CODEX_BIN`).
+
+- Codex edits files in a throwaway git worktree (`codex exec --sandbox workspace-write`). The task text goes in on stdin, fenced as untrusted data, never on a command line.
+- Codex gets **no GitHub token and no Claude credential**. Its own login is used; `CODEX_API_KEY` / `OPENAI_API_KEY` reach it only if the server has them.
+- gh-board then runs the repo's gate (`GATE_CMD`) on the result. If it fails, nothing is pushed. If it passes, gh-board commits, pushes `agent/codex-issue-N` and opens a pull request that closes the task, labeled `agent-authored` and `status:in-review`.
+- It never merges. The independent Claude review and your own merge decision apply as for any agent pull request.
+- Counts toward the daily session cap; one run per repo at a time. Codex's cost is not measured (the session shows $0.00).
+- Owner only, local only: not available to members or on the hosted board.

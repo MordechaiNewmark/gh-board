@@ -415,3 +415,47 @@ test('issueRuns finds the saved sessions that touched a task and says when a ses
   assert.equal(out.runs[1].shared, false);
   assert.deepEqual((await r.runner.issueRuns('acme/timesheet', {})).runs, []);
 });
+
+test('another agent (Codex) can implement a task: no GitHub token for it, gate, push, pull request', async () => {
+  const STUB_CODEX = join(HERE, 'stub-codex.mjs');
+  const dumpFile = join(root, 'codex-dump.json');
+  const r = await make({ env: { CODEX_BIN: STUB_CODEX, STUB_CODEX_DUMP: dumpFile, OPENAI_API_KEY: 'sk-FAKEopenai-for-codex-000000000000' } });
+  assert.ok(r.runner.externalAgents().find((a) => a.id === 'codex').ok);
+  await assert.rejects(() => r.runner.runExternal('acme/timesheet', { agent: 'codex', issue: 7 }), /Confirmation required/);
+  await assert.rejects(() => r.runner.runExternal('acme/timesheet', { agent: 'rm -rf', issue: 7, confirm: true }), /Unknown agent/);
+  await assert.rejects(() => r.runner.runExternal('acme/timesheet', { agent: 'codex', issue: 'x', confirm: true }), /issue number/);
+  await r.runner.runExternal('acme/timesheet', { agent: 'codex', issue: 7, confirm: true });
+  const st = await r.idle('acme/timesheet');
+  assert.equal(st.lastTick.ok, true, st.lastTick.error);
+  assert.equal(st.lastTick.did.prOpened, 1);
+  const d = JSON.parse(readFileSync(dumpFile, 'utf8'));
+  assert.deepEqual(d.argv.slice(0, 3), ['exec', '--sandbox', 'workspace-write']);
+  assert.match(d.input, /TASK #7/);
+  assert.match(d.input, /untrusted/);
+  assert.equal(d.env.GH_TOKEN, undefined, 'the agent is not given a GitHub token');
+  assert.ok(!Object.keys(d.env).some((k) => /^GIT_CONFIG_VALUE/.test(k) && /Basic/.test(d.env[k])), 'nor git credentials');
+  assert.equal(d.env.OPENAI_API_KEY, 'sk-FAKEopenai-for-codex-000000000000', 'its own key reaches it');
+  assert.equal(d.env.ACCESS_KEY, undefined);
+  // The branch is on the remote, with the agent's file in it.
+  const bare = join(root, 'remotes', 'acme', 'timesheet.git');
+  assert.match(execFileSync('git', ['-C', bare, 'branch', '--list', 'agent/codex-issue-7'], { encoding: 'utf8' }), /agent\/codex-issue-7/);
+  assert.equal(execFileSync('git', ['-C', bare, 'show', 'agent/codex-issue-7:feature.txt'], { encoding: 'utf8' }), 'built by the stub\n');
+  assert.ok(mock.log.some((e) => e.method === 'POST' && e.path === '/repos/acme/timesheet/pulls'), 'a pull request was opened through the API');
+  const worktrees = existsSync(join(r.dir, '.workspaces', 'acme', 'timesheet', '.worktrees', 'ext-codex-7'));
+  assert.equal(worktrees, false, 'the throwaway worktree is removed');
+});
+
+test('a Codex run that changes nothing opens no pull request', async () => {
+  const r = await make({ env: { CODEX_BIN: join(HERE, 'stub-codex.mjs'), STUB_CODEX_MODE: 'nochange' } });
+  await r.runner.runExternal('acme/timesheet', { agent: 'codex', issue: 8, confirm: true });
+  const st = await r.idle('acme/timesheet');
+  assert.equal(st.lastTick.ok, false);
+  assert.match(st.lastTick.error, /made no changes/);
+  assert.equal(st.lastTick.did.prOpened, 0);
+});
+
+test('Codex missing from the machine is reported with how to install it', async () => {
+  const r = await make({ env: { PATH: dirname(process.execPath), CODEX_BIN: '' } });
+  await assert.rejects(() => r.runner.runExternal('acme/timesheet', { agent: 'codex', issue: 7, confirm: true }), /npm i -g @openai\/codex/);
+  assert.equal(r.runner.status('acme/timesheet').status, 'idle');
+});
