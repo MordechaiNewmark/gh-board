@@ -12,6 +12,11 @@ import { createAccounts } from './accounts.mjs';
 import { createClaudeAuth } from './claude-auth.mjs';
 import { createLogin, openrouterLanding } from './login.mjs';
 import { createTunnel, isRemote } from './tunnel.mjs';
+import { createConversations, fileConversations, vaultConversations } from './conversations.mjs';
+import { createRepoLinks } from './repo-links.mjs';
+import { createRelay, RelayError } from './relay.mjs';
+import { createConnector } from './connector.mjs';
+import { grepLocal, readFileLocal } from './providers/local-tools.mjs';
 import { replayHistory } from './history.mjs';
 import { scope, perUser, currentMember } from './tenancy.mjs';
 import { createUsers, MEMBER_ROUTES, checkMemberBody } from './users.mjs';
@@ -20,7 +25,7 @@ import { createVault } from './vault.mjs';
 import { securityHeaders, allowInlineScripts, issueNumber } from './security.mjs';
 import { createSessions, fileStore, redisStore, sessionCookie, readSessionCookie, clientAddress, IDLE_S, MAX_S } from './session.mjs';
 import { initProviders, providerRoutes, isClaude, runProviderChat, defineTool, offerKey, snapshotProviders, restoreProviders, connectOpenRouter } from './providers/index.mjs';
-import { isHosted, prepareHosted, localOnlyRoute, savesState, checkHostedProvider, hostedNote, memberNote, hostedClaude, hostedAgent, NO_CLAUDE_CODE, HOSTED_TOOLS_OFF, GATEWAY_ID, GATEWAY_KEY_ENV } from './hosted.mjs';
+import { isHosted, prepareHosted, localOnlyRoute, savesState, checkHostedProvider, hostedNote, memberNote, computerNote, hostedClaude, hostedAgent, NO_CLAUDE_CODE, HOSTED_TOOLS_OFF, GATEWAY_ID, GATEWAY_KEY_ENV } from './hosted.mjs';
 import { createRunner } from './runner/index.mjs';
 import { createNotifier } from './notify.mjs';
 import { createTriggers } from './triggers.mjs';
@@ -72,6 +77,8 @@ const ownerAccounts = createAccounts({
   // The GitHub CLI session belongs to github.com: never send it to an overridden API host.
   cliToken: () => (!HOSTED && GITHUB_API === 'https://api.github.com' ? execFileSync('gh', ['auth', 'token'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], windowsHide: true }).trim() : ''),
 });
+// The user's own clones (Settings > Remote access). Never on the hosted board, and never for members.
+const links = HOSTED ? null : createRepoLinks({ dir: DATA_DIR, appDir: __dirname, remoteBase: process.env.RUNNER_GIT_REMOTE_BASE || 'https://github.com' });
 const tunnel = createTunnel({ dir: DATA_DIR, port: PORT });
 const ownerClaudeAuth = createClaudeAuth({ dir: DATA_DIR, envFile: join(__dirname, '.env') });
 // Inside a member's request these are the member's own (tenancy.mjs); otherwise the owner's.
@@ -84,7 +91,7 @@ const login = createLogin({ ...(process.env.OPENROUTER_API_URL && { openrouterAp
 const notifier = createNotifier({ dir: DATA_DIR });
 const ownerRunner = createRunner({
   onFinish: (repo, run) => { void notifier.runEnded(repo, run); },
-  dataDir: DATA_DIR, accounts: ownerAccounts, claudeAuth: ownerClaudeAuth, readOnly: READ_ONLY,
+  dataDir: DATA_DIR, links, accounts: ownerAccounts, claudeAuth: ownerClaudeAuth, readOnly: READ_ONLY,
   workRoot: process.env.RUNNER_WORKSPACES || join(DATA_DIR, '.workspaces'), runsRoot: process.env.RUNNER_RUNS || join(DATA_DIR, '.runs'),
 });
 const runner = perUser('runner', ownerRunner);
@@ -116,7 +123,7 @@ async function disconnect(login) {
   if (currentMember()) return { ...(await authStatus()), removed }; // members have no checkouts, and no say over the owner's
   device = null;
   // Checkouts of repos only that account could reach are private to it: drop them with the account.
-  await Promise.all(orphaned.map((r) => dropCheckout(r).catch(() => {})));
+  await Promise.all(orphaned.map((r) => dropCheckout(r, { clone: links?.pathOf(r) || '' }).catch(() => {})));
   return { ...(await authStatus()), removed };
 }
 const ghForm = (url, body) => fetch(url, { method: 'POST', headers: { Accept: 'application/json' }, body: new URLSearchParams(body) }).then((r) => r.json());
@@ -384,8 +391,35 @@ async function syncCheckout(repo, { ref, onProgress, maxAgeMs } = {}) {
   onProgress?.(`Checking ${full}…`);
   const { gh, token } = await forRepo(full); // clone with the token of the account that owns this repo
   const info = await gh(`/repos/${full}`);
-  return syncRepo(full, { ref, token, info: { size: info.size, default_branch: info.default_branch }, onProgress, maxAgeMs });
+  // With a clone folder chosen, the checkout comes from the user's own clone. If that fails, chat still gets a copy.
+  let clone = '';
+  if (links?.root() || links?.pathOf(full)) {
+    const show = setInterval(() => { const l = links.view().repos.find((r) => r.repo.toLowerCase() === full.toLowerCase()); if (l?.state === 'cloning') onProgress?.(l.text); }, 700);
+    try { clone = (await links.ensure(full, { token, sizeKb: info.size })) || ''; }
+    catch (e) { onProgress?.(`${accounts.scrub(e.message || e)} Using a separate copy for this chat.`); }
+    finally { clearInterval(show); }
+  }
+  return syncRepo(full, { ref, token, info: { size: info.size, default_branch: info.default_branch }, onProgress, maxAgeMs, clone, ...(clone && { url: links.urlOf(full) }) });
 }
+/** Clone a repo into the user's folder and link it. Resolves when done; the sidebar follows links.view(). */
+async function cloneRepo(repo, { confirm = false } = {}) {
+  const { full } = parseRepo(repo);
+  if (!links.root()) throw new Error('Choose a folder for your repositories first: Settings > Remote access, on the computer running gh-board.');
+  const { gh, token } = await ownerAccounts.forRepo(full);
+  const info = await gh(`/repos/${full}`);
+  return links.ensure(info.full_name || full, { token, sizeKb: info.size, confirm });
+}
+
+/* ---- saved chats ---- */
+const conversations = createConversations({ everyMs: HOSTED ? 10000 : 3000 });
+let ownerChats = null;
+function chatStore() {
+  const m = currentMember();
+  if (HOSTED) return vaultConversations(vault, m?.id, { max: m ? 300 : 1000 });
+  if (m) return (m.chats ||= fileConversations(join(m.dir, '.conversations'), { max: 500 }));
+  return (ownerChats ||= fileConversations(join(DATA_DIR, '.conversations')));
+}
+const chatOwner = () => String(currentMember()?.id || 'owner');
 
 /* ---- per-chat file context ---- */
 const downloads = new Map();
@@ -509,7 +543,7 @@ async function agentStatus(ctx, a) {
   return { agents: repos.map(agentReport), stillRunning: running() };
 }
 
-const READ_NAMES = ['agent_status', 'sync_repo', 'list_repos', 'list_issues', 'get_issue', 'list_sub_issues', 'list_labels', 'list_milestones', 'list_assignees', 'list_tree', 'read_file', 'search_code', 'generate_file', 'check_issues', 'use_skill'];
+const READ_NAMES = ['search_computer', 'read_computer_file', 'agent_status', 'sync_repo', 'list_repos', 'list_issues', 'get_issue', 'list_sub_issues', 'list_labels', 'list_milestones', 'list_assignees', 'list_tree', 'read_file', 'search_code', 'generate_file', 'check_issues', 'use_skill'];
 // Planner drafts can name each other before they have numbers.
 const draftIn = { ...issueIn, key: z.string().optional().describe('Short id for this draft, unique in the call, so other drafts can depend on it'), depends_on: z.array(z.string()).optional().describe('Keys of drafts in this call and/or existing issues as "#12". The server writes the Depends-on line and the status label') };
 
@@ -550,6 +584,11 @@ function ghTools(ctx, T = defineTool) {
         if (!ctx.checkout || parseRepo(ctx.repo).key !== want.key) throw new Error(`Analysis works on the repo selected in the board (${ctx.repo || 'none'}). Ask the user to select ${want.full} there first.`);
         return syncCheckout(want.full, { ref: a.ref, maxAgeMs: 20000, onProgress: (text) => ctx.send({ type: 'progress', tool: 'sync_repo', text }) });
       }),
+      ...(ctx.computer ? [
+        T('search_computer', "Search a whole repository on the user's connected computer with a regular expression (committed code, default branch). Only repositories cloned there.", { repo: R, pattern: z.string(), glob: z.string().optional(), path: z.string().optional(), ignore_case: z.boolean().optional(), context: z.number().optional() }, (a) => relay.ask(ctx.member, 'search', a, { signal: ctx.signal })),
+        T('read_computer_file', "Read part of a file of a repository cloned on the user's connected computer, with line numbers.", { repo: R, path: z.string(), offset: z.number().optional(), limit: z.number().optional() }, (a) => relay.ask(ctx.member, 'read', a, { signal: ctx.signal })),
+        T('clone_on_computer', "Clone a repository into the user's folder on their connected computer, or update it if it is there.", { repo: R }, (a) => relay.ask(ctx.member, 'clone', a, { signal: ctx.signal })),
+      ] : []),
       T('list_tree', 'List a directory of the repo through the GitHub API (path "" = root). Prefer Glob on the local checkout.', { repo: R, path: z.string().default(''), ref: z.string().optional() }, (a) => listTree(a.repo, a.path, a.ref)),
       T('read_file', 'Read one file through the GitHub API (any ref). Prefer Read on the local checkout.', { repo: R, path: z.string(), ref: z.string().optional() }, (a) => readFileGH(a.repo, a.path, a.ref)),
       T('search_code', 'GitHub code search (default branch, indexed). Prefer Grep on the local checkout.', { repo: R, q: z.string() }, (a) => searchCode(a.repo, a.q)),
@@ -623,11 +662,13 @@ Labels: reuse existing ones; add one type label (bug, enhancement, tech-debt, do
 /* -------------------------------- HTTP --------------------------------- */
 
 const json = (res, code, data) => { res.writeHead(code, { 'Content-Type': 'application/json' }); res.end(JSON.stringify(data)); };
-const readBody = (req, max = 30e6) => new Promise((resolve, reject) => {
+const readText = (req, max = 30e6) => new Promise((resolve, reject) => {
   const parts = []; let n = 0;
   req.on('data', (c) => { n += c.length; if (n > max) { reject(new Error('Request too large')); req.destroy(); } else parts.push(c); });
-  req.on('end', () => { try { const s = Buffer.concat(parts).toString('utf8'); resolve(s ? JSON.parse(s) : {}); } catch (e) { reject(e); } });
+  req.on('end', () => resolve(Buffer.concat(parts).toString('utf8')));
+  req.on('error', reject);
 });
+const readBody = async (req, max) => { const s = await readText(req, max); return s ? JSON.parse(s) : {}; };
 
 const trunc = (v) => typeof v === 'string' ? (v.length > 400 ? `${v.slice(0, 400)}... (+${v.length - 400} chars)` : v)
   : Array.isArray(v) ? v.map(trunc) : v && typeof v === 'object' ? Object.fromEntries(Object.entries(v).map(([k, x]) => [k, trunc(x)])) : v;
@@ -661,12 +702,16 @@ const sessionCwd = new Map(); try { for (const [k, v] of Object.entries(JSON.par
 const saveSessions = () => { try { writeFileSync(SESSIONS_FILE, JSON.stringify(Object.fromEntries(sessionCwd))); } catch {} };
 
 async function chat(req, res) {
-  const { message, repo, sessionId, autoApprove, files, chatId, provider, model, history } = await readBody(req);
+  const { message, repo, sessionId, autoApprove, files, chatId, provider, model, history, messageId, turns } = await readBody(req);
   res.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-cache', Connection: 'keep-alive' });
-  const send = (o) => { if (!res.writableEnded) res.write(`data: ${JSON.stringify(o)}\n\n`); };
+  const write = (o) => { if (!res.writableEnded) res.write(`data: ${JSON.stringify(o)}\n\n`); };
+  let saved = null; // the recorder of this turn, for the saved chat
+  const send = (o) => { if (!abort.signal.aborted) saved?.event(o); write(o); };
   const abort = new AbortController();
   const mine = new Set();
-  res.on('close', () => { abort.abort(); for (const id of mine) { pending.get(id)?.(false); pending.delete(id); } });
+  // Saved before the response ends: a hosted server may be paused right after it.
+  const finishReply = async () => { await saved?.end(); res.end(); };
+  res.on('close', () => { abort.abort(); void saved?.end(); for (const id of mine) { pending.get(id)?.(false); pending.delete(id); } });
 
   // A member of a multi-user board is limited the way the hosted board is: no checkout, no file tools, no loop.
   const member = currentMember();
@@ -674,16 +719,26 @@ async function chat(req, res) {
   // The agent's working directory is the selected repo's checkout (created empty here; sync_repo fills it).
   let checkout = null, repoName = '';
   try { repoName = parseRepo(repo).full; if (!limited) checkout = checkoutDir(repoName); } catch {}
+  if (chatId) {
+    try {
+      saved = await conversations.record(chatStore(), chatOwner(), { id: chatId, repo: repoName, message, files, messageId, turns, claude: isClaude(provider) }, (error) => write({ type: 'unsaved', error: redact(error) }));
+      if (abort.signal.aborted) return void saved.end();
+    } catch (e) { write({ type: 'unsaved', error: redact(e.message || e) }); }
+  }
+  // Working on a repo for the first time clones it into the user's folder. The reply does not wait for it.
+  if (checkout && links.root() && !links.pathOf(repoName)) void cloneRepo(repoName).catch(() => {});
+  let computer = null;
+  if (HOSTED) try { computer = await relay.status(member?.id); if (!computer.paired) computer = null; } catch { /* the chat works without it */ }
   // A member's Claude process gets their key and a home folder of its own: nothing of the owner's sign-in.
   const own = member ? hostedAgent({ ...process.env, CLAUDE_CODE_OAUTH_TOKEN: '' }, member.dir) : null;
   if (own) own.env.ANTHROPIC_API_KEY = claudeAuth.agentEnv({}).ANTHROPIC_API_KEY || '';
   const hosted = own || (HOSTED && SUBSCRIPTION ? hostedAgent(claudeAuth.agentEnv(process.env), HOSTED.dir) : null);
   const cwd = hosted?.cwd || checkout || EMPTY_DIR;
   if (!HOSTED) mkdirSync(cwd, { recursive: true });
-  const note = () => (member ? memberNote(repoName) : HOSTED ? hostedNote(repoName) : '');
+  const note = () => (member ? memberNote(repoName) : HOSTED ? hostedNote(repoName) : '') + (computer ? computerNote(computer) : '');
   const offered = (d) => !limited || !HOSTED_TOOLS_OFF.has(d.name);
 
-  const ctx = { ...filesFor(`${member?.id || ''}:${chatId || ''}`), send, repo: repoName, checkout, signal: abort.signal };
+  const ctx = { ...filesFor(`${member?.id || ''}:${chatId || ''}`), send, repo: repoName, checkout, signal: abort.signal, computer, member: member?.id };
   // The agent process gets one Claude credential (the method chosen in Settings) and no GitHub token at all:
   // GitHub calls happen in this process, through forRepo(), with the token of the account that owns the repo.
   const env = hosted?.env || claudeAuth.agentEnv(process.env);
@@ -707,12 +762,12 @@ async function chat(req, res) {
         ensureSynced: async () => { if (!isSynced(repoName)) await syncCheckout(repoName, { onProgress: (text) => send({ type: 'progress', text }) }); },
       });
     } catch (e) { if (!abort.signal.aborted) send({ type: 'error', error: String(e.message || e) }); }
-    return res.end();
+    return finishReply();
   }
 
-  if (member && !own.env.ANTHROPIC_API_KEY) { send({ type: 'error', error: 'Add your own Anthropic API key in Settings to chat with Claude, or pick OpenAI or Gemini and add that key.' }); return res.end(); }
+  if (member && !own.env.ANTHROPIC_API_KEY) { send({ type: 'error', error: 'Add your own Anthropic API key in Settings to chat with Claude, or pick OpenAI or Gemini and add that key.' }); return finishReply(); }
   const claudeBin = HOSTED ? (SUBSCRIPTION?.bin || (member ? hostedClaude({ ...process.env, CLAUDE_CODE_OAUTH_TOKEN: 'present' }).bin : '')) : '';
-  if (HOSTED && !claudeBin) { send({ type: 'error', error: member ? 'Claude is not available on this deployment. Pick OpenAI or Gemini.' : NO_CLAUDE_CODE }); return res.end(); }
+  if (HOSTED && !claudeBin) { send({ type: 'error', error: member ? 'Claude is not available on this deployment. Pick OpenAI or Gemini.' : NO_CLAUDE_CODE }); return finishReply(); }
 
   // Read / Glob / Grep are allowed only inside the checkout. First use syncs the repo if this server has not yet.
   const guard = async (toolName, inp, toolUseId) => {
@@ -810,7 +865,7 @@ async function chat(req, res) {
   } catch (e) {
     if (!abort.signal.aborted) send({ type: 'error', error: redact(e.message || e) });
   } finally { finish(); }
-  res.end();
+  await finishReply();
 }
 
 /** Last line of defence: no stored GitHub token or Claude secret may leave in a response or a log line. */
@@ -858,12 +913,53 @@ const q = (url, k) => url.searchParams.get(k);
 const localOnly = (req) => { if (isRemote(req, PORT)) throw new Error('Remote access can only be changed on the computer running gh-board.'); };
 // A sign-in changes the Claude login of this computer, so only someone at it may run or watch one.
 const memberStub = () => !!currentMember();
+const foldersHere = (req) => { if (isRemote(req, PORT)) throw new Error('Folders can only be chosen on the computer running gh-board.'); };
+const workspaceView = async (req, extra = false) => ({ ...links.view(), local: !isRemote(req, PORT), ...(extra && !isRemote(req, PORT) && { found: await links.found() }) });
+const relay = HOSTED ? createRelay({ vault: { get configured() { return vault.configured; }, needDb: () => vault.needDb(), command: (a) => vault.command(a), seal: (v) => vault.seal(v), open: (v) => vault.open(v) } }) : null;
+const connector = HOSTED ? null : createConnector({
+  dir: DATA_DIR, log: (m) => console.warn(m),
+  info: () => { const v = links.view(); return { folder: v.root, repos: v.repos.map(({ repo, path, state, text }) => ({ repo, path, state, ...(text && { text }) })) }; },
+  actions: {
+    status: () => ({ ok: true }),
+    // Started, not waited for: a clone can take minutes, and the hosted board follows its state.
+    clone: async (a) => { const repo = checkRepo(a.repo); if (links.pathOf(repo)) { const r = await syncCheckout(repo, {}); return { repo: r.repo, updated: true, sha: r.sha }; } if (!links.root()) throw new Error('No folder for repositories is chosen on it yet.'); void cloneRepo(repo).catch(() => {}); return { repo, started: true, note: 'Cloning has started. Search it once it is done.' }; },
+    search: async (a) => grepLocal(await linkedCheckout(a.repo), { pattern: a.pattern, path: a.path, glob: a.glob, ignore_case: a.ignore_case === true, context: a.context }),
+    read: async (a) => readFileLocal(await linkedCheckout(a.repo), { path: a.path, offset: a.offset, limit: a.limit }),
+  },
+});
+/** The committed-files copy of a linked repo, refreshed at most once a minute. Repos that are not linked are refused. */
+async function linkedCheckout(name) {
+  const repo = checkRepo(name);
+  if (!links.pathOf(repo)) throw new Error(`${repo} is not cloned on this computer.`);
+  await syncCheckout(repo, { maxAgeMs: 60000 });
+  return checkoutDir(repo);
+}
 const atThisComputer = (req) => { if (isRemote(req, PORT)) throw new Error('Claude sign-in only works on the computer running gh-board.'); };
 const routes = {
   'GET /api/tunnel': (url, body, req) => (HOSTED || memberStub() ? { hosted: true } : tunnel.status({ reveal: !isRemote(req, PORT) })),
   'POST /api/tunnel/enable': (url, body, req) => { localOnly(req); if (body?.confirm !== true) throw new Error('Confirmation required: turning on remote access.'); return tunnel.enable(); },
   'POST /api/tunnel/disable': (url, body, req) => { localOnly(req); return tunnel.disable(); },
   'POST /api/tunnel/rotate': (url, body, req) => { localOnly(req); return tunnel.rotate(); },
+  /* ---- saved chats ---- */
+  'GET /api/conversations': async () => ({ conversations: await conversations.list(chatStore()) }),
+  'GET /api/conversation': (u) => conversations.read(chatStore(), q(u, 'id')),
+  'POST /api/conversation/rename': (u, b) => conversations.rename(chatStore(), chatOwner(), b.id, b.title),
+  'POST /api/conversation/delete': (u, b) => conversations.remove(chatStore(), chatOwner(), b.id),
+  /* ---- the folder for repositories, and the clone linked to each repo ---- */
+  'GET /api/workspace': (u, b, req) => (HOSTED || memberStub() ? { hosted: true, repos: [] } : workspaceView(req, !!q(u, 'found'))),
+  'GET /api/workspace/browse': (u, b, req) => { if (HOSTED) throw new Error('Not available on the hosted board.'); foldersHere(req); return links.browse(q(u, 'path')); },
+  'POST /api/workspace/root': async (u, b, req) => { foldersHere(req); await links.setRoot(b.path, { create: b.create === true }); return workspaceView(req, true); },
+  'POST /api/workspace/link': async (u, b, req) => { foldersHere(req); await links.link(checkRepo(b.repo), b.path); return workspaceView(req, true); },
+  'POST /api/workspace/unlink': async (u, b, req) => { foldersHere(req); const repo = checkRepo(b.repo); const clone = links.pathOf(repo) || ''; links.unlink(repo); await dropCheckout(repo, { clone }).catch(() => {}); return workspaceView(req, true); },
+  'POST /api/workspace/clone': async (u, b, req) => { const repo = checkRepo(b.repo); const done = cloneRepo(repo, { confirm: b.confirm === true }); done.catch(() => {}); await Promise.race([done.catch(() => {}), sleep(1500)]); return workspaceView(req); },
+  /* ---- the connector: this computer (local board) and the user's computer (hosted board) ---- */
+  'GET /api/connector': (u, b, req) => (HOSTED ? { hosted: true } : { ...connector.view(), local: !isRemote(req, PORT) }),
+  'POST /api/connector/pair': (u, b, req) => { foldersHere(req); return connector.pair({ address: b.address, code: b.code }); },
+  'POST /api/connector/unpair': (u, b, req) => { foldersHere(req); return connector.unpair(); },
+  'GET /api/computer': () => (HOSTED ? relay.status(currentMember()?.id) : { local: true }),
+  'POST /api/computer/code': () => { if (!HOSTED) throw new Error('Only the hosted board pairs with a computer.'); return relay.newCode(currentMember()?.id); },
+  'POST /api/computer/unpair': () => { if (!HOSTED) throw new Error('Only the hosted board pairs with a computer.'); return relay.unpair(currentMember()?.id); },
+  'POST /api/computer/clone': (u, b) => { if (!HOSTED) throw new Error('Only the hosted board pairs with a computer.'); return relay.ask(currentMember()?.id, 'clone', { repo: checkRepo(b.repo) }); },
   'GET /api/session': (url, body, req) => ({ signedIn: !!req.session, idleHours: IDLE_S / 3600, maxDays: MAX_S / 86400 }),
   'POST /api/session/logout': async (url, body, req) => { await sessions.signOut(req.session); req.endSession = true; return { ok: true }; },
   'POST /api/session/logout-all': async (url, body, req) => { await sessions.signOutAll(currentMember()?.id); req.endSession = true; return { ok: true }; },
@@ -1043,6 +1139,11 @@ export async function handler(req, res) {
   const allowed = (h) => (HOSTED ? !!h && h === req.headers.host : LOCAL.has(h) || (!!h && h === tunnel.host()));
   if (HOSTED && KEY.length < 12) return json(res, 503, { error: 'Not set up yet: add an ACCESS_KEY environment variable (12+ characters) to this Vercel project, then redeploy.' });
   if (!allowed(req.headers.host) || (origin && !allowed(origin.replace(/^https?:\/\//, '')))) return json(res, 403, { error: 'Requests are only accepted from this app on localhost.' });
+  // The user's own computer calling the hosted board. It has no sign-in: every request is signed (relay.mjs).
+  if (HOSTED && req.method === 'POST' && relay.handles(url.pathname)) {
+    try { return json(res, 200, await relay.handle(url.pathname, { host: req.headers.host, path: url.pathname, headers: req.headers, raw: await readText(req, 1e6), address: clientAddress(req, true) })); }
+    catch (e) { return json(res, e instanceof RelayError ? e.status : 500, { error: e instanceof RelayError ? e.message : 'The hosted board could not do that.' }); }
+  }
   if (key === 'GET /oauth/openrouter') return openrouterLanding(url, res);
   if (req.method === 'GET' && APP_FILES.has(url.pathname) && await serveBuilt(url.pathname, res)) return;
   const who = { member: null, user: null, signedIn: false };
@@ -1111,6 +1212,7 @@ async function serve(req, res, url, key) {
       // Hosted, a request can reach another server instance than the chat that is waiting: say so instead of "ok".
       if (HOSTED && !pending.has(id)) return json(res, 409, { error: 'This approval could not be delivered. Stop the reply and send your message again.' });
       pending.get(id)?.(!!approved);
+      conversations.approved(chatOwner(), id, !!approved);
       return json(res, 200, { ok: true });
     }
     if (key === 'POST /api/chat') return await chat(req, res);
@@ -1137,6 +1239,7 @@ async function serve(req, res, url, key) {
 // Hosted, the platform calls handler() for each request and nothing listens here.
 if (!HOSTED) http.createServer(handler).listen(PORT, HOST, () => {
   console.log(`gh-board running at http://localhost:${PORT}`);
+  connector.start();
   const ca = claudeAuth.status();
   console.log(`Claude auth: ${ca.label} (${ca.source === 'saved' ? 'chosen in Settings' : ca.source === 'env' ? 'from .env' : 'default'})${ca.billing === 'api' ? ' - billed to the Anthropic API account' : ''}`);
   if (READ_ONLY) console.log('READ_ONLY=1: all writes to GitHub are blocked, and the delivery-loop runner is disabled.');
@@ -1146,4 +1249,4 @@ if (!HOSTED) http.createServer(handler).listen(PORT, HOST, () => {
 });
 
 // Stopping the server stops every delivery-loop session it started (whole process tree).
-for (const sig of ['SIGINT', 'SIGTERM', 'SIGBREAK']) process.on(sig, () => { triggers.stop(); ownerRunner.stopAll(); login.cancel(); setTimeout(() => process.exit(0), 300).unref(); });
+for (const sig of ['SIGINT', 'SIGTERM', 'SIGBREAK']) process.on(sig, () => { triggers.stop(); connector?.stop(); ownerRunner.stopAll(); login.cancel(); setTimeout(() => process.exit(0), 300).unref(); });

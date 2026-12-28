@@ -10,17 +10,17 @@ type Step = { target?: string; title: string; body: string; action?: string };
 const steps = (hosted: boolean): Step[] => [
   { title: "Welcome to gh-board", body: "A board over your GitHub issues, and a chat that turns plans into issues. Agents build from those issues and open pull requests; you decide what gets merged. This takes a minute, and you can try each control as we go." },
   { target: "account", title: "1. Connect GitHub", body: "Your boards and the chat need a GitHub account.", action: "Click here to connect an account (or add another), then close that window to carry on." },
-  { target: "repos", title: "2. Pick a repository", body: "Choose a repository from the list, or type owner/name in the search box and press Enter.", action: "Click a repository." },
+  { target: "repos", title: "2. Add a repository", body: "The sidebar lists the repositories you work on under each GitHub account, with your chats under each one. Your first message in a repository clones it into your folder.", action: "Click here and choose a repository." },
   { target: "composer|chat", title: "3. Plan in the chat", body: "Describe what you want. The chat reads the code and proposes issues. Nothing is written to GitHub until you approve it, unless you turn on Auto-approve.", action: "Type a request here, for example: “audit this repo and propose issues”." },
-  { target: "boardtype", title: "4. Two boards over the same issues", body: "Loop shows the delivery loop's own states (ready, claimed, in review, approved). Classic shows plain columns.", action: "Switch between them." },
+  { target: "boardtype", title: "4. Two boards over the same issues", body: "The Board tab at the top of the sidebar shows the issues of the repository you are chatting about. Loop shows the delivery loop's own states (ready, claimed, in review, approved). Classic shows plain columns.", action: "Switch between them." },
   hosted
-    ? { title: "5. Build on your computer", body: "This is the hosted board: use it to plan, review and manage issues. To have agents write code, run gh-board on your computer. Settings > Remote access there lets you reach it from your phone." }
+    ? { title: "5. Build on your computer", body: "This is the hosted board: use it to plan, review and manage issues. To let chat search the code on your computer, choose Connect a computer in the sidebar. To have agents write code, run gh-board there. Settings > Remote access there lets you reach it from your phone." }
     : { target: "run", title: "5. Run the delivery loop", body: "Set up the repository once, then run a tick. Agents work on ready issues and open pull requests. Auto-start can do this for you when new work appears.", action: "Press Run one tick when you are ready." },
-  { target: "inbox", title: "6. Review and merge", body: "The Inbox lists what needs you: pull requests to merge, failed checks and questions. Read the evidence, then merge or ask for changes.", action: "Open the Inbox." },
+  { target: "inbox", title: "6. Review and merge", body: "The Inbox, in the Board tab, lists what needs you: pull requests to merge, failed checks and questions. Read the evidence, then merge or ask for changes.", action: "Open it here. A number means something is waiting." },
   { target: "sessions", title: "Work on several things at once", body: hosted
-    ? "The + opens another chat session, with its own repository. Up to four can run side by side."
-    : "The + opens another chat session, with its own repository. You can also ask one chat to send agents to several repositories; they are listed above the chat while they work.", action: "Click + to add a session." },
-  { target: "settings", title: "Settings and help", body: "Models, providers, phone notifications and remote access live in Settings. The ? button next to it brings this walkthrough back." },
+    ? "The + next to a repository starts another chat there. Chats are saved, and up to four can run side by side."
+    : "The + next to a repository starts another chat there. Chats are saved, and up to four can run side by side. You can also ask one chat to send agents to several repositories; they are listed above the chat while they work.", action: "Click + to start one." },
+  { target: "settings", title: "Settings and help", body: "Models, providers, phone notifications, remote access and the folder for your repositories live in Settings. The ? button next to it brings this walkthrough back." },
 ];
 
 const PAD = 6;

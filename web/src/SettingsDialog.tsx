@@ -2,6 +2,8 @@ import { useEffect, useState } from "react";
 import { CircleAlertIcon, CircleCheckIcon, Loader2Icon } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { ProvidersSection } from "./settings/ProvidersSection";
+import { FolderSection } from "./settings/FolderSection";
+import { ConnectorSection } from "./settings/ConnectorSection";
 import { TunnelSection } from "./settings/TunnelSection";
 import { NotifySection } from "./settings/NotifySection";
 import { SessionSection } from "./settings/SessionSection";
@@ -11,7 +13,7 @@ import { Label } from "@/components/ui/label";
 import { cn } from "@/lib/utils";
 import { api, errMsg, type ClaudeMethod, type ClaudeSettings } from "@/lib/api";
 
-type Props = { open: boolean; member?: boolean; onOpenChange: (open: boolean) => void; onChanged: () => void };
+type Props = { open: boolean; repo: string; member?: boolean; onOpenChange: (open: boolean) => void; onChanged: () => void };
 type TestResult = { ok: boolean; detail?: string; error?: string };
 
 const METHODS: { id: ClaudeMethod; title: string; body: string; placeholder?: string }[] = [
@@ -23,7 +25,7 @@ const SOURCE = { saved: "chosen here", env: "from .env", default: "default" } as
 const code = (text: string) => text.split("`").map((part, i) => (i % 2 ? <code key={i} className="rounded bg-secondary px-1 font-mono text-foreground">{part}</code> : part));
 
 /** Settings: how the chat authenticates to Claude, and which model it uses. Secrets are write-only from here. */
-export function SettingsDialog({ open, member, onOpenChange, onChanged }: Props) {
+export function SettingsDialog({ open, repo, member, onOpenChange, onChanged }: Props) {
   const [cfg, setCfg] = useState<ClaudeSettings | null>(null);
   const [method, setMethod] = useState<ClaudeMethod>("login");
   const [secret, setSecret] = useState("");
@@ -155,8 +157,10 @@ export function SettingsDialog({ open, member, onOpenChange, onChanged }: Props)
           <ProvidersSection member={member} />
         </div>
         {!member && (
-          <div className="border-t pt-4">
+          <div className="flex min-w-0 flex-col gap-6 border-t pt-4">
             <TunnelSection open={open} />
+            <FolderSection open={open} repo={repo} />
+            <ConnectorSection open={open} />
           </div>
         )}
         {!member && <NotifySection open={open} />}

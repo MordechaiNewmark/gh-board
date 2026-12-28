@@ -48,13 +48,13 @@ To host your own, import the repository into Vercel and set:
 Connect an Upstash Redis database under the project's **Storage** tab: sign-in needs it, and it keeps the accounts and
 keys you add in the app.
 
-What differs from the board on your computer: no loop runner, no local code search, no `claude login`; the chat reads the
-repo through the GitHub API; and a conversation can reset, or an approval fail to arrive, when Vercel switches servers.
+What differs from the board on your computer: no loop runner, no `claude login`; the chat reads the repo through the
+GitHub API, and can search code only on a [connected computer](docs/PLATFORM.md#connecting-a-computer-to-the-hosted-board); and a conversation can reset, or an approval fail to arrive, when Vercel switches servers.
 
 ## On a phone
 
-Below tablet width the board works like an app: a tab bar at the bottom (Board, Chat, Inbox, Tree, Code, Repo), a
-full-screen repository picker, full-screen windows, and board columns you swipe sideways. Touch has no drag and drop, so
+Below tablet width the board works like an app: a tab bar at the bottom (Chat, Board, Inbox, Tree, Code, Repo), a
+full-screen list of chats and repositories, full-screen windows, and board columns you swipe sideways. Touch has no drag and drop, so
 tap a card and change **Column** in the dialog. Over HTTPS (the online board or remote access) you can install it: on
 iPhone, Safari's **Share > Add to Home Screen**; on Android, Chrome's menu, **Add to Home screen** or **Install app**.
 
@@ -152,6 +152,22 @@ The account button in the header opens the account manager. **Add account** conn
 
 **Upgrading from the single-account version.** Nothing to do. On first start, an existing `.gh-token` is checked with GitHub, moved into `.gh-accounts.json` as your default account, and deleted. If GitHub rejects it, the file is left alone and the dialog tells you. If you were using `GITHUB_TOKEN` or the GitHub CLI, that keeps working as before.
 
+## Chats, repositories and your folder
+
+gh-board opens in **Chat**. The sidebar lists your GitHub accounts, the repositories you work on under each, and the
+chats under each repository. **Chat | Board** at the top switches the main area; Board holds the board, hierarchy, code,
+inbox and repo views. Chats are saved: rename, delete or reopen them, and run up to four at once. Reloading the page
+stops a running reply but keeps what had arrived.
+
+The first time, choose the folder your repositories go in. The first message about a repository clones it to
+`<folder>/<owner>/<repo>` and links it. Change the folder, or link a clone you already have, in
+**Settings > Repositories on this computer**. gh-board never deletes a linked clone.
+
+- Chat reads **committed files only**, from a separate worktree, so `.env` and uncommitted work stay out of it.
+- The delivery loop works in the clone itself. Its agents run commands there and **can read files git ignores, such as `.env`**.
+  It refuses to start while the clone has uncommitted changes, is not on the default branch, or uses an SSH remote.
+- Repositories over 1 GB are cloned only after you confirm.
+
 ## What you can do
 
 _The chat is in planner mode by default: it has no tool that commits files. `CHAT_MODE=classic` restores the older chat described in the "Through chat" column, including commits._
@@ -176,7 +192,7 @@ Columns are labels named `status:<Column>`; the last column closes the issue. Hi
 
 Click **Analyze repo** in the chat header (or pick a starting point in the empty chat: audit and backlog, TODOs to issues, README/specs vs. code, test coverage gaps). Claude then works the way Claude Code does on a local project:
 
-1. **Sync.** `sync_repo` shallow-clones the selected repo (depth 1, default branch, or a `ref` you name) into `.repo-cache/<owner>/<name>`, or fast-updates it if it is already there.
+1. **Sync.** `sync_repo` checks the selected repo out (default branch, or a `ref` you name) into `.repo-cache/<owner>/<name>`: a worktree of your linked clone, or a shallow clone if there is none.
 2. **Explore.** It reads the whole tree with `Read`, `Glob` and `Grep`: structure, README and specs, config, tests, CI, TODO/FIXME, risky spots.
 3. **Check the board.** It lists open issues and labels first, so it does not file duplicates.
 4. **Report.** It writes a findings summary in the chat, with `path:line` evidence.
@@ -191,7 +207,9 @@ Every issue body follows one template: Context (with `path:line` references and 
 | Checkouts | `.repo-cache/<owner>/<name>` (git-ignored) | One commit, no history. Delete the folder any time; it is re-created on the next sync. |
 | GitHub tokens | `.gh-accounts.json` / `.env` / `gh` CLI | Never written into a checkout, sent to the browser, or logged. |
 | Claude key or token | `.claude-auth.json` / `.env` | Only if you choose a method that needs one. Never sent to the browser or logged. |
-| Chat sessions | The Claude Agent SDK's own session store, keyed by checkout folder | Switching repos starts a fresh agent session. |
+| Your clones | `<your folder>/<owner>/<repo>`, linked in `.repo-links.json` | Yours. Unlinking forgets the path and deletes nothing. |
+| Chats | `.conversations/` (git-ignored); encrypted in the database on the hosted board | Not encrypted on this computer. Attachments are kept by name only. |
+| Claude sessions | The Claude Agent SDK's own session store, keyed by checkout folder | A reopened chat resumes its session if it still exists; otherwise its recent turns are replayed. |
 
 **Security notes**
 

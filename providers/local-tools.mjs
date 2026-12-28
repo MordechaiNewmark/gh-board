@@ -112,7 +112,7 @@ export async function grepLocal(root, args, { signal } = {}) {
   if (!g.ok) throw deny(root, g.reason);
   if (!args.pattern || String(args.pattern).length > 1000) throw new Error('Give a regular expression of at most 1000 characters.');
   return new Promise((resolve, reject) => {
-    const worker = new Worker(new URL('./grep-worker.mjs', import.meta.url), { workerData: { root, args: { ...args, path: g.input.path } }, env: process.env.ANALYSIS_MAX_FILE_MB ? { ANALYSIS_MAX_FILE_MB: process.env.ANALYSIS_MAX_FILE_MB } : {} });
+    const worker = new Worker(new URL('./grep-worker.mjs', import.meta.url), { workerData: { root, args: { ...args, path: g.input.path } }, env: Object.fromEntries(['ANALYSIS_MAX_FILE_MB', 'GH_BOARD_CACHE_DIR'].filter((k) => process.env[k]).map((k) => [k, process.env[k]])) });
     let done = false;
     const end = (fn, v) => { if (done) return; done = true; clearTimeout(timer); signal?.removeEventListener('abort', onAbort); worker.terminate().catch(() => {}); fn(v); };
     const timer = setTimeout(() => end(reject, new Error(`Search timed out after ${LIMITS.grepTimeoutMs / 1000}s. Use a simpler pattern or a narrower path/glob.`)), LIMITS.grepTimeoutMs);

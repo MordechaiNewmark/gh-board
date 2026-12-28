@@ -19,6 +19,9 @@ server.err
 .runner-bin/
 .tunnel.json*
 .sessions.json*
+.conversations/
+.repo-links.json*
+.connector.json*
 .vercel
 
 .env*

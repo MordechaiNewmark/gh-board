@@ -1,4 +1,4 @@
-import { useMemo, useSyncExternalStore, type ReactNode } from "react";
+import { createContext, useContext, useMemo, useSyncExternalStore, type ReactNode } from "react";
 import {
   AssistantRuntimeProvider,
   useLocalRuntime,
@@ -6,7 +6,9 @@ import {
   type ChatModelAdapter,
   type CompleteAttachment,
   type PendingAttachment,
+  type ThreadMessageLike,
 } from "@assistant-ui/react";
+import { conversationList, readConversation, refreshConversations, type Conversation } from "./conversations";
 
 /* Small keyed stores the tool cards subscribe to (approvals and generated files). */
 function createStore<T>() {
@@ -18,20 +20,15 @@ function createStore<T>() {
     subscribe(f: () => void) { subs.add(f); return () => { subs.delete(f); }; },
   };
 }
-export type Approval = { id: string; state: "pending" | "approved" | "rejected" | "blocked"; input?: unknown };
+export type Approval = { id: string; state: "pending" | "approved" | "rejected" | "blocked" | "expired"; input?: unknown };
 export type GeneratedFile = { id: string; name: string; size: number };
 export const approvals = createStore<Approval>();
 export const generated = createStore<GeneratedFile>();
 /* Latest progress line per tool call (sync_repo: cloning, checking out, indexing). */
 export const progress = createStore<string>();
-/* The repo the board is showing, readable from chat components. */
-const repoStore = createStore<string>();
-export const setChatRepo = (repo: string) => {
-  repoStore.set("repo", repo);
-  const s = activeSlot();
-  if (s.repo !== repo) { s.repo = repo; emit(); }
-};
-export const useChatRepo = () => useSyncExternalStore(repoStore.subscribe, repoStore.snapshot).get("repo") ?? "";
+/* The repo of the chat a component is in. */
+const SlotContext = createContext<ChatSlot | null>(null);
+export const useChatRepo = () => { useChatSessions(); return useContext(SlotContext)?.repo ?? ""; };
 export const useApprovals = () => useSyncExternalStore(approvals.subscribe, approvals.snapshot);
 export const useProgress = (toolCallId: string) => useSyncExternalStore(progress.subscribe, progress.snapshot).get(toolCallId);
 export const useApproval = (toolCallId: string) => useSyncExternalStore(approvals.subscribe, approvals.snapshot).get(toolCallId);
@@ -50,44 +47,114 @@ export const chatCtx = {
   onDone: () => {},
 };
 
-/* Chat sessions: each keeps its own conversation and repo, and can run while another is on screen. */
+/* Open chats: each keeps its own conversation and repo, and can run while another is on screen. Saved ones that are not
+   open live on the server (conversations.ts). */
 export type ChatSlot = {
   key: number;
   repo: string;
-  chatId: string;
+  chatId: string; // also the id it is saved under
   sessionId: string | null;
   running: boolean;
+  blank: boolean; // nothing sent yet, so nothing is saved
   calls: Set<string>; // tool calls waiting on, or past, an approval
   sentTo: Map<string, string>; // which repo and backend each message was sent to
   closed: AbortController;
+  initial?: ThreadMessageLike[]; // a reopened conversation
+  used: number;
 };
 // Browsers allow about six connections to one server over HTTP/1.1, and each running chat holds one.
-export const MAX_SESSIONS = 4;
+export const MAX_RUNNING = 4;
+const MAX_OPEN = 8; // idle chats beyond this are closed; opening one again loads it from the server
 let nextKey = 1;
-const makeSlot = (repo: string): ChatSlot => ({
-  key: nextKey++, repo, sessionId: null, running: false, calls: new Set(), sentTo: new Map(), closed: new AbortController(),
-  chatId: typeof crypto !== "undefined" && crypto.randomUUID ? crypto.randomUUID() : String(Math.random()).slice(2),
+const makeSlot = (repo: string, from: Partial<ChatSlot> = {}): ChatSlot => ({
+  key: nextKey++, repo, sessionId: null, running: false, blank: true, calls: new Set(), sentTo: new Map(), closed: new AbortController(), used: Date.now(),
+  chatId: typeof crypto !== "undefined" && crypto.randomUUID ? crypto.randomUUID() : `chat-${Date.now()}-${String(Math.random()).slice(2)}`,
+  ...from,
 });
 const first = makeSlot("");
-let sessions = { list: [first], active: first.key };
+let sessions = { list: [first], active: first.key, opening: "" };
 const sessionSubs = new Set<() => void>();
 function emit(next: Partial<typeof sessions> = {}) { sessions = { ...sessions, ...next }; sessionSubs.forEach((f) => f()); }
 const activeSlot = () => sessions.list.find((s) => s.key === sessions.active) ?? sessions.list[0];
 export const useChatSessions = () => useSyncExternalStore((f) => { sessionSubs.add(f); return () => { sessionSubs.delete(f); }; }, () => sessions);
-export function addSession() {
-  if (sessions.list.length >= MAX_SESSIONS) return;
-  const s = makeSlot(activeSlot().repo);
-  emit({ list: [...sessions.list, s], active: s.key });
+const typing = (s: ChatSlot) => !!document.querySelector<HTMLTextAreaElement>(`[data-chat="${s.key}"] textarea`)?.value.trim();
+
+function show(slot: ChatSlot, isNew = false) {
+  slot.used = Date.now();
+  let list = isNew ? [...sessions.list, slot] : sessions.list;
+  // Never close a chat that is running or has unsent text.
+  const idle = list.filter((s) => s !== slot && !s.running && !typing(s)).sort((a, b) => a.used - b.used);
+  const drop = new Set([...idle.filter((s) => s.blank), ...idle.filter((s) => !s.blank).slice(0, Math.max(0, list.length - MAX_OPEN))]);
+  list = list.filter((s) => !drop.has(s));
+  try { localStorage.setItem("gh-board:chat", slot.blank ? "" : slot.chatId); } catch { /* storage unavailable */ }
+  emit({ list, active: slot.key, opening: "" });
 }
-export const activateSession = (key: number) => emit({ active: key });
-/** Closing a session stops whatever it is running. The last one stays. */
-export function closeSession(key: number) {
-  const at = sessions.list.findIndex((s) => s.key === key);
-  if (at < 0 || sessions.list.length < 2) return;
-  sessions.list[at].closed.abort();
-  const list = sessions.list.filter((s) => s.key !== key);
-  emit({ list, active: sessions.active === key ? list[Math.max(0, at - 1)].key : sessions.active });
+/** A new chat about `repo`. Text typed in an unsent one for the same repo is kept. */
+export function newChat(repo: string) {
+  const have = sessions.list.find((s) => s.blank && !s.running && s.repo === repo);
+  opening++;
+  show(have ?? makeSlot(repo), !have);
 }
+let opening = 0;
+/** Show a saved chat, from the open ones or from the server. */
+export async function openConversation(id: string) {
+  const mine = ++opening;
+  const have = sessions.list.find((s) => s.chatId === id);
+  if (have) return show(have);
+  emit({ opening: id });
+  try {
+    const c = await readConversation(id);
+    if (mine !== opening) return;
+    if (sessions.list.some((s) => s.chatId === id)) return show(sessions.list.find((s) => s.chatId === id)!);
+    show(restore(c), true);
+  } finally { if (mine === opening && sessions.opening) emit({ opening: "" }); }
+}
+/** Picking a repo shows its latest chat, or a new one. */
+export async function showRepo(repo: string) {
+  const now = activeSlot();
+  if (now.repo === repo) return;
+  if (now.blank && !now.running && !now.repo) { now.repo = repo; return emit(); }
+  const latest = conversationList().find((c) => c.repo.toLowerCase() === repo.toLowerCase());
+  if (latest) return openConversation(latest.id);
+  newChat(repo);
+}
+/** Stops what the chat is running and removes it from the open ones. */
+export function closeConversation(id: string) {
+  const slot = sessions.list.find((s) => s.chatId === id);
+  if (!slot) return;
+  slot.closed.abort();
+  const list = sessions.list.filter((s) => s !== slot);
+  if (sessions.active === slot.key) { emit({ list: list.length ? list : [makeSlot(slot.repo)] }); newChat(slot.repo); } else emit({ list });
+}
+export const activeRepo = () => activeSlot().repo;
+
+function restore(c: Conversation): ChatSlot {
+  const slot = makeSlot(c.repo, { chatId: c.id, sessionId: c.sessionId ?? null, blank: false });
+  slot.initial = c.messages.map((m, i): ThreadMessageLike => {
+    const createdAt = new Date(m.at);
+    if (m.role === "user") {
+      slot.sentTo.set(m.id, `${c.repo}|${m.claude}`);
+      return {
+        role: "user", id: m.id, createdAt, content: [{ type: "text", text: m.text }],
+        attachments: (m.files ?? []).map((f, k) => ({ id: `${m.id}-${k}`, type: f.type.startsWith("image/") ? "image" as const : "document" as const, name: f.name, contentType: f.type, status: { type: "complete" as const }, content: [] })),
+      };
+    }
+    return {
+      role: "assistant", id: `${c.id}-${i}`, createdAt, status: { type: "complete", reason: "stop" },
+      content: m.parts.map((p) => {
+        if (p.type === "text") return p;
+        const toolCallId = `${slot.key}:${i}:${p.id}`;
+        if (p.approval) approvals.set(toolCallId, { id: "", state: p.approval.state === "pending" ? "expired" : (p.approval.state as Approval["state"]), input: p.approval.input });
+        if (p.file) generated.set(toolCallId, { id: "", ...p.file });
+        return { type: "tool-call" as const, toolCallId, toolName: p.name, args: p.args as any, argsText: JSON.stringify(p.args), result: p.result ?? "Stopped", isError: !!p.isError };
+      }),
+    };
+  });
+  return slot;
+}
+
+/* Problems worth telling the user about, such as a chat that could not be saved. */
+export const chatNotices = { onProblem: (_: string) => {} };
 /** The next message of every session starts a new server session (used when the backend changes). */
 export const resetBackendSessions = () => { for (const s of sessions.list) s.sessionId = null; };
 
@@ -159,22 +226,27 @@ const makeAdapter = (slot: ChatSlot): ChatModelAdapter => ({
     const message = (last?.content ?? []).filter((p: any) => p.type === "text").map((p: any) => p.text).join("\n");
     const files = ((last as any)?.attachments ?? []).map((a: any) => uploads.get(a.id)).filter(Boolean);
 
+    if (!slot.running && sessions.list.filter((s) => s.running).length >= MAX_RUNNING) throw new Error(`${MAX_RUNNING} chats are already running. Wait for one to finish, or stop it.`);
     const repo = slot.repo;
     const key = `${repo}|${chatCtx.provider === "claude"}`;
     if (last) slot.sentTo.set(last.id, key);
     // Only a follow-up has history; the server ignores it while it still holds the session.
     const history = slot.sessionId ? earlierTurns(slot.sentTo, messages.slice(0, -1), key) : [];
-    slot.running = true;
+    // The messages before this one, so an edited or retried message replaces what followed it in the saved chat.
+    const turns = messages.slice(0, -1).filter((m) => m.role === "user").map((m) => m.id);
+    slot.running = true; slot.blank = false; slot.used = Date.now();
+    if (sessions.active === slot.key) try { localStorage.setItem("gh-board:chat", slot.chatId); } catch { /* storage unavailable */ }
     emit();
 
     const res = await fetch("/api/chat", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ message, files, repo, sessionId: slot.sessionId, autoApprove: chatCtx.autoApprove, chatId: slot.chatId, provider: chatCtx.provider, model: chatCtx.model, history }),
+      body: JSON.stringify({ message, files, repo, sessionId: slot.sessionId, autoApprove: chatCtx.autoApprove, chatId: slot.chatId, provider: chatCtx.provider, model: chatCtx.model, history, messageId: last?.id, turns }),
       signal: abortSignal,
     }).catch((e) => { slot.running = false; emit(); throw e; });
     if (!res.ok || !res.body) { slot.running = false; emit(); throw new Error((await res.json().catch(() => ({}))).error || res.statusText); }
 
+    void refreshConversations(); // it is saved as soon as the server answers
     const parts: Part[] = [];
     const snapshot = () => ({ content: parts.map((p) => ({ ...p })) }) as any;
     const tools = () => parts.filter((p): p is Extract<Part, { type: "tool-call" }> => p.type === "tool-call");
@@ -202,7 +274,8 @@ const makeAdapter = (slot: ChatSlot): ChatModelAdapter => ({
           try { ev = JSON.parse(line); } catch { continue; }
           if (ev.type === "tool" || ev.type === "tool_result" || ev.type === "progress") ev.id = own(ev.id);
           if (ev.type === "approval") ev.toolUseId = own(ev.toolUseId);
-          if (ev.type === "session") slot.sessionId = ev.sessionId;
+          if (ev.type === "unsaved") chatNotices.onProblem(`This chat could not be saved: ${ev.error}`);
+          else if (ev.type === "session") slot.sessionId = ev.sessionId;
           else if (ev.type === "text") { addText(ev.text); changed = true; }
           else if (ev.type === "delta") { // streamed text from non-Claude providers: append as-is
             const tail = parts[parts.length - 1];
@@ -236,6 +309,7 @@ const makeAdapter = (slot: ChatSlot): ChatModelAdapter => ({
       for (const t of tools()) if (t.result === undefined) t.result = abortSignal.aborted ? "Stopped" : "Done";
       slot.running = false;
       emit();
+      void refreshConversations();
       chatCtx.onDone();
     }
     if (!parts.length) addText("Done.");
@@ -245,6 +319,6 @@ const makeAdapter = (slot: ChatSlot): ChatModelAdapter => ({
 
 export function ChatRuntimeProvider({ slot, children }: { slot: ChatSlot; children: ReactNode }) {
   const adapter = useMemo(() => makeAdapter(slot), [slot]);
-  const runtime = useLocalRuntime(adapter, { adapters: { attachments } });
-  return <AssistantRuntimeProvider runtime={runtime}>{children}</AssistantRuntimeProvider>;
+  const runtime = useLocalRuntime(adapter, { adapters: { attachments }, initialMessages: slot.initial });
+  return <SlotContext.Provider value={slot}><AssistantRuntimeProvider runtime={runtime}>{children}</AssistantRuntimeProvider></SlotContext.Provider>;
 }

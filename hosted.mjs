@@ -50,7 +50,7 @@ export function prepareHosted(env = process.env) {
   return { dir, providersFile, model: models[0] };
 }
 
-const LOCAL_ONLY = /^POST \/api\/(runner\/|notify|triggers|settings\/|auth\/device$|models\/|tunnel\/|login\/claude\/)/;
+const LOCAL_ONLY = /^POST \/api\/(runner\/|notify|triggers|settings\/|auth\/device$|models\/|tunnel\/|workspace\/|connector\/|login\/claude\/)/;
 /** Routes whose changes go to the database. */
 export const savesState = (key) => /^POST \/api\/(auth\/(token|logout|default|reconnect)|providers\/(save|add|remove)|login\/openrouter|repo\/account)$/.test(key);
 export const localOnlyRoute = (key) => LOCAL_ONLY.test(key);
@@ -73,6 +73,14 @@ export function checkHostedProvider(body = {}) {
 
 export const HOSTED_TOOLS_OFF = new Set(['sync_repo', 'run_loop_skill', 'dispatch_agents', 'agent_status', 'stop_agent']);
 
+/** Added when the user's own computer is connected (relay.mjs). */
+export const computerNote = (c) => `
+
+# The user's computer is connected (overrides anything above about there being no local checkout)
+- "${c.name}" runs gh-board and is ${c.online ? 'online' : 'offline right now'}. Repositories cloned there: ${c.repos.filter((r) => r.state === 'linked').map((r) => r.repo).slice(0, 60).join(', ') || 'none yet'}.
+- For those, use search_computer (a regular expression over the whole repository) and read_computer_file: better than search_code for exploring code. They see committed code only.
+- clone_on_computer clones a repository there, or updates it; the user approves it first. If the computer is offline or does not answer, carry on with list_tree, read_file and search_code.`;
+
 export const memberNote = (repo) => `
 
 # You are helping a member of a shared board (overrides anything above that says otherwise)
@@ -84,4 +92,4 @@ export const hostedNote = (repo) => `
 # This is the hosted board (overrides anything above that says otherwise)
 - ${repo ? `The selected repo is ${repo}.` : 'No repo is selected; ask the user to pick one.'} There is no local checkout, and sync_repo, Read, Glob and Grep do not exist here. Read code with list_tree, read_file and search_code.
 - The delivery loop cannot run here and run_loop_skill, dispatch_agents, agent_status and stop_agent do not exist. Help with reviewing, writing, updating, closing and analysing issues; for loop runs, tell the user to use the board on their computer.
-- The user can drive that board, loop included, from a phone or another computer: this already exists. On the computer running gh-board, turn on Settings > Remote access (needs Tailscale) and open the private link it gives. The computer must stay on and awake. This hosted board cannot connect to it itself.`;
+- The user can drive that board, loop included, from a phone or another computer: this already exists. On the computer running gh-board, turn on Settings > Remote access (needs Tailscale) and open the private link it gives. The computer must stay on and awake. To let this hosted board search code there, pair that computer from the sidebar (Connect a computer).`;

@@ -18,6 +18,8 @@ const READ_STEPS: Record<string, { icon: LucideIcon; verb: string; target: (a: A
   Read: { icon: FileTextIcon, verb: "Read", target: (a) => `${str(a.file_path)}${a.offset ? `:${a.offset}${a.limit ? `-${Number(a.offset) + Number(a.limit)}` : ""}` : ""}` },
   Grep: { icon: SearchIcon, verb: "Search", target: (a) => `${clip(str(a.pattern), 48)}${a.glob ? ` in ${str(a.glob)}` : a.path && a.path !== "." ? ` in ${str(a.path)}` : ""}` },
   Glob: { icon: FolderSearchIcon, verb: "Find files", target: (a) => `${str(a.pattern)}${a.path && a.path !== "." ? ` in ${str(a.path)}` : ""}` },
+  search_computer: { icon: SearchIcon, verb: "Search (your computer)", target: (a) => `${clip(str(a.pattern), 48)}${a.glob ? ` in ${str(a.glob)}` : ""}` },
+  read_computer_file: { icon: FileTextIcon, verb: "Read (your computer)", target: (a) => str(a.path) },
   read_file: { icon: FileTextIcon, verb: "Read (API)", target: (a) => str(a.path) },
   search_code: { icon: SearchIcon, verb: "Search (API)", target: (a) => clip(str(a.q), 48) },
   list_tree: { icon: FolderSearchIcon, verb: "List", target: (a) => str(a.path) || "/" },
@@ -153,7 +155,7 @@ export function ToolCard({ toolCallId, toolName, args, result, isError }: Props)
   const full = (approval?.input && typeof approval.input === "object" ? approval.input : args) as Args | undefined;
   const hasArgs = !!full && typeof full === "object" && Object.keys(full).length > 0;
   const preview = hasArgs && (toolName === "create_issue" || toolName === "create_issues");
-  const state = approval?.state === "blocked" ? "Blocked (read-only)" : approval?.state === "rejected" ? "Rejected" : isError ? "Failed" : done ? "Done" : approval?.state === "pending" ? "Approval needed" : "Running…";
+  const state = approval?.state === "blocked" ? "Blocked (read-only)" : approval?.state === "rejected" ? "Rejected" : approval?.state === "expired" ? "Not answered" : isError ? "Failed" : done ? "Done" : approval?.state === "pending" ? "Approval needed" : "Running…";
   const bad = approval?.state === "rejected" || approval?.state === "blocked" || isError;
   const count = preview && toolName === "create_issues" ? countDrafts(Array.isArray(full!.issues) ? full!.issues : []) : 0;
 
@@ -176,8 +178,8 @@ export function ToolCard({ toolCallId, toolName, args, result, isError }: Props)
       )}
       {file && (
         <div className="mt-2">
-          <a className="font-medium text-brand underline" href={`/api/download?id=${encodeURIComponent(file.id)}`} download={file.name}>{file.name}</a>{" "}
-          <span className="text-xs text-muted-foreground">{Math.max(1, Math.round(file.size / 1024))} KB</span>
+          {file.id ? <a className="font-medium text-brand underline" href={`/api/download?id=${encodeURIComponent(file.id)}`} download={file.name}>{file.name}</a> : <span className="font-medium">{file.name}</span>}{" "}
+          <span className="text-xs text-muted-foreground">{file.id ? `${Math.max(1, Math.round(file.size / 1024))} KB` : "no longer available; ask for it again"}</span>
         </div>
       )}
     </div>

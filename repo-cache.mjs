@@ -3,12 +3,12 @@
 // never in the remote URL, the process arguments, or .git/config.
 import { spawn } from 'node:child_process';
 import { existsSync } from 'node:fs';
-import { mkdir, realpath, stat, lstat, open, rm } from 'node:fs/promises';
+import { mkdir, readFile, realpath, stat, lstat, open, rm } from 'node:fs/promises';
 import { dirname, join, resolve, relative, isAbsolute, sep, extname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
-export const CACHE_ROOT = join(__dirname, '.repo-cache');
+export const CACHE_ROOT = process.env.GH_BOARD_CACHE_DIR || join(__dirname, '.repo-cache'); // the variable exists for tests
 export const EMPTY_DIR = join(CACHE_ROOT, '.empty'); // agent cwd when no repo is selected
 const NO_HOOKS = join(CACHE_ROOT, '.no-hooks'); // never created: git finds no hooks to run
 
@@ -95,7 +95,7 @@ function scrub(text, token) {
 }
 
 /** Run git with an argument array (no shell). Rejects with scrubbed stderr; kills the process tree on timeout. */
-export function git(args, { cwd, token, timeout = 60000, maxOut = 32 * 1024 * 1024 } = {}) {
+export function git(args, { cwd, token, timeout = 60000, maxOut = 32 * 1024 * 1024, onStderr } = {}) {
   return new Promise((res, rej) => {
     const child = spawn('git', args, { cwd, env: gitEnv(token), shell: false, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
     const out = []; let outLen = 0; let err = ''; let timedOut = false;
@@ -105,7 +105,7 @@ export function git(args, { cwd, token, timeout = 60000, maxOut = 32 * 1024 * 10
     };
     const timer = setTimeout(() => { timedOut = true; kill(); }, timeout);
     child.stdout.on('data', (c) => { outLen += c.length; if (outLen > maxOut) kill(); else out.push(c); });
-    child.stderr.on('data', (c) => { if (err.length < 8000) err += c.toString('utf8'); });
+    child.stderr.on('data', (c) => { const s = c.toString('utf8'); onStderr?.(s); err = (err + s).slice(-8000); });
     child.on('error', (e) => { clearTimeout(timer); rej(new Error(e.code === 'ENOENT' ? 'git is not installed or not on PATH' : scrub(e.message, token))); });
     child.on('close', (code) => {
       clearTimeout(timer);
@@ -121,11 +121,19 @@ const last = new Map(); // key -> { at, ref, result }
 
 export const isSynced = (repo) => { try { return last.has(parseRepo(repo).key) && existsSync(join(checkoutDir(repo), '.git')); } catch { return false; } };
 
+/** The clone a worktree in .repo-cache belongs to: its .git is a file that points there. '' for a clone of its own. */
+async function worktreeOf(dir) {
+  try { return /^gitdir:\s*(.+?)[\\/]\.git[\\/]worktrees[\\/]/.exec(await readFile(join(dir, '.git'), 'utf8'))?.[1] || ''; } catch { return ''; }
+}
+const samePath = async (a, b) => { try { const [x, y] = await Promise.all([realpath(a), realpath(b)]); return process.platform === 'win32' ? x.toLowerCase() === y.toLowerCase() : x === y; } catch { return false; } };
+
 /**
  * Shallow-fetch one commit of the repo into .repo-cache/<owner>/<name> and check it out (detached, read-only use).
+ * With `clone` (the user's linked clone, repo-links.mjs) the checkout is a git worktree of it instead. It holds only
+ * committed files, and nothing here changes the clone's branches, files, remotes or history depth.
  * info: { size (KB), default_branch } from the GitHub API. Returns a summary the agent can orient itself with.
  */
-export async function syncRepo(repo, { ref, token, info = {}, onProgress = () => {}, maxAgeMs = 0 } = {}) {
+export async function syncRepo(repo, { ref, token, info = {}, onProgress = () => {}, maxAgeMs = 0, clone = '', url: cloneUrl } = {}) {
   const { owner, name, full, key } = parseRepo(repo);
   ref = checkRef(ref);
   const dir = checkoutDir(full);
@@ -133,7 +141,7 @@ export async function syncRepo(repo, { ref, token, info = {}, onProgress = () =>
   checkRef(want);
 
   const prev = last.get(key);
-  if (prev && maxAgeMs && prev.ref === want && Date.now() - prev.at < maxAgeMs && existsSync(join(dir, '.git'))) return { ...prev.result, cached: true };
+  if (prev && maxAgeMs && prev.ref === want && prev.clone === clone && Date.now() - prev.at < maxAgeMs && existsSync(join(dir, '.git'))) return { ...prev.result, cached: true };
   const flightKey = `${key}@${want}`;
   if (inflight.has(flightKey)) return inflight.get(flightKey);
   // One sync per checkout at a time, whatever the ref.
@@ -142,25 +150,37 @@ export async function syncRepo(repo, { ref, token, info = {}, onProgress = () =>
   const run = (async () => {
     await Promise.all(others);
     const mb = Math.round((info.size || 0) / 1024);
-    if (mb > MAX_MB) throw new Error(`${full} is about ${mb} MB, over the ${MAX_MB} MB analysis limit (ANALYSIS_MAX_MB in .env). Use read_file / search_code for this repo instead.`);
+    if (!clone && mb > MAX_MB) throw new Error(`${full} is about ${mb} MB, over the ${MAX_MB} MB analysis limit (ANALYSIS_MAX_MB in .env). Use read_file / search_code for this repo instead.`);
 
     await mkdir(dir, { recursive: true });
-    const url = `https://github.com/${owner}/${name}.git`;
+    const url = cloneUrl || `https://github.com/${owner}/${name}.git`;
+    // A checkout made the other way (or from another clone) is replaced: it only ever holds copies.
+    const from = existsSync(join(dir, '.git')) ? await worktreeOf(dir) : '';
+    if (existsSync(join(dir, '.git')) && (clone ? !(from && await samePath(from, clone)) : from)) {
+      await rm(dir, { recursive: true, force: true, maxRetries: 3, retryDelay: 200 });
+      await mkdir(dir, { recursive: true });
+    }
     const fresh = !existsSync(join(dir, '.git'));
-    if (fresh) {
+    if (clone) {
+      // --force also covers a worktree this path had before. Never `worktree prune`: it could drop the user's own.
+      if (fresh) {
+        await git(['-C', clone, 'worktree', 'add', '--force', '--detach', '--no-checkout', '--', dir], { timeout: SYNC_TIMEOUT_MS });
+      }
+    } else if (fresh) {
       await git(['init', '--quiet', '--', dir], { cwd: CACHE_ROOT });
       await git(['-C', dir, 'remote', 'add', '--', 'origin', url]);
     } else {
       await git(['-C', dir, 'remote', 'set-url', '--', 'origin', url]);
     }
-    onProgress(fresh ? `Cloning ${full} (${want})…` : `Updating ${full} (${want})…`);
-    await git(['-C', dir, 'fetch', '--depth', '1', '--no-tags', '--no-recurse-submodules', '--force', '--quiet', 'origin', want], { token, timeout: SYNC_TIMEOUT_MS });
+    onProgress(fresh && !clone ? `Cloning ${full} (${want})…` : `Updating ${full} (${want})…`);
+    // Never --depth on a linked clone: it would cut the user's own history short.
+    await git(['-C', dir, 'fetch', ...(clone ? [] : ['--depth', '1']), '--no-tags', '--no-recurse-submodules', '--force', '--quiet', clone ? url : 'origin', want], { token, timeout: SYNC_TIMEOUT_MS });
     onProgress('Checking out files…');
     await git(['-C', dir, 'checkout', '--force', '--detach', '--quiet', 'FETCH_HEAD'], { timeout: SYNC_TIMEOUT_MS });
     const sha = (await git(['-C', dir, 'rev-parse', 'HEAD'])).trim();
     onProgress('Indexing files…');
     const result = { repo: full, ref: want, sha, checkout: dir, ...(await summarize(dir)) };
-    last.set(key, { at: Date.now(), ref: want, result });
+    last.set(key, { at: Date.now(), ref: want, clone, result });
     onProgress(`${want} @ ${sha.slice(0, 7)} · ${result.files} files · ${fmtBytes(result.bytes)}`);
     return result;
   })();
@@ -169,11 +189,12 @@ export async function syncRepo(repo, { ref, token, info = {}, onProgress = () =>
 }
 
 /** Delete a repo's local checkout (used when the only account that could reach it is disconnected). */
-export async function dropCheckout(repo) {
+export async function dropCheckout(repo, { clone = '' } = {}) {
   const { key } = parseRepo(repo);
   const dir = checkoutDir(repo); // validated: always CACHE_ROOT/<owner>/<name>
   await Promise.all([...inflight.entries()].filter(([k]) => k.startsWith(`${key}@`)).map(([, p]) => p.catch(() => {})));
   last.delete(key);
+  if (clone) await git(['-C', clone, 'worktree', 'remove', '--force', '--', dir]).catch(() => {}); // the clone itself stays
   await rm(dir, { recursive: true, force: true, maxRetries: 3, retryDelay: 200 });
 }
 

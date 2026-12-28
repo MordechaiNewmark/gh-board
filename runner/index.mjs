@@ -47,12 +47,13 @@ export function killTree(child) {
  * @param o.runsRoot    tick logs root (.runs)
  * @param o.accounts    accounts.mjs instance (forRepo -> the token of the account that owns the repo)
  * @param o.claudeAuth  claude-auth.mjs instance (agentEnv -> the one Claude credential)
+ * @param o.links       repo-links.mjs instance: the user's own clones, used instead of a workspace where there is one
  * @param o.readOnly    READ_ONLY=1: the runner refuses to start anything
  */
-export function createRunner({ dataDir, workRoot, runsRoot, accounts, claudeAuth, readOnly = false, env = process.env, apiHost = '', onChange = () => {}, onFinish = () => {} }) {
+export function createRunner({ dataDir, workRoot, runsRoot, accounts, claudeAuth, readOnly = false, env = process.env, apiHost = '', onChange = () => {}, onFinish = () => {}, links = null }) {
   const lim = limits(env);
   const FILE = join(dataDir, '.runner.json');
-  const workspaces = createWorkspaces({ root: workRoot, remoteBase: env.RUNNER_GIT_REMOTE_BASE || 'https://github.com' });
+  const workspaces = createWorkspaces({ root: workRoot, remoteBase: env.RUNNER_GIT_REMOTE_BASE || 'https://github.com', ...(links && { linked: links.pathOf, originOf: links.originOf }) });
   const pluginOpts = { configDir: env.CLAUDE_CONFIG_DIR || undefined, repo: env.RUNNER_PLUGIN_REPO || undefined, ref: env.RUNNER_PLUGIN_REF ?? undefined };
   const extraAllow = splitList(env.RUNNER_EXTRA_ALLOWED_TOOLS);
   const envPass = splitList(env.RUNNER_ENV_PASS);
@@ -111,6 +112,10 @@ export function createRunner({ dataDir, workRoot, runsRoot, accounts, claudeAuth
     if (!claude.ok) blockers.push({ code: 'no-claude', text: claude.error });
     if (!plugin.ok) blockers.push({ code: 'plugin', text: plugin.problem });
     if (error) blockers.push({ code: 'github', text: error });
+    if (!error && workspaces.isLinked(full)) {
+      try { const why = await workspaces.blocked(full, (await (await accounts.forRepo(full)).gh(`/repos/${full}`)).default_branch || 'main'); if (why) blockers.push({ code: 'clone', text: why }); }
+      catch (e) { blockers.push({ code: 'clone', text: String(e.message || e) }); }
+    }
     if (ready && !ready.gate.ok) blockers.push({ code: 'no-gate', text: ready.gate.reason, action: 'setup' });
     return {
       ...pub(key, full), account, token, plugin: { ok: plugin.ok, installed: plugin.installed, version: plugin.version, source: plugin.source, ref: plugin.ref, expected: plugin.expected, problem: plugin.problem, help: plugin.ok ? [] : plugin.help },
@@ -408,7 +413,7 @@ export function createRunner({ dataDir, workRoot, runsRoot, accounts, claudeAuth
       let error = '';
       try { await run; } catch (e) { error = scrub(String(e?.message || e)).slice(0, 600); }
       await rm(wt, { recursive: true, force: true }).catch(() => {});
-      await git(['-C', ws.dir, 'worktree', 'prune']).catch(() => {});
+      await git(['-C', ws.dir, 'worktree', ...(workspaces.isLinked(repo) ? ['remove', '--force', '--', wt] : ['prune'])]).catch(() => {}); // in the user's clone, only ours
       const stopped = s.stopping;
       const summary = { id, kind: 'skill', startedAt: t.startedAt, endedAt: new Date().toISOString(), ok: !error, error, stopped, turns: 0, costUsd: 0, did: t.did, idle: false, denials: [], text: error ? '' : `${def.label} opened a pull request for #${n}.` };
       record(t, scrub, { type: 'note', text: error ? `${def.label} run ended: ${error}` : `${def.label} run finished.` });

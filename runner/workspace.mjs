@@ -3,23 +3,60 @@
 // only ever fast-forwarded, never reset. Clone and fetch reuse repo-cache.mjs's hardened git: the token reaches
 // git through the environment only, arguments are arrays, there is no shell, and the repo name is validated.
 import { existsSync } from 'node:fs';
-import { mkdir, readFile, readdir, lstat, realpath } from 'node:fs/promises';
+import { appendFile, mkdir, readFile, readdir, lstat, realpath } from 'node:fs/promises';
 import { join, resolve, relative, isAbsolute, sep } from 'node:path';
 import { parseRepo, git, SYNC_TIMEOUT_MS, checkRef } from '../repo-cache.mjs';
 
 const MAX_READ = 400 * 1024;
 
-export function createWorkspaces({ root, remoteBase = 'https://github.com' }) {
+/**
+ * @param o.linked  repo -> the user's own clone (repo-links.mjs), or null. Used unless the repo already has a workspace
+ *                  here. Such a clone is only fetched and fast-forwarded: `blocked` says why it cannot be used as it is.
+ */
+export function createWorkspaces({ root, remoteBase = 'https://github.com', linked = () => null, originOf = async () => ({ https: true }) }) {
   root = resolve(root);
   const inflight = new Map();
 
-  /** Absolute workspace dir; always exactly <root>/<owner>/<name>. */
-  function dirFor(repo) {
+  /** Absolute dir of gh-board's own workspace; always exactly <root>/<owner>/<name>. */
+  function ownDir(repo) {
     const { key } = parseRepo(repo);
     const dir = resolve(root, ...key.split('/'));
     const rel = relative(root, dir);
     if (!rel || rel.startsWith('..') || isAbsolute(rel) || rel.split(sep).length !== 2) throw new Error('Invalid repo path');
     return dir;
+  }
+  const linkOf = (repo) => (existsSync(join(ownDir(repo), '.git')) ? null : linked(repo));
+  const dirFor = (repo) => linkOf(repo) || ownDir(repo);
+
+  /** Why the loop cannot work in the user's linked clone right now, or ''. */
+  async function blocked(repo, branch = 'main') {
+    const dir = linkOf(repo);
+    if (!dir) return '';
+    const g = async (...args) => (await git(['-C', dir, ...args])).trim();
+    if (!(await originOf(dir)).https) return `The clone at ${dir} uses an SSH remote, and agents push with your GitHub token. Run: git remote set-url origin ${remoteUrl(repo)}`;
+    const head = await g('symbolic-ref', '--short', '-q', 'HEAD').catch(() => '');
+    if (head !== branch) return `The clone at ${dir} is on ${head ? `branch "${head}"` : 'a detached commit'}. Switch it to "${branch}" first.`;
+    if (await g('status', '--porcelain', '--untracked-files=no')) return `The clone at ${dir} has uncommitted changes. Commit or stash them first.`;
+    return '';
+  }
+
+  /** Fetch and fast-forward the user's clone. Its remote, other branches and history stay as they are. */
+  async function ensureLinked(repo, dir, { token, branch, onProgress }) {
+    const why = await blocked(repo, branch);
+    if (why) throw new Error(why);
+    const g = (args, o = {}) => git(['-C', dir, ...args], o);
+    onProgress(`Updating ${repo}…`);
+    await g(['fetch', '--no-recurse-submodules', '--quiet', remoteUrl(repo), '+refs/heads/*:refs/remotes/origin/*'], { token, timeout: SYNC_TIMEOUT_MS * 2 });
+    let warning = '';
+    try { await g(['merge', '--ff-only', '--quiet', `refs/remotes/origin/${branch}`]); }
+    catch (e) { warning = `Your clone could not be fast-forwarded to origin/${branch}: ${String(e.message || e).slice(0, 200)}`; }
+    // The loop keeps its worktrees in .worktrees/: hide them from this clone's git status, without touching .gitignore.
+    const exclude = resolve(dir, (await g(['rev-parse', '--git-path', 'info/exclude'])).trim());
+    const have = await readFile(exclude, 'utf8').catch(() => '');
+    if (!/^\/?\.worktrees\/?$/m.test(have)) { await mkdir(resolve(exclude, '..'), { recursive: true }); await appendFile(exclude, `${have && !have.endsWith('\n') ? '\n' : ''}/.worktrees/\n`); }
+    const sha = (await g(['rev-parse', 'HEAD'])).trim();
+    onProgress(`${branch} @ ${sha.slice(0, 7)}`);
+    return { dir, fresh: false, branch, sha, warning };
   }
   const exists = (repo) => { try { return existsSync(join(dirFor(repo), '.git')); } catch { return false; } };
   const remoteUrl = (repo) => { const { owner, name } = parseRepo(repo); return `${remoteBase.replace(/[\\/]+$/, '')}/${owner}/${name}.git`; };
@@ -33,7 +70,9 @@ export function createWorkspaces({ root, remoteBase = 'https://github.com' }) {
     branch = checkRef(branch) || 'main';
     if (inflight.has(key)) return inflight.get(key);
     const run = (async () => {
-      const dir = dirFor(full);
+      const own = linkOf(full);
+      if (own) return ensureLinked(full, own, { token, branch, onProgress });
+      const dir = ownDir(full);
       await mkdir(dir, { recursive: true });
       const fresh = !existsSync(join(dir, '.git'));
       const g = (args, o = {}) => git(['-C', dir, ...args], o);
@@ -93,7 +132,7 @@ export function createWorkspaces({ root, remoteBase = 'https://github.com' }) {
     };
   }
 
-  return { root, dirFor, exists, ensure, reader, remoteUrl };
+  return { root, dirFor, exists, ensure, reader, remoteUrl, blocked, isLinked: (repo) => !!linkOf(repo) };
 }
 
 /** The same reader over the GitHub contents API, for repos that have no workspace yet. */

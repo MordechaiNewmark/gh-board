@@ -64,7 +64,10 @@ never "repairs" them: reconciling is the job of `task-queue.sh --fix`, which eve
 | `.runs/<owner>__<name>/<ts>.jsonl` | One scrubbed event log per tick | History of what agents did is lost; nothing else |
 | `.runner.json` | Per repo: autonomy, parallelism, counters, ticks and cost per day | Autonomy falls back to Supervised; counters reset |
 | `.gh-accounts.json`, `.claude-auth.json`, `.providers.json` | Credentials (already existed) | Reconnect |
-| `.repo-cache/` | Read-only shallow checkout for the planner chat (already existed) | Re-fetched |
+| `.repo-cache/` | Read-only checkout for the planner chat: a worktree of the linked clone, or a shallow clone | Re-fetched |
+| `.conversations/` | Saved chats, one file each | The chats are lost |
+| `.repo-links.json` | The folder for repositories and the clone linked to each | Choose the folder and link the clones again |
+| `.connector.json` | The key this computer proves itself to the hosted board with | Connect again |
 
 Nothing local is a source of truth for the backlog. That is deliberate: two machines, or gh-board and a terminal,
 can drive the same repo without syncing anything.
@@ -408,6 +411,8 @@ then gh-board keeps `MODEL_PATCH` at strong or above and measures retries (Phase
 
 ## 9. What is not verified
 
+- **The connector on a real deployment.** It is tested between two real servers with an in-memory database, not on Vercel
+  with Upstash; its delay and cost there are calculated.
 - **A real end-to-end loop run from gh-board has not been done** (by instruction: no real loop, no writes to real
   GitHub). Everything is tested against a stub CLI, a mock GitHub and local bare repos.
 - Whether the allowlist is sufficient in practice. The flags are accepted by Claude Code 2.1.331 and the plugin
@@ -434,8 +439,8 @@ the chat stops the run.
 
 ## Several sessions, and a main agent
 
-The chat pane holds up to four sessions. Each has its own conversation and repo and keeps running while another is on
-screen; showing a session brings the board to its repo. Provider and Auto-approve apply to all of them.
+Up to four chats can run at once. Each keeps its own repo and keeps running while another is on screen; showing a chat
+brings the board to its repo. Provider and Auto-approve apply to all of them.
 
 A planner chat can act as a main agent. `dispatch_agents` starts one delivery-loop session per repo and returns,
 `agent_status` reports on them (and can wait for the next one to finish), and `stop_agent` stops one. Each is an ordinary
@@ -482,11 +487,25 @@ optionally `GITHUB_TOKEN` and `AI_GATEWAY_API_KEY` (otherwise the deployment's O
 `NODEJS_HELPERS=0` keeps request bodies unread for the handler. Sign in on the page with the access key.
 
 Available: boards, issue view/create/update/close/comment, loop status and review pages, and a chat that reads the repo
-through the GitHub API. Not available: the runner, local code search, the Claude sign-in settings. GitHub tokens and provider keys
+through the GitHub API. Not available: the runner, code search without a connected computer, the Claude sign-in settings. GitHub tokens and provider keys
 added in the UI are saved, encrypted with a key derived from `ACCESS_KEY` (`vault.mjs`), in an Upstash Redis database
-connected under the project's Storage tab (`KV_REST_API_URL`, `KV_REST_API_TOKEN`). Changing `ACCESS_KEY` discards them. Chat sessions and
+connected under the project's Storage tab (`KV_REST_API_URL`, `KV_REST_API_TOKEN`). Changing `ACCESS_KEY` discards them. Chats are saved there the same way. Agent sessions and
 pending approvals live in one server instance's memory. When a follow-up reaches an instance without the session, the
 browser's copy of the conversation is replayed (newest turns, without tool results). An approval can still fail to arrive.
+
+### Connecting a computer to the hosted board
+
+The hosted chat can search and read the code on a computer running gh-board (`relay.mjs` hosted, `connector.mjs` local).
+On the hosted board choose **Connect a computer** in the sidebar. On the computer, enter the address and code under
+**Settings > Hosted board**. The code works once, for 10 minutes. It needs the Redis database.
+
+- The computer calls out over HTTPS and opens no port. Every request it makes is signed with its own key.
+- It accepts four requests: status, search, read a file, and clone a repository. Search and read cover committed files
+  of linked repositories. Cloning needs your approval. It cannot run commands or change files.
+- Anyone who controls the hosted board can use those four. Disconnect from either side to end it.
+- Each signed-in user connects their own computer; one per user.
+- An idle computer asks every 20 seconds, about 130,000 function calls and 260,000 database commands a month. That can
+  exceed a free Upstash or Vercel plan, so check your limits. The first request after a quiet spell can take 20 seconds.
 
 ### Claude on your subscription (opt-in)
 
