@@ -71,7 +71,7 @@ let bob;
 test('the sign-in page offers GitHub, and a forged or replayed answer signs nobody in', async () => {
   const page = await read('', '/');
   assert.equal(page.status, 401);
-  assert.match(page.text, /Sign in with GitHub/);
+  assert.match(page.text, /Continue with GitHub/);
   const forged = await githubSignIn('bob', { state: 'x'.repeat(32) });
   assert.equal(forged.session, '');
   assert.equal(forged.status, 401);

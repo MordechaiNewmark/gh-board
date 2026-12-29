@@ -50,8 +50,8 @@ const person = { sub: SUB, email: 'Pat@example.com' };
 
 test('the sign-in page offers Google only, and asks for identity scopes with state, nonce and PKCE', async () => {
   const page = await (await fetch(BASE)).text();
-  assert.match(page, /Sign in with Google/);
-  assert.ok(!page.includes('Sign in with GitHub'));
+  assert.match(page, /Continue with Google/);
+  assert.ok(!page.includes('Continue with GitHub'));
   const { res, to } = await start();
   const q = to.searchParams;
   assert.deepEqual([q.get('scope'), q.get('response_type'), q.get('code_challenge_method'), q.get('redirect_uri')], ['openid email profile', 'code', 'S256', `${BASE}/auth/google/callback`]);

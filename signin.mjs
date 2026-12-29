@@ -3,7 +3,7 @@
 // needs no URL encoding and stays out of addresses and history. Nothing here holds a key.
 export const readForm = (req) => new Promise((resolve) => {
   let text = '';
-  req.on('data', (c) => { text += c; if (text.length > 4000) req.destroy(); });
+  req.on('data', (c) => { text += c; if (text.length > 16000) req.destroy(); }); // two 200-character passwords in any script fit
   req.on('end', () => resolve(new URLSearchParams(text)));
   req.on('error', () => resolve(new URLSearchParams()));
 });
