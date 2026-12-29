@@ -1,8 +1,9 @@
 // Multi-user: "Sign in with GitHub" for anyone, on a board that has one owner. Turned on by GITHUB_CLIENT_ID,
-// GITHUB_CLIENT_SECRET and OWNER_GITHUB_LOGIN together.
+// GITHUB_CLIENT_SECRET and OWNER_GITHUB_LOGIN together. "Sign in with Google" (google.mjs) is a second way in to the same
+// memberships and sessions; the two are never merged, whatever their email addresses say.
 //
-// The owner is the GitHub login named in OWNER_GITHUB_LOGIN and keeps the whole board. Everyone else is a member: their
-// own GitHub token, provider keys, Claude API key and chats, and nothing of the owner's. Members get no local checkout,
+// The owner is the GitHub login named in OWNER_GITHUB_LOGIN, or the Google account id in OWNER_GOOGLE_SUB, and keeps the whole board. Everyone else is a member: their
+// own GitHub token (a Google member adds one in the app), provider keys, Claude API key and chats, and nothing of the owner's. Members get no local checkout,
 // no delivery loop, no remote access settings and none of the credentials in the environment. What a member may call is
 // the allow-list below; a route added later is closed to them until it is listed.
 import { randomBytes, timingSafeEqual } from 'node:crypto';
@@ -14,6 +15,7 @@ import { createLoopApi } from './loop/github.mjs';
 import { parseConf, readiness, modulesOf, CONF_PATH } from './loop/conf.mjs';
 import { apiReader } from './runner/workspace.mjs';
 import { parseRepo } from './repo-cache.mjs';
+import { createGoogle, isGoogleUser } from './google.mjs';
 import { DEFAULT_PRESET } from './loop/models.mjs';
 
 export const MEMBER_ROUTES = new Set([
@@ -68,7 +70,8 @@ export function createUsers({ env = process.env, dataDir, apiBase, readOnly = fa
   const blocked = new Set(String(env.BLOCKED_GITHUB_LOGINS || '').split(',').map((s) => s.trim().toLowerCase()).filter(Boolean));
   const site = String(env.GITHUB_OAUTH_URL || 'https://github.com').replace(/\/+$/, '');
   const enabled = !!(clientId && secret && owner);
-  const members = new Map(); // GitHub user id -> context
+  const google = createGoogle(env);
+  const members = new Map(); // user id -> context
 
   const authorizeUrl = (state, redirect) => `${site}/login/oauth/authorize?${new URLSearchParams({ client_id: clientId, redirect_uri: redirect, scope: 'repo read:org', state, allow_signup: 'true' })}`;
 
@@ -83,14 +86,22 @@ export function createUsers({ env = process.env, dataDir, apiBase, readOnly = fa
     return { user: { id: u.id, login: u.login }, token };
   }
 
-  const isOwner = (user) => user.login.toLowerCase() === owner;
-  const isBlocked = (user) => !isOwner(user) && blocked.has(user.login.toLowerCase());
+  // A GitHub id is a number and a Google one is `g-<digits>`, so neither can pass for the other.
+  const isOwner = (user) => (isGoogleUser(user) ? google.isOwner(user) : !!owner && user.login.toLowerCase() === owner);
+  const isBlocked = (user) => (isGoogleUser(user) ? google.isBlocked(user) : !isOwner(user) && blocked.has(user.login.toLowerCase()));
+  /** What a user's sessions depend on: '' (nobody's are valid) once their way of signing in is turned off. */
+  const sessionSecret = (user) => (isGoogleUser(user) ? google.sessionSecret : enabled ? `github-oauth:${secret}` : '');
+  const folder = (id) => {
+    if (isGoogleUser({ id })) return id;
+    if (!Number.isSafeInteger(id) || id < 0) throw new Error('That is not a valid user id.');
+    return String(id);
+  };
 
   /** A member's own storage and clients. Nothing here reads the environment's credentials. */
   function member(user) {
     let m = members.get(user.id);
     if (m) return m;
-    const dir = join(dataDir, '.users', String(Number(user.id)));
+    const dir = join(dataDir, '.users', folder(user.id));
     mkdirSync(dir, { recursive: true, mode: 0o700 });
     const accounts = createAccounts({ dir, apiBase, readOnly, envToken: '', cliToken: () => '' });
     const runner = memberRunner(accounts);
@@ -109,5 +120,5 @@ export function createUsers({ env = process.env, dataDir, apiBase, readOnly = fa
   const newState = () => randomBytes(24).toString('base64url');
   const sameState = (a, b) => !!a && !!b && a.length === b.length && timingSafeEqual(Buffer.from(a), Buffer.from(b));
 
-  return { enabled, authorizeUrl, exchange, isOwner, isBlocked, member, newState, sameState, sessionSecret: () => (enabled ? `github-oauth:${secret}` : '') };
+  return { enabled, google, authorizeUrl, exchange, isOwner, isBlocked, member, newState, sameState, sessionSecret };
 }

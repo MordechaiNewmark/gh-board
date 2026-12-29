@@ -542,6 +542,28 @@ the routes listed in `users.mjs`.
 Know before turning it on: anyone can create an account and use your server's time and bandwidth, and whoever runs the
 board can technically read the tokens members save on it.
 
+### Sign in with Google
+
+Set `GOOGLE_CLIENT_ID` and `GOOGLE_CLIENT_SECRET`, with or without the GitHub settings above, then restart or redeploy.
+Like GitHub sign-in, it shows only where the board asks for a key (hosted, `ACCESS_KEY` set, or a remote tunnel request).
+
+- **Who can come in: anyone with a Google account**, as a member. `BLOCKED_GOOGLE_ACCOUNTS` shuts out particular people;
+  `ALLOWED_GOOGLE_ACCOUNTS` lets in only those listed. Both take emails or account ids, comma separated, and also apply
+  to people already signed in.
+- **A member starts with no GitHub account** and adds one in the app with a token. Only `openid email profile` is asked
+  for. The board keeps no Google token, only the account id and email, in the session.
+- **People are known by their Google account id** (`sub`), stored as `g-<id>`. Nothing is matched by email: someone who
+  uses both GitHub and Google is two separate members.
+- **The owner** is the account id in `OWNER_GOOGLE_SUB`. An email never makes anyone the owner, because the owner can run
+  agents on your computer. To find your id, sign in with Google once and open `/api/auth/status`: it is `googleId`.
+  Without this setting, use the access key (or GitHub) to sign in as the owner.
+
+To create the Google client, copy `firebase.example.json` to `firebase.json` (git-ignored, as it holds your support
+email), put in your board's address and a support email of the account that owns the project, and run
+`firebase deploy --only auth --project <project id>`. The support email is shown on Google's consent screen. Google
+compares redirect addresses exactly: `<address>/auth/google/callback`, including the port. Vercel preview addresses are
+not covered.
+
 ## Sign-in sessions
 
 Wherever a key is required (hosted, `ACCESS_KEY` set, or a remote tunnel request), the key is exchanged for a random

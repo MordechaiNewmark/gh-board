@@ -20,6 +20,7 @@ import { grepLocal, readFileLocal } from './providers/local-tools.mjs';
 import { replayHistory } from './history.mjs';
 import { scope, perUser, currentMember } from './tenancy.mjs';
 import { createUsers, MEMBER_ROUTES, checkMemberBody } from './users.mjs';
+import { googleCookie, isGoogleUser } from './google.mjs';
 import { locked, readForm } from './signin.mjs';
 import { createVault } from './vault.mjs';
 import { securityHeaders, allowInlineScripts, issueNumber } from './security.mjs';
@@ -103,7 +104,7 @@ let device = null;
 async function authStatus() {
   const s = await accounts.status();
   const who = scope.getStore() || {};
-  const me = { signedIn: !!who.signedIn, ...(who.user && { me: who.user.login }) };
+  const me = { signedIn: !!who.signedIn, ...(who.user && { me: who.user.login }), ...(isGoogleUser(who.user) && { googleId: who.user.id.slice(2) }) };
   if (who.member) {
     const c = claudeAuth.status();
     const mine = c.method === 'apikey';
@@ -1093,7 +1094,13 @@ async function saveStored() {
   remember(sealed);
 }
 
-/* ---- "Sign in with GitHub" (users.mjs) ---- */
+/* ---- "Sign in with GitHub" (users.mjs) and "Sign in with Google" (google.mjs) ---- */
+const signInPage = () => ({ github: users.enabled, google: users.google.enabled });
+// A page, not a redirect: the browser is still arriving from the other site, and would withhold a Strict cookie.
+function signedInPage(res, cookies) {
+  res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store', 'Set-Cookie': cookies });
+  res.end('<!doctype html><meta charset="utf-8"><meta http-equiv="refresh" content="0;url=/"><title>Signed in</title><p><a href="/">Open the board</a></p>');
+}
 const STATE_COOKIE = 'ghbo';
 const stateCookie = (value, secure) => `${STATE_COOKIE}=${value}; HttpOnly; SameSite=Lax; Path=/auth/; Max-Age=${value ? 600 : 0}${secure ? '; Secure' : ''}`;
 async function githubSignIn(req, res, url, secure) {
@@ -1103,7 +1110,7 @@ async function githubSignIn(req, res, url, secure) {
     res.writeHead(302, { 'Set-Cookie': stateCookie(state, secure), Location: users.authorizeUrl(state, redirect), 'Cache-Control': 'no-store' });
     return res.end();
   }
-  const fail = (message) => locked(req, res, url, message, { github: true });
+  const fail = (message) => locked(req, res, url, message, signInPage());
   const given = url.searchParams.get('state') || '';
   const kept = new RegExp(`(?:^|;\\s*)${STATE_COOKIE}=([A-Za-z0-9_-]+)`).exec(req.headers.cookie || '')?.[1] || '';
   // The state ties the answer to the browser that asked, so nobody can sign another person in as themselves.
@@ -1120,10 +1127,25 @@ async function githubSignIn(req, res, url, secure) {
       });
     }
     const { token: session } = await sessions.signInUser(user);
-    // A page, not a redirect: the browser is still arriving from github.com, and would withhold a Strict cookie.
-    res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store', 'Set-Cookie': [sessionCookie(session, secure), stateCookie('', secure)] });
-    res.end('<!doctype html><meta charset="utf-8"><meta http-equiv="refresh" content="0;url=/"><title>Signed in</title><p><a href="/">Open the board</a></p>');
+    signedInPage(res, [sessionCookie(session, secure), stateCookie('', secure)]);
   } catch (e) { fail(redact(e.message || e).replace(/[<>&]/g, '')); }
+}
+async function googleSignIn(req, res, url, secure) {
+  const redirect = `${secure ? 'https' : 'http'}://${req.headers.host}/auth/google/callback`;
+  if (url.pathname === '/auth/google') {
+    const { location, cookie } = await users.google.begin(redirect);
+    res.writeHead(302, { 'Set-Cookie': googleCookie(cookie, secure), Location: location, 'Cache-Control': 'no-store' });
+    return res.end();
+  }
+  const done = googleCookie('', secure); // one answer per attempt, good or bad
+  const fail = (message) => { res.setHeader('Set-Cookie', done); locked(req, res, url, message, signInPage()); };
+  try {
+    const user = await users.google.finish(url.searchParams, req.headers.cookie, redirect);
+    if (users.isBlocked(user)) return fail('This account cannot use this board.');
+    // Always a person of their own: an email address that matches a GitHub member or the owner links nothing.
+    const { token: session } = await sessions.signInUser(user);
+    signedInPage(res, [sessionCookie(session, secure), done]);
+  } catch (e) { fail(e.shown ? e.message : redact(e.message || e).replace(/[<>&]/g, '')); }
 }
 
 export async function handler(req, res) {
@@ -1149,9 +1171,13 @@ export async function handler(req, res) {
   const who = { member: null, user: null, signedIn: false };
   if (KEY || isRemote(req, PORT)) {
     const secure = !!HOSTED || req.headers['x-forwarded-proto'] === 'https';
-    const page = { github: users.enabled };
+    const page = signInPage();
     if (users.enabled && req.method === 'GET' && (url.pathname === '/auth/github' || url.pathname === '/auth/github/callback')) {
       try { return await githubSignIn(req, res, url, secure); }
+      catch (e) { return json(res, 500, { error: redact(e.message || e) }); }
+    }
+    if (page.google && req.method === 'GET' && (url.pathname === '/auth/google' || url.pathname === '/auth/google/callback')) {
+      try { return await googleSignIn(req, res, url, secure); }
       catch (e) { return json(res, 500, { error: redact(e.message || e) }); }
     }
     const form = key === 'POST /signin';
@@ -1169,7 +1195,7 @@ export async function handler(req, res) {
       }
       const token = readSessionCookie(req.headers.cookie);
       const session = await sessions.check(token, { touch: !req.headers['x-gh-background'] });
-      if (!session) return locked(req, res, url, users.enabled ? 'Sign in with GitHub, or enter the access key.' : undefined, page);
+      if (!session) return locked(req, res, url, page.github || page.google ? `Sign in with ${[page.google && 'Google', page.github && 'GitHub'].filter(Boolean).join(' or ')}, or enter the access key.` : undefined, page);
       req.session = token;
       who.signedIn = true;
       if (session !== true) {

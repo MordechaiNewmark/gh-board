@@ -23,6 +23,10 @@ server.err
 .repo-links.json*
 .connector.json*
 .vercel
+firebase.json
+.firebaserc
+.firebase/
+firebase-debug.log
 
 .env*
 

@@ -44,6 +44,7 @@ To host your own, import the repository into Vercel and set:
 | `GITHUB_TOKEN` | No | A default GitHub account. You can also connect one in the app. |
 | `AI_GATEWAY_API_KEY` | No | Chat through Vercel AI Gateway, which asks for a card on the Vercel team. |
 | `CLAUDE_CODE_OAUTH_TOKEN` and `VERCEL_SUPPORT_LARGE_FUNCTIONS=1` | No | Claude chat on your own subscription instead ([details](docs/PLATFORM.md#claude-on-your-subscription-opt-in)). |
+| `GOOGLE_CLIENT_ID` and `GOOGLE_CLIENT_SECRET` | No | Lets anyone sign in with Google as a member ([details](docs/PLATFORM.md#sign-in-with-google)). |
 
 Connect an Upstash Redis database under the project's **Storage** tab: sign-in needs it, and it keeps the accounts and
 keys you add in the app.
