@@ -31,7 +31,7 @@ export function HandOff({ repo, readOnly, busyRun, onToast, onStarted }: { repo:
     <>
       {agents.map((a) => (
         <button key={a.id} type="button" disabled={busyRun} onClick={() => { setErr(""); setAsking(a); }}
-          title={`Let ${a.label} implement one task; the usual review and your merge still apply`} className="text-[12px] text-muted-foreground underline-offset-2 hover:text-foreground hover:underline disabled:opacity-50">
+          title={`Let ${a.label} implement one task; the usual review and your merge still apply`} className="flex min-h-7 items-center self-start rounded-md text-[13px] text-foreground/80 underline-offset-2 hover:text-foreground hover:underline disabled:opacity-50 pointer-coarse:min-h-11">
           Build a task with {a.label}…
         </button>
       ))}
@@ -40,7 +40,7 @@ export function HandOff({ repo, readOnly, busyRun, onToast, onStarted }: { repo:
         onConfirm={() => void go()}>
         <label className="flex flex-col gap-1.5 text-[13px]">
           <span className="font-medium">Task number</span>
-          <Input inputMode="numeric" placeholder="e.g. 12" value={issue} onChange={(e) => setIssue(e.target.value)} className="h-8 w-32" />
+          <Input inputMode="numeric" placeholder="e.g. 12" value={issue} onChange={(e) => setIssue(e.target.value)} className="w-32" />
         </label>
         <p>{asking?.label} uses its own login on this computer and never sees your GitHub token. The independent Claude review and your merge decision work the same as for any agent pull request. Its cost is not tracked here.</p>
       </ConfirmDialog>

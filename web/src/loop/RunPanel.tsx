@@ -1,11 +1,13 @@
 import { useEffect, useState } from "react";
-import { ChevronDownIcon, OctagonXIcon, PauseIcon, PlayIcon, RepeatIcon, ShieldAlertIcon, SquareIcon, TerminalIcon, WrenchIcon } from "lucide-react";
+import { CheckIcon, ChevronDownIcon, OctagonXIcon, PauseIcon, PlayIcon, RepeatIcon, ShieldAlertIcon, SquareIcon, TerminalIcon, WrenchIcon } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { errMsg } from "@/lib/api";
 import { ago, isActive, type Autonomy, type LoopHandle, type RunEvent } from "@/lib/loop";
 import { cn } from "@/lib/utils";
-import { ConfirmDialog, Fact, Notice, chip, tone } from "./bits";
+import { DropdownMenu } from "radix-ui";
+import { Menu, MenuItem, menuItemCls } from "@/components/issue-bits";
+import { ConfirmDialog, Fact, Notice } from "./bits";
 import { AutoStart } from "./AutoStart";
 import { HandOff } from "./HandOff";
 
@@ -27,7 +29,7 @@ function EventLine({ e }: { e: RunEvent }) {
   return (
     <li className="flex gap-2 py-px">
       <span className="shrink-0 text-muted-foreground/60">{time}</span>
-      {e.sub && <span className="shrink-0 text-brand" title="From a dispatched agent (implementer, reviewer or patcher)">agent</span>}
+      {e.sub && <span className="shrink-0 text-live" title="From a dispatched agent (implementer, reviewer or patcher)">agent</span>}
       <span className="min-w-0 whitespace-pre-wrap [overflow-wrap:anywhere]">{body}</span>
     </li>
   );
@@ -42,11 +44,12 @@ export function RunPanel({ repo, loop, onToast }: { repo: string; loop: LoopHand
   const [ack, setAck] = useState("");
   const [parallel, setParallel] = useState(3);
   const [logOpen, setLogOpen] = useState(false);
+  const [setupOpen, setSetupOpen] = useState(false);
   const [, tick] = useState(0);
   const active = isActive(run);
   useEffect(() => { if (!active) return; const t = window.setInterval(() => tick((n) => n + 1), 1000); return () => window.clearInterval(t); }, [active]);
   useEffect(() => { if (run?.parallel) setParallel(run.parallel); }, [run?.parallel]);
-  if (!run || !pre) return <div className="mx-3 mb-3 h-[74px] animate-pulse rounded-xl border bg-card md:mx-5" aria-busy="true" aria-label="Loading the run panel" />;
+  if (!run || !pre) return <div className="mx-3 mb-1.5 h-8 animate-pulse rounded-lg bg-muted md:mx-5" aria-busy="true" aria-label="Loading the run panel" />;
 
   const close = () => { setDialog(null); setErr(""); setAck(""); };
   const go = async (fn: () => Promise<unknown>, done?: string) => {
@@ -70,90 +73,115 @@ export function RunPanel({ repo, loop, onToast }: { repo: string; loop: LoopHand
         : run.lastError ? run.lastError
           : last ? `Last ${last.kind === "init" ? "setup" : "tick"} ${ago(last.endedAt)} ago: ${last.error || (last.idle ? "nothing to dispatch" : last.text.split("\n")[0] || "done")}` : "No tick has run yet for this repository.";
 
+  const problems = hard.length + (noGate ? 1 : 0);
+  const statusText = run.pausing ? "Pausing after this tick" : STATUS[run.status];
+
   return (
-    <section aria-label="Run control" className="mx-3 mb-3 shrink-0 rounded-xl border bg-card shadow-xs md:mx-5">
-      <div className="flex flex-wrap items-center gap-x-3 gap-y-2 px-3 py-2.5">
-        <div className="flex min-w-0 items-center gap-2">
-          <span aria-hidden className={cn("size-2.5 shrink-0 rounded-full", run.status === "running" ? "animate-pulse bg-success motion-reduce:animate-none" : run.status === "idle" ? "bg-muted-foreground/40" : run.status === "paused" ? "bg-amber-500" : "bg-sky-500")} />
-          <span className="text-[13px] font-semibold">{run.pausing ? "Pausing after this tick" : STATUS[run.status]}{run.status === "running" && elapsed && <span className="ml-1.5 font-normal tabular-nums text-muted-foreground">{elapsed}</span>}</span>
-          {run.mode && <span className={cn(chip, tone.neutral)}>{run.mode === "once" ? "one tick" : run.mode}</span>}
-        </div>
-
-        <label className="flex items-center gap-1.5 text-[12px] text-muted-foreground">
-          <span className="hidden sm:inline">Autonomy</span>
-          <select aria-label="Autonomy" value={run.autonomy} disabled={active || run.readOnly} title={dial.note}
-            onChange={(e) => { const to = e.target.value as Autonomy; if (to === "supervised") void go(() => act("autonomy", { autonomy: to }), "Autonomy set to Supervised"); else setDialog({ kind: "dial", to }); }}
-            className={cn("h-7 rounded-md border border-input bg-background px-2 text-[12.5px] font-medium text-foreground shadow-xs outline-none focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/50 disabled:opacity-60 dark:bg-input/30", run.autonomy === "auto" && "border-amber-500/60 text-amber-700 dark:text-amber-400")}>
-            {DIAL.map((d) => <option key={d.id} value={d.id}>{d.title}{d.id === "parallel" || d.id === "auto" ? ` ×${run.parallel}` : ""}</option>)}
-          </select>
-        </label>
-        <AutoStart repo={repo} readOnly={run.readOnly} onToast={onToast} />
-        <HandOff repo={repo} readOnly={run.readOnly} busyRun={active} onToast={onToast} onStarted={() => void loop.refresh()} />
-
-        <div className="ml-auto flex flex-wrap items-center gap-1.5">
-          {!active ? (
-            <>
-              <Button size="sm" variant="outline" className="h-8" data-tour="run" disabled={!canStart} onClick={() => setDialog({ kind: "start", mode: "once" })}><PlayIcon />Run one tick</Button>
-              <Button size="sm" className="h-8 bg-brand text-brand-foreground hover:bg-brand/90" disabled={!canStart} onClick={() => setDialog({ kind: "start", mode: "continuous" })}><RepeatIcon />Run continuously</Button>
-            </>
-          ) : (
-            <>
-              {run.mode === "continuous" && (run.status === "paused" || run.pausing
-                ? <Button size="sm" variant="outline" className="h-8" onClick={() => void quick("resume", "Resumed")}><PlayIcon />Resume</Button>
-                : <Button size="sm" variant="outline" className="h-8" onClick={() => void quick("pause", "Pausing after the current tick")}><PauseIcon />Pause</Button>)}
-              <Button size="sm" className="h-8 bg-destructive text-white hover:bg-destructive/90" onClick={() => void quick("stop", "Stopped. The session and everything it started were killed.")}><SquareIcon />Stop</Button>
-            </>
-          )}
-        </div>
-      </div>
-
-      <div className="flex flex-wrap items-center gap-x-4 gap-y-1 border-t px-3 py-1.5 text-[12px]">
-        <button type="button" onClick={() => setLogOpen((o) => !o)} aria-expanded={logOpen} className="flex min-w-0 flex-1 basis-64 items-center gap-1.5 rounded text-left text-muted-foreground hover:text-foreground">
-          <TerminalIcon aria-hidden className="size-3.5 shrink-0" />
-          <span className={cn("min-w-0 flex-1 truncate", run.status === "running" && "font-mono text-[11.5px] text-foreground/80", run.lastError && !active && "text-destructive")}>{line}</span>
-          <ChevronDownIcon aria-hidden className={cn("size-3.5 shrink-0 transition-transform", logOpen && "rotate-180")} />
+    <section aria-label="Run control" className="@container shrink-0">
+      {/* One line: state, autonomy, run. The state opens the rest: counters, auto-start, log. */}
+      <div className="flex min-h-10 flex-wrap items-center gap-x-1 gap-y-1 px-1.5 pb-1.5 md:px-3.5">
+        <button type="button" aria-expanded={logOpen} aria-controls="run-more" aria-label={`${statusText}. Run details: counters, auto-start and log`} title="Counters, auto-start and log" onClick={() => setLogOpen((o) => !o)}
+          className="flex h-7 min-w-0 items-center gap-2 rounded-md px-1.5 outline-none hover:bg-accent/70 focus-visible:ring-2 focus-visible:ring-ring/40 pointer-coarse:h-11">
+          <span aria-hidden className={cn("size-2 shrink-0 rounded-full", run.status === "running" ? "animate-pulse bg-live motion-reduce:animate-none" : run.status === "idle" ? "bg-muted-foreground/40" : run.status === "paused" ? "bg-amber-500" : "bg-live/60")} />
+          <span className="truncate text-[13px] font-medium">{statusText}{run.status === "running" && elapsed && <span className="ml-1.5 font-normal tabular-nums text-muted-foreground">{elapsed}</span>}</span>
+          {run.mode && <span className="shrink-0 text-[12px] text-muted-foreground">{run.mode === "once" ? "one tick" : run.mode}</span>}
+          <ChevronDownIcon aria-hidden className={cn("size-3.5 shrink-0 text-muted-foreground transition-transform", logOpen && "rotate-180")} />
         </button>
-        <dl className="flex shrink-0 flex-wrap items-center gap-x-3 gap-y-0.5 tabular-nums text-muted-foreground">
-          {([["Ticks", run.counters.ticks], ["PRs opened", run.counters.prsOpened], ["Merged", run.counters.merged], ["Escalations", run.counters.escalations]] as const).map(([k, v]) => (
-            <div key={k} className="flex items-baseline gap-1"><dt>{k}</dt><dd className="font-semibold text-foreground">{v}</dd></div>
-          ))}
-          <div className="flex items-baseline gap-1" title={`Daily cap: ${run.today.cap} ticks per repository (RUNNER_DAILY_TICKS). Each tick: up to ${run.limits.maxTurns} turns and ${Math.round(run.limits.tickTimeoutS / 60)} minutes.`}>
-            <dt>Today</dt><dd className={cn("font-semibold text-foreground", run.today.ticks >= run.today.cap && "text-destructive")}>{run.today.ticks}/{run.today.cap}</dd>
-            {run.today.costUsd > 0 && <dd title="Cost reported by Claude Code for today's ticks (API-equivalent on a subscription)">· ${run.today.costUsd.toFixed(2)}</dd>}
-          </div>
-        </dl>
+        {problems > 0 && (
+          <button type="button" aria-expanded={setupOpen} aria-controls="run-setup" onClick={() => setSetupOpen((o) => !o)}
+            className="flex h-7 shrink-0 items-center gap-1 rounded-md px-1.5 text-[13px] text-amber-800 outline-none hover:bg-accent/70 focus-visible:ring-2 focus-visible:ring-ring/40 dark:text-amber-300 pointer-coarse:h-11">
+            Setup needed<ChevronDownIcon aria-hidden className={cn("size-3.5 transition-transform", setupOpen && "rotate-180")} />
+          </button>
+        )}
+        <span className={cn("hidden min-w-0 flex-1 truncate pl-1 text-[12.5px] text-muted-foreground @3xl:block", run.status === "running" && "font-mono text-[12px]", run.lastError && !active && "text-destructive")} title={line}>{line}</span>
+        {/* Kept together, so a long state wraps the pair as one. */}
+        <div className="ml-auto flex shrink-0 items-center gap-1 pr-1.5">
+        <Menu label="Autonomy" disabled={active || run.readOnly}
+          trigger={
+            <button type="button" aria-label={`Autonomy: ${dial.title}. Change`} title={dial.note}
+              className={cn("flex h-7 shrink-0 items-center gap-1 rounded-md px-1.5 text-[13px] text-foreground/80 outline-none hover:bg-accent/70 focus-visible:ring-2 focus-visible:ring-ring/40 disabled:opacity-60 disabled:hover:bg-transparent data-[state=open]:bg-accent pointer-coarse:h-11", run.autonomy === "auto" && "text-amber-800 dark:text-amber-300")}>
+              {dial.title}{run.autonomy !== "supervised" && ` ×${run.parallel}`}<ChevronDownIcon aria-hidden className="size-3.5 text-muted-foreground" />
+            </button>
+          }>
+          <DropdownMenu.RadioGroup value={run.autonomy} onValueChange={(v) => { const to = v as Autonomy; if (to === run.autonomy) return; if (to === "supervised") void go(() => act("autonomy", { autonomy: to }), "Autonomy set to Supervised"); else setDialog({ kind: "dial", to }); }}>
+            {DIAL.map((d) => (
+              <DropdownMenu.RadioItem key={d.id} value={d.id} className={cn(menuItemCls, "items-start py-1.5")}>
+                <CheckIcon aria-hidden className={cn("mt-0.5", d.id !== run.autonomy && "invisible")} />
+                <span className="min-w-0"><span className="block">{d.title}</span><span className="block max-w-64 text-[12px] leading-snug text-muted-foreground">{d.note}</span></span>
+              </DropdownMenu.RadioItem>
+            ))}
+          </DropdownMenu.RadioGroup>
+        </Menu>
+
+        {!active ? (
+          <Menu label="Run" disabled={!canStart}
+            trigger={<Button size="sm" data-tour="run" disabled={!canStart} title={canStart ? "Run the delivery loop" : "Setup needed before the loop can run"}><PlayIcon className="hidden @md:block" />Run<ChevronDownIcon className="-mr-0.5 opacity-70" /></Button>}>
+            <MenuItem onSelect={() => setDialog({ kind: "start", mode: "once" })}><PlayIcon />Run one tick</MenuItem>
+            <MenuItem onSelect={() => setDialog({ kind: "start", mode: "continuous" })}><RepeatIcon />Run continuously</MenuItem>
+          </Menu>
+        ) : (
+          <>
+            {run.mode === "continuous" && (run.status === "paused" || run.pausing
+              ? <Button size="sm" variant="ghost" onClick={() => void quick("resume", "Resumed")}><PlayIcon />Resume</Button>
+              : <Button size="sm" variant="ghost" onClick={() => void quick("pause", "Pausing after the current tick")}><PauseIcon />Pause</Button>)}
+            <Button size="sm" variant="outline" className="text-destructive hover:text-destructive" onClick={() => void quick("stop", "Stopped. The session and everything it started were killed.")}><SquareIcon />Stop</Button>
+          </>
+        )}
+        </div>
       </div>
 
-      {logOpen && (
-        <div className="border-t bg-muted/40">
-          {last && !run.tick && last.denials.length > 0 && (
-            <p className="border-b px-3 py-1.5 text-[12px] text-amber-700 dark:text-amber-400">
-              {last.denials.length} action{last.denials.length === 1 ? " was" : "s were"} denied by the allowlist: <span className="font-mono">{last.denials.slice(0, 3).map((d) => d.summary).join(" · ")}</span>
-            </p>
+      {problems > 0 && setupOpen && (
+        <div id="run-setup" className="mx-3 mb-2 flex flex-col gap-3 rounded-lg bg-muted/70 px-3 py-2.5 text-[13px] md:mx-5">
+          {hard.map((b) => (
+            <div key={b.code} className="flex items-start gap-2">
+              <OctagonXIcon aria-hidden className="mt-0.5 size-4 shrink-0 text-destructive" />
+              <div className="min-w-0 flex-1 [overflow-wrap:anywhere]">
+                {b.text}
+                {b.code === "plugin" && pre.plugin.help.length > 0 && (
+                  <span className="mt-1 block text-muted-foreground">Install it yourself in a terminal, then refresh (gh-board never installs plugins):
+                    <code className="mt-1.5 block whitespace-pre-wrap rounded-md bg-background px-2 py-1.5 font-mono text-[12px] text-foreground">{pre.plugin.help.join("\n")}</code>
+                  </span>
+                )}
+              </div>
+            </div>
+          ))}
+          {noGate && (
+            <div className="flex flex-wrap items-start gap-x-2 gap-y-2">
+              <ShieldAlertIcon aria-hidden className="mt-0.5 size-4 shrink-0 text-amber-600 dark:text-amber-400" />
+              <p className="min-w-0 flex-1 basis-48 [overflow-wrap:anywhere]"><span className="font-medium">The loop will not run without a gate.</span> {noGate.text}</p>
+              {!hard.length && !active && <Button size="sm" variant="outline" onClick={() => setDialog({ kind: "setup" })}><WrenchIcon />Set up this repo</Button>}
+            </div>
           )}
-          <ol aria-label="Tick log" className="scroll-thin max-h-56 overflow-y-auto px-3 py-2 font-mono text-[11.5px] leading-relaxed">
-            {events.length ? events.slice(-80).map((e, i) => <EventLine key={`${e.t}-${i}`} e={e} />) : <li className="text-muted-foreground">Nothing logged yet. Each tick is kept in .runs/ on this machine, with tokens scrubbed.</li>}
-          </ol>
         </div>
       )}
 
-      {(noGate || hard.length > 0) && (
-        <div className="flex flex-col gap-2 border-t px-3 py-2.5">
-          {hard.map((b) => (
-            <Notice key={b.code} kind="bad" icon={<OctagonXIcon aria-hidden />}>
-              {b.text}
-              {b.code === "plugin" && pre.plugin.help.length > 0 && (
-                <span className="mt-1.5 block">Install it yourself in a terminal, then refresh (gh-board never installs plugins):
-                  <code className="mt-1 block whitespace-pre-wrap rounded-md bg-background px-2 py-1.5 font-mono text-[11.5px] text-foreground">{pre.plugin.help.join("\n")}</code>
-                </span>
-              )}
-            </Notice>
-          ))}
-          {noGate && (
-            <Notice kind="warn" icon={<ShieldAlertIcon aria-hidden />} action={!hard.length && !active ? <Button size="sm" variant="outline" className="h-7" onClick={() => setDialog({ kind: "setup" })}><WrenchIcon />Set up this repo</Button> : undefined}>
-              <span className="font-medium">The loop will not run without a gate.</span> {noGate.text}
-            </Notice>
+      {logOpen && (
+        <div id="run-more" className="mx-3 mb-2 flex flex-col gap-2 rounded-lg bg-muted/70 px-3 py-2.5 md:mx-5">
+          <p className={cn("text-[13px] [overflow-wrap:anywhere]", run.lastError && !active ? "text-destructive" : "text-muted-foreground")}>{line}</p>
+          <dl className="flex flex-wrap items-center gap-x-4 gap-y-0.5 text-[12.5px] tabular-nums text-muted-foreground">
+            {([["Ticks", run.counters.ticks], ["PRs opened", run.counters.prsOpened], ["Merged", run.counters.merged], ["Escalations", run.counters.escalations]] as const).map(([k, v]) => (
+              <div key={k} className="flex items-baseline gap-1"><dt>{k}</dt><dd className="font-medium text-foreground">{v}</dd></div>
+            ))}
+            <div className="flex items-baseline gap-1" title={`Daily cap: ${run.today.cap} ticks per repository (RUNNER_DAILY_TICKS). Each tick: up to ${run.limits.maxTurns} turns and ${Math.round(run.limits.tickTimeoutS / 60)} minutes.`}>
+              <dt>Today</dt><dd className={cn("font-medium text-foreground", run.today.ticks >= run.today.cap && "text-destructive")}>{run.today.ticks}/{run.today.cap}</dd>
+              {run.today.costUsd > 0 && <dd title="Cost reported by Claude Code for today's ticks (API-equivalent on a subscription)">· ${run.today.costUsd.toFixed(2)}</dd>}
+            </div>
+          </dl>
+          <div className="flex flex-col">
+            <AutoStart repo={repo} readOnly={run.readOnly} onToast={onToast} />
+            <HandOff repo={repo} readOnly={run.readOnly} busyRun={active} onToast={onToast} onStarted={() => void loop.refresh()} />
+          </div>
+          {last && !run.tick && last.denials.length > 0 && (
+            <p className="text-[12.5px] text-amber-800 dark:text-amber-300">
+              {last.denials.length} action{last.denials.length === 1 ? " was" : "s were"} denied by the allowlist: <span className="font-mono">{last.denials.slice(0, 3).map((d) => d.summary).join(" · ")}</span>
+            </p>
           )}
+          <div className="border-t pt-2">
+            <h3 className="flex items-center gap-1.5 text-[12px] font-medium text-muted-foreground"><TerminalIcon aria-hidden className="size-3.5" />Log</h3>
+            <ol aria-label="Tick log" className="scroll-thin mt-1 max-h-56 overflow-y-auto font-mono text-[11.5px] leading-relaxed">
+              {events.length ? events.slice(-80).map((e, i) => <EventLine key={`${e.t}-${i}`} e={e} />) : <li className="text-muted-foreground">Nothing logged yet. Each tick is kept in .runs/ on this machine, with tokens scrubbed.</li>}
+            </ol>
+          </div>
         </div>
       )}
 
@@ -200,12 +228,12 @@ export function RunPanel({ repo, loop, onToast }: { repo: string; loop: LoopHand
         )}
         <label className="flex items-center justify-between gap-3">
           <span>Tasks in parallel (one per module)</span>
-          <Input type="number" min={2} max={16} value={parallel} onChange={(e) => setParallel(Number(e.target.value))} className="h-8 w-20" />
+          <Input type="number" min={2} max={16} value={parallel} onChange={(e) => setParallel(Number(e.target.value))} className="w-20" />
         </label>
         {dialog?.kind === "dial" && dialog.to === "auto" && (
           <label className="flex flex-col gap-1.5">
             <span>Type <span className="font-mono font-semibold">auto-merge</span> to confirm</span>
-            <Input value={ack} onChange={(e) => setAck(e.target.value)} autoComplete="off" spellCheck={false} className="h-8 font-mono" />
+            <Input value={ack} onChange={(e) => setAck(e.target.value)} autoComplete="off" spellCheck={false} className="font-mono" />
           </label>
         )}
       </ConfirmDialog>

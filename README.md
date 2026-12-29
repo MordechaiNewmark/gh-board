@@ -155,14 +155,15 @@ The account button in the header opens the account manager. **Add account** conn
 
 ## Chats, repositories and your folder
 
-gh-board opens in **Chat**. The sidebar lists your GitHub accounts, the repositories you work on under each, and the
-chats under each repository. **Chat | Board** at the top switches the main area; Board holds the board, hierarchy, code,
-inbox and repo views. Chats are saved: rename, delete or reopen them, and run up to four at once. Reloading the page
-stops a running reply but keeps what had arrived.
+gh-board opens in **Chat**. The left panel lists your chats, newest first; each chat shows its repository beside its
+title, and a new chat starts with the one you used last. The two icons at the top switch between Chat and Board (board,
+hierarchy, code, inbox and repo views). The panel icon at the top right shows the board beside the chat. Chats are saved:
+rename, delete or reopen them, and run up to four at once. Reloading the page stops a running reply but keeps what had
+arrived.
 
 The first time, choose the folder your repositories go in. The first message about a repository clones it to
 `<folder>/<owner>/<repo>` and links it. Change the folder, or link a clone you already have, in
-**Settings > Repositories on this computer**. gh-board never deletes a linked clone.
+**Settings > Repositories**. gh-board never deletes a linked clone.
 
 - Chat reads **committed files only**, from a separate worktree, so `.env` and uncommitted work stay out of it.
 - The delivery loop works in the clone itself. Its agents run commands there and **can read files git ignores, such as `.env`**.
@@ -191,7 +192,7 @@ Columns are labels named `status:<Column>`; the last column closes the issue. Hi
 
 ## Repo analysis
 
-Click **Analyze repo** in the chat header (or pick a starting point in the empty chat: audit and backlog, TODOs to issues, README/specs vs. code, test coverage gaps). Claude then works the way Claude Code does on a local project:
+Choose **Analyze repo** from the **+** in the message box (or pick a starting point in the empty chat: audit and backlog, TODOs to issues, README/specs vs. code, test coverage gaps). Claude then works the way Claude Code does on a local project:
 
 1. **Sync.** `sync_repo` checks the selected repo out (default branch, or a `ref` you name) into `.repo-cache/<owner>/<name>`: a worktree of your linked clone, or a shallow clone if there is none.
 2. **Explore.** It reads the whole tree with `Read`, `Glob` and `Grep`: structure, README and specs, config, tests, CI, TODO/FIXME, risky spots.

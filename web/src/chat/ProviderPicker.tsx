@@ -1,6 +1,7 @@
+import { requestSettingsSection } from "@/settings/bits";
 import { useState } from "react";
 import { DropdownMenu } from "radix-ui";
-import { CheckIcon, ChevronDownIcon, LogInIcon, Settings2Icon, SparklesIcon, TriangleAlertIcon } from "lucide-react";
+import { CheckIcon, ChevronDownIcon, LogInIcon, Settings2Icon, TriangleAlertIcon } from "lucide-react";
 import { api } from "@/lib/api";
 import { cn } from "@/lib/utils";
 import { CAPABILITY_NOTE, CLAUDE, lastModel, selectModel, selectionProblem, useProviders, useSelection, type Provider } from "@/settings/providers";
@@ -10,6 +11,7 @@ type PickerProps = Props & {
   claudeModel: string; // the saved choice; "" means the server picks
   onClaudeModel: (model: string) => void;
   onSignIn: () => void;
+  claudeSignIn?: string; // how Claude is signed in, e.g. "claude login session"
 };
 
 /* "claude-opus-5-5" reads as "Opus 5.5"; anything else is shown as typed. */
@@ -23,7 +25,8 @@ const item = "relative flex cursor-default select-none items-center gap-2 rounde
 
 /* Composer control: which provider and model answer in this chat. The provider is remembered per browser (Claude unless
    changed); the Claude model is the server setting also found in Settings > Claude. */
-export function ProviderPicker({ claudeModel, onClaudeModel, onOpenSettings, onSignIn }: PickerProps) {
+export function ProviderPicker({ claudeModel, claudeSignIn, onClaudeModel, onOpenSettings, onSignIn }: PickerProps) {
+  const toProviders = () => { requestSettingsSection("providers"); onOpenSettings(); };
   const { view } = useProviders();
   const [choices, setChoices] = useState<string[]>([]);
   const loadChoices = (open: boolean) => {
@@ -47,23 +50,23 @@ export function ProviderPicker({ claudeModel, onClaudeModel, onOpenSettings, onS
     <DropdownMenu.Root onOpenChange={loadChoices}>
       <DropdownMenu.Trigger
         aria-label={`Model for this chat: ${name}${model ? `, ${model}` : ""}. Change`}
-        className="group flex h-7 min-w-0 max-w-full items-center gap-1.5 rounded-md px-1.5 text-[13px] font-medium outline-none transition-colors hover:bg-accent focus-visible:ring-2 focus-visible:ring-ring/60 data-[state=open]:bg-accent"
+        className="group flex h-7 min-w-0 max-w-full items-center gap-1 rounded-md px-1.5 outline-none transition-colors hover:bg-accent hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/60 data-[state=open]:bg-accent data-[state=open]:text-foreground pointer-coarse:h-10"
       >
-        {problem ? <TriangleAlertIcon aria-hidden className="size-4 shrink-0 text-amber-600 dark:text-amber-400" /> : <SparklesIcon aria-hidden className="size-4 shrink-0 text-brand" />}
+        {problem && <TriangleAlertIcon aria-hidden className="size-3.5 shrink-0 text-amber-600 dark:text-amber-400" />}
         {!model && <span className="min-w-0 truncate">{name}</span>}
         {model && <span className="min-w-0 truncate">{model}</span>}
-        <ChevronDownIcon aria-hidden className="size-3.5 shrink-0 text-muted-foreground transition-transform group-data-[state=open]:rotate-180" />
+        <ChevronDownIcon aria-hidden className="size-3 shrink-0" />
       </DropdownMenu.Trigger>
       <DropdownMenu.Portal>
         <DropdownMenu.Content
           side="top" align="end" sideOffset={6} collisionPadding={8}
-          className="scroll-thin z-50 max-h-[min(var(--radix-dropdown-menu-content-available-height),30rem)] w-[min(19rem,calc(100vw-1rem))] overflow-y-auto rounded-lg border bg-popover p-1 text-popover-foreground shadow-lg data-[state=open]:animate-in data-[state=open]:fade-in-0 data-[state=open]:zoom-in-95"
+          className="scroll-thin z-[90] max-h-[min(var(--radix-dropdown-menu-content-available-height),30rem)] w-[min(19rem,calc(100vw-1rem))] overflow-y-auto rounded-xl border bg-popover p-1 text-popover-foreground shadow-lg data-[state=open]:animate-in data-[state=open]:fade-in-0 data-[state=open]:zoom-in-95"
         >
           <DropdownMenu.RadioGroup value={`${sel.provider}\n${sel.provider === CLAUDE ? claudeModel : sel.model}`}>
             <DropdownMenu.Label className="px-2 pb-0.5 pt-1.5 text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">Claude</DropdownMenu.Label>
             {["", ...claudeModels].map((m) => (
               <DropdownMenu.RadioItem key={m} value={`${CLAUDE}\n${m}`} onSelect={() => pickClaude(m)} className={item}>
-                <DropdownMenu.ItemIndicator className="absolute left-2"><CheckIcon className="size-3.5 text-brand" /></DropdownMenu.ItemIndicator>
+                <DropdownMenu.ItemIndicator className="absolute left-2"><CheckIcon className="size-3.5" /></DropdownMenu.ItemIndicator>
                 <span className="min-w-0 truncate">{m ? claudeName(m) : "Automatic"}</span>
                 {!m && <span className="ml-auto text-[11px] text-muted-foreground">Default</span>}
               </DropdownMenu.RadioItem>
@@ -76,7 +79,7 @@ export function ProviderPicker({ claudeModel, onClaudeModel, onOpenSettings, onS
               <DropdownMenu.Separator className="my-1 h-px bg-border" />
               <DropdownMenu.Label className="px-2 pb-0.5 pt-1.5 text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">Not set up</DropdownMenu.Label>
               {pendingSetup.map((p) => (
-                <DropdownMenu.Item key={p.id} onSelect={onOpenSettings} className={cn(item, "text-muted-foreground")}>
+                <DropdownMenu.Item key={p.id} onSelect={toProviders} className={cn(item, "text-muted-foreground")}>
                   <span>{p.label}</span>
                   <span className="ml-auto text-[11px]">{WHY[p.status] ?? ""}</span>
                 </DropdownMenu.Item>
@@ -88,9 +91,10 @@ export function ProviderPicker({ claudeModel, onClaudeModel, onOpenSettings, onS
           <DropdownMenu.Item onSelect={onSignIn} className={item}>
             <LogInIcon aria-hidden className="absolute left-2 size-3.5 text-muted-foreground" />Sign in…<span className="ml-auto font-mono text-[11px] text-muted-foreground">/login</span>
           </DropdownMenu.Item>
-          <DropdownMenu.Item onSelect={onOpenSettings} className={item}>
+          <DropdownMenu.Item onSelect={toProviders} className={item}>
             <Settings2Icon aria-hidden className="absolute left-2 size-3.5 text-muted-foreground" />Manage providers…
           </DropdownMenu.Item>
+          {claudeSignIn && <DropdownMenu.Item onSelect={() => { requestSettingsSection("account"); onOpenSettings(); }} className={cn(item, "text-muted-foreground")} title="Claude sign-in method. Change it in Settings.">Claude: {claudeSignIn}</DropdownMenu.Item>}
           <p className="px-2 pb-1.5 pt-1 text-[11.5px] leading-snug text-muted-foreground">{CAPABILITY_NOTE} Switching between Claude and another provider starts a fresh conversation.</p>
         </DropdownMenu.Content>
       </DropdownMenu.Portal>
@@ -106,7 +110,7 @@ function ProviderGroup({ p }: { p: Provider }) {
       <DropdownMenu.Label className="truncate px-2 pb-0.5 pt-1.5 text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">{p.label}</DropdownMenu.Label>
       {p.models.map((m) => (
         <DropdownMenu.RadioItem key={m} value={`${p.id}\n${m}`} onSelect={() => selectModel(p.id, m)} className={item}>
-          <DropdownMenu.ItemIndicator className="absolute left-2"><CheckIcon className="size-3.5 text-brand" /></DropdownMenu.ItemIndicator>
+          <DropdownMenu.ItemIndicator className="absolute left-2"><CheckIcon className="size-3.5" /></DropdownMenu.ItemIndicator>
           <span className="min-w-0 truncate font-mono text-[12px]">{m}</span>
         </DropdownMenu.RadioItem>
       ))}
@@ -123,12 +127,12 @@ export function ProviderNotice({ onOpenSettings }: Props) {
   const p = view?.providers.find((x) => x.id === sel.provider);
   const fixable = p?.status === "ready" && p.models.length > 0;
   return (
-    <p role="status" className="flex shrink-0 flex-wrap items-center gap-x-2 gap-y-1 rounded-lg border border-amber-500/30 bg-amber-500/10 px-3 py-2text-[12.5px] leading-snug text-amber-900 dark:text-amber-200">
+    <p role="status" className="flex shrink-0 flex-wrap items-center gap-x-2 gap-y-1 rounded-lg border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-[12.5px] leading-snug text-amber-900 dark:text-amber-200">
       <TriangleAlertIcon aria-hidden className="size-3.5 shrink-0" />
       <span className="min-w-0 flex-1 basis-40">{problem} Messages will fail until this is fixed.</span>
       <span className="flex gap-3">
         {fixable && <button type="button" className="font-medium underline underline-offset-2" onClick={() => selectModel(p!.id, lastModel(p!))}>Use {lastModel(p!)}</button>}
-        <button type="button" className="font-medium underline underline-offset-2" onClick={onOpenSettings}>Open settings</button>
+        <button type="button" className="font-medium underline underline-offset-2" onClick={() => { requestSettingsSection("providers"); onOpenSettings(); }}>Open settings</button>
         <button type="button" className="font-medium underline underline-offset-2" onClick={() => selectModel(CLAUDE)}>Use Claude</button>
       </span>
     </p>

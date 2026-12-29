@@ -1,14 +1,50 @@
-import { useState, type ReactNode } from "react";
-import { CircleCheckIcon, CircleDotIcon, ListTreeIcon, MessageSquareIcon, MilestoneIcon } from "lucide-react";
+import { useState, type ComponentProps, type ReactNode } from "react";
+import { DropdownMenu } from "radix-ui";
+import { CircleCheckIcon, CircleDotIcon, EllipsisIcon, ListTreeIcon, MessageSquareIcon, MilestoneIcon } from "lucide-react";
 import { cn } from "@/lib/utils";
-import { labelStyle, type Issue, type Label } from "@/lib/api";
+import { hex, type Issue, type Label } from "@/lib/api";
 
+/* A label is a plain fact: its colour is kept as a dot, the name stays grey. */
 export function LabelChip({ label, className }: { label: Label; className?: string }) {
   return (
-    <span style={labelStyle(label.color)} className={cn("inline-flex max-w-full items-center rounded-full border px-2 py-px text-[11px] font-medium leading-[18px]", className)}>
+    <span className={cn("inline-flex max-w-full items-center gap-1 text-[12px] leading-[18px] text-muted-foreground", className)}>
+      <span aria-hidden className="size-1.5 shrink-0 rounded-full" style={{ backgroundColor: `#${hex(label.color)}` }} />
       <span className="truncate">{label.name}</span>
     </span>
   );
+}
+
+/* Small grey heading above a group of rows. */
+export function SectionLabel({ children, className, aside }: { children: ReactNode; className?: string; aside?: ReactNode }) {
+  return (
+    <div className={cn("flex items-baseline gap-2 text-[12px] font-medium text-muted-foreground", className)}>
+      <h3 className="min-w-0 truncate">{children}</h3>
+      {aside && <span className="ml-auto flex shrink-0 items-center gap-1.5 font-normal">{aside}</span>}
+    </div>
+  );
+}
+
+/* "..." menu for the actions that are rarely needed. Radix gives it arrow keys, Escape and focus return. */
+export const menuItemCls = "flex min-h-8 cursor-default select-none items-center gap-2 rounded-md px-2 text-[13px] outline-none data-[disabled]:pointer-events-none data-[disabled]:opacity-50 data-[highlighted]:bg-accent [&>svg]:size-4 [&>svg]:shrink-0 [&>svg]:text-muted-foreground pointer-coarse:min-h-11";
+export const menuCls = "z-50 min-w-44 max-w-[min(20rem,calc(100vw-1rem))] rounded-xl bg-popover p-1 text-popover-foreground shadow-lg ring-1 ring-foreground/10 data-[state=open]:animate-in data-[state=open]:fade-in-0";
+export function Menu({ label, trigger, children, align = "end", side, className, disabled }: { label: string; trigger?: ReactNode; children: ReactNode; align?: "start" | "end"; side?: "top" | "bottom"; className?: string; disabled?: boolean }) {
+  return (
+    <DropdownMenu.Root>
+      <DropdownMenu.Trigger asChild disabled={disabled}>
+        {trigger ?? (
+          <button type="button" aria-label={label} title={label} className={cn("flex size-7 shrink-0 items-center justify-center rounded-md text-muted-foreground outline-none transition-colors hover:bg-accent/70 hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/40 data-[state=open]:bg-accent pointer-coarse:size-11", className)}>
+            <EllipsisIcon aria-hidden className="size-4" />
+          </button>
+        )}
+      </DropdownMenu.Trigger>
+      <DropdownMenu.Portal>
+        <DropdownMenu.Content align={align} side={side} sideOffset={4} collisionPadding={8} className={menuCls}>{children}</DropdownMenu.Content>
+      </DropdownMenu.Portal>
+    </DropdownMenu.Root>
+  );
+}
+export function MenuItem({ className, danger, ...props }: ComponentProps<typeof DropdownMenu.Item> & { danger?: boolean }) {
+  return <DropdownMenu.Item className={cn(menuItemCls, danger && "text-destructive [&>svg]:text-destructive", className)} {...props} />;
 }
 
 const HUES = [222, 262, 334, 12, 36, 152, 184, 204];
@@ -21,7 +57,7 @@ export function UserAvatar({ login, src, size = 20, className }: { login: string
   return (
     <span
       title={`@${login}`}
-      className={cn("inline-flex shrink-0 items-center justify-center overflow-hidden rounded-full font-semibold uppercase text-white ring-2 ring-card", className)}
+      className={cn("inline-flex shrink-0 items-center justify-center overflow-hidden rounded-full font-semibold uppercase text-white ring-2 ring-background", className)}
       style={{ width: size, height: size, fontSize: Math.max(9, size * 0.42), backgroundColor: `hsl(${hueOf(login)} 45% 45%)` }}
     >
       {failed ? login.replace(/[^a-z0-9]/gi, "").slice(0, 2) || "?" : <img src={url} alt="" loading="lazy" className="size-full object-cover" onError={() => setFailed(true)} />}
@@ -36,7 +72,7 @@ export function AvatarStack({ logins, size = 20, max = 3 }: { logins: string[]; 
     <span className="flex shrink-0 items-center -space-x-1.5" aria-label={`Assigned to ${logins.join(", ")}`}>
       {logins.slice(0, max).map((a) => <UserAvatar key={a} login={a} size={size} />)}
       {extra > 0 && (
-        <span className="inline-flex items-center justify-center rounded-full bg-secondary text-[10px] font-semibold text-muted-foreground ring-2 ring-card" style={{ width: size, height: size }}>+{extra}</span>
+        <span className="inline-flex items-center justify-center rounded-full bg-secondary text-[10px] font-semibold text-muted-foreground ring-2 ring-background" style={{ width: size, height: size }}>+{extra}</span>
       )}
     </span>
   );
@@ -45,10 +81,10 @@ export function AvatarStack({ logins, size = 20, max = 3 }: { logins: string[]; 
 export function StateIcon({ state, className }: { state: Issue["state"]; className?: string }) {
   return state === "closed"
     ? <CircleCheckIcon aria-label="Closed" className={cn("size-3.5 shrink-0 text-done", className)} />
-    : <CircleDotIcon aria-label="Open" className={cn("size-3.5 shrink-0 text-success", className)} />;
+    : <CircleDotIcon aria-label="Open" className={cn("size-3.5 shrink-0 text-muted-foreground", className)} />;
 }
 
-const metaCls = "inline-flex items-center gap-1 text-[11.5px] tabular-nums text-muted-foreground [&>svg]:size-3.5";
+const metaCls = "inline-flex items-center gap-1 text-[12px] tabular-nums text-muted-foreground [&>svg]:size-3.5";
 
 export function SubProgress({ sub }: { sub: Issue["sub"] }) {
   if (!sub || sub.total <= 0) return null;
@@ -80,10 +116,10 @@ export function IssueMeta({ issue, prefix }: { issue: Issue; prefix: string }) {
 export function EmptyState({ icon, title, children, action, className }: { icon: ReactNode; title: string; children?: ReactNode; action?: ReactNode; className?: string }) {
   return (
     <div className={cn("flex h-full min-h-56 flex-col items-center justify-center gap-3 p-8 text-center", className)}>
-      <div className="flex size-11 items-center justify-center rounded-xl border bg-muted text-muted-foreground [&>svg]:size-5">{icon}</div>
+      <div className="text-muted-foreground/70 [&>svg]:size-6">{icon}</div>
       <div>
-        <p className="text-[15px] font-semibold">{title}</p>
-        {children && <p className="mx-auto mt-1 max-w-sm text-[13px] text-muted-foreground">{children}</p>}
+        <p className="text-[15px] font-medium [overflow-wrap:anywhere]">{title}</p>
+        {children && <p className="mx-auto mt-1 max-w-sm text-[13px] leading-relaxed text-muted-foreground">{children}</p>}
       </div>
       {action}
     </div>

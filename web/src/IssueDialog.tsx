@@ -1,5 +1,5 @@
 import { useEffect, useState, type ReactNode } from "react";
-import { CheckIcon, CircleCheckIcon, CircleDotIcon, ExternalLinkIcon, Loader2Icon, PaperclipIcon, PlusIcon, XIcon } from "lucide-react";
+import { CheckIcon, CircleCheckIcon, CircleDotIcon, ExternalLinkIcon, Loader2Icon, PaperclipIcon, PlusIcon } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
@@ -7,9 +7,9 @@ import { Label } from "@/components/ui/label";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Textarea } from "@/components/ui/textarea";
 import { ActorChip } from "@/components/actor";
-import { StateIcon, UserAvatar } from "@/components/issue-bits";
+import { Menu, MenuItem, StateIcon, UserAvatar } from "@/components/issue-bits";
 import { cn } from "@/lib/utils";
-import { api, errMsg, labelStyle, q, type Issue, type Label as GhLabel, type Meta, type RepoAccount } from "@/lib/api";
+import { api, errMsg, hex, q, type Issue, type Label as GhLabel, type Meta, type RepoAccount } from "@/lib/api";
 
 export type IssueTarget = { number: number | null; parent?: number | null; title?: string; body?: string; column?: string };
 type Props = {
@@ -20,7 +20,9 @@ type Props = {
   onLabelCreated: (l: GhLabel) => void; onAttach: (number: number) => void;
 };
 
-const selectCls = "h-8 w-full rounded-md border border-input bg-background px-2 text-[13px] shadow-xs outline-none focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/50 dark:bg-input/30";
+const selectCls = "h-8 w-full rounded-md border border-input bg-background px-2 text-[13px] outline-none focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring/25";
+const labelCls = "text-[12px] font-medium text-muted-foreground";
+const linkCls = "rounded text-[12px] text-foreground/80 underline-offset-2 hover:text-foreground hover:underline pointer-coarse:min-h-9 pointer-coarse:px-2 pointer-coarse:text-[13px]";
 const logins = (s: string) => s.split(/[,\s]+/).map((x) => x.trim().replace(/^@/, "")).filter(Boolean);
 const isMac = typeof navigator !== "undefined" && /Mac|iPhone|iPad/.test(navigator.platform);
 
@@ -28,7 +30,7 @@ function Field({ label, htmlFor, children, hint }: { label: string; htmlFor?: st
   return (
     <div className="flex flex-col gap-1.5">
       <div className="flex items-center justify-between gap-2">
-        {htmlFor ? <Label htmlFor={htmlFor} className="text-xs font-semibold text-muted-foreground">{label}</Label> : <span className="text-xs font-semibold text-muted-foreground">{label}</span>}
+        {htmlFor ? <Label htmlFor={htmlFor} className={labelCls}>{label}</Label> : <span className={labelCls}>{label}</span>}
         {hint}
       </div>
       {children}
@@ -127,63 +129,66 @@ export function IssueDialog({ repo, target, meta, actor, onActorChange, onClose,
   return (
     <Dialog open onOpenChange={(o) => !o && onClose()}>
       <DialogContent
-        className="flex max-h-[min(92dvh,860px)] flex-col gap-0 overflow-hidden rounded-xl p-0 max-sm:top-auto max-sm:bottom-0 max-sm:max-h-[94dvh] max-sm:max-w-full max-sm:translate-y-0 max-sm:rounded-b-none sm:max-w-[min(960px,calc(100%-2rem))]"
+        className="flex max-h-[min(92dvh,860px)] flex-col gap-0 overflow-hidden p-0 sm:max-w-[min(920px,calc(100%-2rem))]"
         onKeyDown={(e) => { if (e.key === "Enter" && (e.ctrlKey || e.metaKey) && !loading && !failed) { e.preventDefault(); void save(); } }}
         onOpenAutoFocus={(e) => { const t = document.getElementById("i-title"); if (t) { e.preventDefault(); t.focus(); } }}
       >
-        <div className="flex shrink-0 items-center gap-2.5 border-b px-5 py-3 pr-12">
-          {issue ? (
-            <span className={cn("inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-xs font-medium", issue.state === "open" ? "bg-success/15 text-success" : "bg-done/15 text-done")}>
-              <StateIcon state={issue.state} className="text-current" />{issue.state === "open" ? "Open" : "Closed"}
-            </span>
-          ) : null}
-          <DialogTitle className="text-[14px] font-semibold leading-6">{number ? `Issue #${number}` : target.parent ? "New sub-issue" : "New issue"}</DialogTitle>
-          <DialogDescription className="min-w-0 truncate text-[13px]">{repo}{target.parent && !number ? ` · sub-issue of #${target.parent}` : ""}</DialogDescription>
-          {actor && <ActorChip actor={actor} onChange={onActorChange} className="ml-auto" title={`Changes and comments you save here are made on GitHub as @${actor.login}`} />}
+        <div className="flex min-h-12 shrink-0 flex-wrap items-center gap-x-2 gap-y-0.5 px-5 pb-1 pr-12 pt-3 text-[13px] max-md:px-4 max-md:pr-14">
+          <DialogTitle className="text-[13px] font-medium leading-6 text-muted-foreground">{number ? `Issue #${number}` : target.parent ? "New sub-issue" : "New issue"}</DialogTitle>
+          {issue ? <span className="inline-flex items-center gap-1 text-muted-foreground">· <StateIcon state={issue.state} />{issue.state === "open" ? "Open" : "Closed"}</span> : null}
+          <DialogDescription className="min-w-0 truncate text-[13px] leading-6">· {repo}{target.parent && !number ? ` · sub-issue of #${target.parent}` : ""}</DialogDescription>
+          <span className="ml-auto flex items-center gap-1">
+            {actor && <ActorChip actor={actor} onChange={onActorChange} title={`Changes and comments you save here are made on GitHub as @${actor.login}`} />}
+            {number && issue && (
+              <Menu label="More issue actions">
+                <MenuItem asChild><a href={issue.url} target="_blank" rel="noopener"><ExternalLinkIcon />Open on GitHub</a></MenuItem>
+                <MenuItem onSelect={() => onAttach(number)}><PaperclipIcon />Attach file</MenuItem>
+              </Menu>
+            )}
+          </span>
         </div>
 
         {loading ? (
-          <div className="grid gap-6 p-5 md:grid-cols-[minmax(0,1fr)_260px]" aria-busy="true" aria-label="Loading issue">
+          <div className="grid gap-6 p-5 md:grid-cols-[minmax(0,1fr)_240px]" aria-busy="true" aria-label="Loading issue">
             <div className="flex flex-col gap-4"><Skeleton className="h-9 w-3/4" /><Skeleton className="h-52 w-full" /><Skeleton className="h-4 w-1/3" /></div>
             <div className="flex flex-col gap-4">{[0, 1, 2, 3].map((k) => <div key={k} className="flex flex-col gap-2"><Skeleton className="h-3 w-16" /><Skeleton className="h-8 w-full" /></div>)}</div>
           </div>
         ) : failed ? (
           <div className="p-5">
-            <p role="alert" className="rounded-lg border border-destructive/40 bg-destructive/10 px-3 py-2 text-[13px] text-destructive">{error || "Could not load this issue."}</p>
+            <p role="alert" className="rounded-lg bg-destructive/10 px-3 py-2 text-[13px] text-destructive">{error || "Could not load this issue."}</p>
           </div>
         ) : (
-          <form className="flex min-h-0 flex-1 flex-col" onSubmit={(e) => { e.preventDefault(); void save(); }}>
-            <div className="scroll-thin grid min-h-0 flex-1 grid-cols-1 overflow-y-auto md:grid-cols-[minmax(0,1fr)_272px]">
+          <form className="@container flex min-h-0 flex-1 flex-col" onSubmit={(e) => { e.preventDefault(); void save(); }}>
+            <div className="scroll-thin grid min-h-0 flex-1 grid-cols-1 overflow-y-auto @2xl:grid-cols-[minmax(0,1fr)_248px]">
               {/* Main column: title, description, sub-issues, activity */}
-              <div className="flex min-w-0 flex-col gap-5 p-5">
+              <div className="flex min-w-0 flex-col gap-5 px-5 pb-5 pt-1 max-md:px-4">
                 <div className="flex flex-col gap-1.5">
                   <Label htmlFor="i-title" className="sr-only">Title</Label>
                   <Input id="i-title" name="issue-title" autoComplete="off" placeholder="Issue title" value={title} onChange={(e) => setTitle(e.target.value)} required
-                    className="h-11 text-[17px] font-semibold tracking-[-0.01em] md:text-[17px]" />
+                    className="h-10 rounded-none border-0 border-b border-transparent px-0 text-[19px] font-semibold tracking-[-0.01em] hover:border-border focus-visible:border-ring focus-visible:ring-0 md:text-[19px]" />
                 </div>
-                <Field label="Description" htmlFor="i-body" hint={<span className="text-[11px] text-muted-foreground">Markdown supported</span>}>
+                <Field label="Description" htmlFor="i-body" hint={<span className="text-[12px] text-muted-foreground">Markdown supported</span>}>
                   <Textarea id="i-body" placeholder="Add context, steps, acceptance criteria…" value={body} onChange={(e) => setBody(e.target.value)}
-                    className="scroll-thin max-h-[46dvh] min-h-52 resize-y font-mono text-[13px] leading-relaxed md:text-[13px]" />
+                    className="scroll-thin max-h-[46dvh] min-h-48 resize-y border-input font-mono text-[13px] leading-relaxed shadow-none focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring/25 md:text-[13px]" />
                 </Field>
 
                 {number && issue && (
                   <>
                     <section aria-label="Sub-issues" className="flex flex-col gap-2">
                       <div className="flex items-center justify-between">
-                        <h3 className="text-xs font-semibold text-muted-foreground">Sub-issues{(issue.sub_issues ?? []).length > 0 && ` · ${(issue.sub_issues ?? []).filter((s) => s.state === "closed").length}/${(issue.sub_issues ?? []).length} done`}</h3>
+                        <h3 className={labelCls}>Sub-issues{(issue.sub_issues ?? []).length > 0 && ` · ${(issue.sub_issues ?? []).filter((s) => s.state === "closed").length}/${(issue.sub_issues ?? []).length} done`}</h3>
                         <Button type="button" variant="ghost" size="xs" onClick={() => onNavigate({ number: null, parent: number })}><PlusIcon />Add sub-issue</Button>
                       </div>
                       {(issue.sub_issues ?? []).length === 0
-                        ? <p className="rounded-lg border border-dashed px-3 py-2.5 text-[13px] text-muted-foreground">No sub-issues yet.</p>
+                        ? <p className="border-t pt-2 text-[13px] text-muted-foreground">No sub-issues yet.</p>
                         : (
-                          <ul className="divide-y overflow-hidden rounded-lg border">
+                          <ul className="divide-y border-y">
                             {(issue.sub_issues ?? []).map((s) => (
                               <li key={s.number}>
-                                <button type="button" className="flex w-full items-center gap-2 px-3 py-2 text-left text-[13px] hover:bg-muted/60" onClick={() => onNavigate({ number: s.number })}>
+                                <button type="button" className="flex min-h-9 w-full items-center gap-2 py-1.5 text-left text-[13px] hover:bg-accent/40 pointer-coarse:min-h-11" onClick={() => onNavigate({ number: s.number })}>
                                   <StateIcon state={s.state} />
-                                  <span className="font-mono text-[11.5px] text-muted-foreground">#{s.number}</span>
                                   <span className="min-w-0 flex-1 truncate">{s.title}</span>
-                                  <span className="shrink-0 rounded-md bg-secondary px-1.5 py-0.5 text-[11px] font-medium">{s.column}</span>
+                                  <span className="shrink-0 text-[12px] tabular-nums text-muted-foreground">#{s.number} · {s.column}</span>
                                 </button>
                               </li>
                             ))}
@@ -191,22 +196,22 @@ export function IssueDialog({ repo, target, meta, actor, onActorChange, onClose,
                         )}
                     </section>
 
-                    <section aria-label="Activity" className="-mx-5 -mb-5 mt-1 flex flex-col gap-3 border-t bg-muted/40 p-5">
-                      <h3 className="text-xs font-semibold text-muted-foreground">Activity · {comments.length} comment{comments.length === 1 ? "" : "s"}</h3>
+                    <section aria-label="Activity" className="flex flex-col gap-3">
+                      <h3 className={labelCls}>Activity · {comments.length} comment{comments.length === 1 ? "" : "s"}</h3>
                       {comments.map((c, i) => (
                         <div key={i} className="flex gap-2.5">
-                          <UserAvatar login={c.by} size={26} className="mt-0.5 ring-0" />
-                          <div className="min-w-0 flex-1 rounded-lg border bg-card px-3 py-2">
-                            <div className="text-xs text-muted-foreground"><span className="font-semibold text-foreground">{c.by}</span> · {c.at.slice(0, 10)}</div>
-                            <div className="mt-1 whitespace-pre-wrap text-[13px] leading-relaxed [overflow-wrap:anywhere]">{c.body}</div>
+                          <UserAvatar login={c.by} size={22} className="mt-0.5 ring-0" />
+                          <div className="min-w-0 flex-1">
+                            <div className="text-[12px] text-muted-foreground"><span className="font-medium text-foreground">{c.by}</span> · {c.at.slice(0, 10)}</div>
+                            <div className="mt-0.5 whitespace-pre-wrap text-[13px] leading-relaxed [overflow-wrap:anywhere]">{c.body}</div>
                           </div>
                         </div>
                       ))}
                       <div className="flex flex-col gap-2">
                         <Label htmlFor="i-comment" className="sr-only">Write a comment</Label>
-                        <Textarea id="i-comment" rows={2} placeholder="Write a comment…" value={comment} onChange={(e) => setComment(e.target.value)} className="min-h-16 bg-card text-[13px] md:text-[13px]"
+                        <Textarea id="i-comment" rows={2} placeholder="Write a comment…" value={comment} onChange={(e) => setComment(e.target.value)} className="min-h-16 border-input text-[13px] shadow-none focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring/25 md:text-[13px]"
                           onKeyDown={(e) => { if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) { e.preventDefault(); e.stopPropagation(); void addComment(); } }} />
-                        <div className="flex justify-end"><Button type="button" variant="outline" size="sm" disabled={busy || !comment.trim()} onClick={addComment}>Comment</Button></div>
+                        <div className="flex justify-end"><Button type="button" variant="outline" disabled={busy || !comment.trim()} onClick={addComment}>Comment</Button></div>
                       </div>
                     </section>
                   </>
@@ -214,7 +219,7 @@ export function IssueDialog({ repo, target, meta, actor, onActorChange, onClose,
               </div>
 
               {/* Sidebar: status and metadata */}
-              <aside aria-label="Issue details" className="flex flex-col gap-4 border-t bg-muted/40 p-5 md:border-l md:border-t-0">
+              <aside aria-label="Issue details" className="flex flex-col gap-4 border-t px-5 pb-5 pt-4 max-md:px-4 @2xl:border-l @2xl:border-t-0 @2xl:pt-1">
                 <Field label="Column" htmlFor="i-col">
                   <select id="i-col" className={selectCls} value={column} onChange={(e) => setColumn(e.target.value)}>{meta.columns.map((c) => <option key={c}>{c}</option>)}</select>
                 </Field>
@@ -226,45 +231,45 @@ export function IssueDialog({ repo, target, meta, actor, onActorChange, onClose,
                         const on = who.includes(p);
                         return (
                           <button key={p} type="button" role="checkbox" aria-checked={on} onClick={() => toggleWho(p)}
-                            className={cn("flex items-center gap-2 rounded-md px-1.5 py-1 text-left text-[13px] hover:bg-accent", !on && "text-muted-foreground")}>
+                            className={cn("-mx-1.5 flex min-h-7 items-center gap-2 rounded-md px-1.5 py-1 text-left text-[13px] hover:bg-accent/70 pointer-coarse:min-h-11", !on && "text-muted-foreground")}>
                             <UserAvatar login={p} size={20} className="ring-0" />
                             <span className="min-w-0 flex-1 truncate">{p}</span>
-                            {on && <CheckIcon aria-hidden className="size-3.5 text-brand" />}
+                            {on && <CheckIcon aria-hidden className="size-3.5" />}
                           </button>
                         );
                       })}
                     </div>
                   )}
                   <Input id="i-who" name="assignee-login" autoComplete="off" spellCheck={false} placeholder={people.length > 8 ? "Search or add a login" : "Add a login"} value={whoDraft}
-                    className="h-8 bg-background text-[13px] md:text-[13px]"
                     onChange={(e) => setWhoDraft(e.target.value)}
                     onKeyDown={(e) => { if ((e.key === "Enter" && !e.ctrlKey && !e.metaKey) || e.key === ",") { e.preventDefault(); commitWho(); } }} />
                 </Field>
 
-                <Field label="Labels" hint={<button type="button" className="rounded text-[11px] font-medium text-brand hover:underline pointer-coarse:min-h-9 pointer-coarse:px-2 pointer-coarse:text-[13px]" onClick={() => setCreating((c) => !c)}>{creating ? "Cancel" : "New label"}</button>}>
+                <Field label="Labels" hint={<button type="button" className={linkCls} onClick={() => setCreating((c) => !c)}>{creating ? "Cancel" : "New label"}</button>}>
                   {pickable.length > 10 && (
                     <Input aria-label="Filter labels" name="label-filter" autoComplete="off" placeholder="Filter labels" value={labelQuery} onChange={(e) => setLabelQuery(e.target.value)}
-                      onKeyDown={(e) => { if (e.key === "Enter" && !e.ctrlKey && !e.metaKey) e.preventDefault(); }} className="h-8 bg-background text-[13px] md:text-[13px]" />
+                      onKeyDown={(e) => { if (e.key === "Enter" && !e.ctrlKey && !e.metaKey) e.preventDefault(); }} />
                   )}
                   {pickable.length === 0 && !creating && <p className="text-[13px] text-muted-foreground">This repository has no labels yet.</p>}
-                  <div className="scroll-thin -mr-2 flex max-h-40 flex-wrap gap-1.5 overflow-y-auto pr-2">
+                  <div className="scroll-thin -mr-2 flex max-h-40 flex-wrap gap-1 overflow-y-auto pr-2">
                     {shownLabels.map((l) => {
                       const on = labels.includes(l.name);
                       return (
-                        <button key={l.name} type="button" aria-pressed={on} onClick={() => toggle(l.name)} style={on ? labelStyle(l.color) : undefined}
-                          className={cn("inline-flex max-w-full items-center gap-1 rounded-full border px-2 py-px text-[11.5px] font-medium leading-5 transition-colors pointer-coarse:min-h-9 pointer-coarse:px-3 pointer-coarse:text-[13px]", !on && "border-input bg-background text-muted-foreground hover:text-foreground")}>
-                          {on ? <CheckIcon aria-hidden className="size-3" /> : <span aria-hidden className="size-2 rounded-full" style={{ backgroundColor: `#${l.color}` }} />}
+                        <button key={l.name} type="button" aria-pressed={on} onClick={() => toggle(l.name)}
+                          className={cn("inline-flex max-w-full items-center gap-1.5 rounded-md px-1.5 py-0.5 text-[12px] leading-5 outline-none transition-colors focus-visible:ring-2 focus-visible:ring-ring/40 pointer-coarse:min-h-9 pointer-coarse:px-3 pointer-coarse:text-[13px]", on ? "bg-selected text-foreground" : "text-muted-foreground hover:bg-accent/70 hover:text-foreground")}>
+                          <span aria-hidden className="size-1.5 shrink-0 rounded-full" style={{ backgroundColor: `#${hex(l.color)}` }} />
                           <span className="truncate">{l.name}</span>
+                          {on && <CheckIcon aria-hidden className="size-3" />}
                         </button>
                       );
                     })}
                   </div>
                   {creating && (
-                    <div className="flex gap-1.5 rounded-lg border bg-background p-1.5">
+                    <div className="flex gap-1.5">
                       <input aria-label="Label color" type="color" className="h-8 w-9 shrink-0 cursor-pointer rounded-md border border-input bg-transparent p-0.5" value={newColor} onChange={(e) => setNewColor(e.target.value)} />
                       <Input aria-label="New label name" name="new-label" autoComplete="off" autoFocus placeholder="Label name" value={newLabel} onChange={(e) => setNewLabel(e.target.value)}
-                        onKeyDown={(e) => { if (e.key === "Enter" && !e.ctrlKey && !e.metaKey) { e.preventDefault(); void addLabel(); } }} className="h-8 text-[13px] md:text-[13px]" />
-                      <Button type="button" size="sm" variant="outline" disabled={busy || !newLabel.trim()} onClick={addLabel}>Add</Button>
+                        onKeyDown={(e) => { if (e.key === "Enter" && !e.ctrlKey && !e.metaKey) { e.preventDefault(); void addLabel(); } }} />
+                      <Button type="button" variant="outline" disabled={busy || !newLabel.trim()} onClick={addLabel}>Add</Button>
                     </div>
                   )}
                 </Field>
@@ -275,32 +280,28 @@ export function IssueDialog({ repo, target, meta, actor, onActorChange, onClose,
                   </select>
                 </Field>
 
-                <Field label="Parent issue" htmlFor="i-parent" hint={parent && number ? <button type="button" className="rounded text-[11px] font-medium text-brand hover:underline" onClick={() => onNavigate({ number: Number(parent) })}>Open #{parent}</button> : undefined}>
+                <Field label="Parent issue" htmlFor="i-parent" hint={parent && number ? <button type="button" className={linkCls} onClick={() => onNavigate({ number: Number(parent) })}>Open #{parent}</button> : undefined}>
                   <div className="relative">
                     <span aria-hidden className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 font-mono text-[13px] text-muted-foreground">#</span>
-                    <Input id="i-parent" type="number" min={1} placeholder="None" value={parent} onChange={(e) => setParent(e.target.value)} className="h-8 bg-background pl-6 text-[13px] md:text-[13px]" />
+                    <Input id="i-parent" type="number" min={1} placeholder="None" value={parent} onChange={(e) => setParent(e.target.value)} className="pl-6" />
                   </div>
                 </Field>
               </aside>
             </div>
 
-            {error && <p role="alert" className="shrink-0 border-t border-destructive/30 bg-destructive/10 px-5 py-2 text-[13px] text-destructive">{error}</p>}
-            <div className="flex shrink-0 flex-wrap items-center gap-2 border-t bg-background px-5 py-3">
+            {error && <p role="alert" className="mx-5 mb-2 shrink-0 rounded-lg bg-destructive/10 px-3 py-2 text-[13px] text-destructive [overflow-wrap:anywhere] max-md:mx-4">{error}</p>}
+            <div className="flex shrink-0 flex-wrap items-center gap-2 border-t px-5 py-3 max-md:px-4">
               {number && issue && (
-                <>
-                  <Button type="button" variant="ghost" size="sm" asChild><a href={issue.url} target="_blank" rel="noopener">GitHub<ExternalLinkIcon /></a></Button>
-                  <Button type="button" variant="ghost" size="sm" onClick={() => onAttach(number)}><PaperclipIcon />Attach file</Button>
-                  <Button type="button" variant="outline" size="sm" disabled={busy} onClick={setState}>
-                    {issue.state === "open" ? <><CircleCheckIcon className="text-done" />Close issue</> : <><CircleDotIcon className="text-success" />Reopen issue</>}
-                  </Button>
-                </>
+                <Button type="button" variant="ghost" disabled={busy} onClick={setState}>
+                  {issue.state === "open" ? <><CircleCheckIcon />Close issue</> : <><CircleDotIcon />Reopen issue</>}
+                </Button>
               )}
               <div className="ml-auto flex items-center gap-2">
-                <Button type="button" variant="ghost" size="sm" onClick={onClose}><XIcon className="sm:hidden" /><span>Cancel</span></Button>
-                <Button type="submit" size="sm" disabled={busy} className="bg-brand text-brand-foreground hover:bg-brand/90" aria-keyshortcuts="Control+Enter">
+                <Button type="button" variant="ghost" onClick={onClose}>Cancel</Button>
+                <Button type="submit" disabled={busy} aria-keyshortcuts="Control+Enter">
                   {busy && <Loader2Icon className="animate-spin" />}
                   {number ? "Save changes" : "Create issue"}
-                  <span aria-hidden className="hidden rounded bg-black/15 px-1 font-mono text-[10.5px] font-normal sm:inline">{isMac ? "⌘" : "Ctrl"} ↵</span>
+                  <span aria-hidden className="hidden font-mono text-[11px] font-normal opacity-60 sm:inline">{isMac ? "⌘" : "Ctrl"} ↵</span>
                 </Button>
               </div>
             </div>

@@ -3,6 +3,8 @@ import { Loader2Icon } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import { api, errMsg } from "@/lib/api";
+import { Menu, MenuItem } from "@/components/issue-bits";
+import { PaneHead, Problem, codeBox } from "./bits";
 
 type Notify = { enabled: boolean; server: string; topic: string; subscribe: string; kinds: string[]; available: { id: string; label: string }[] };
 
@@ -34,24 +36,20 @@ export function NotifySection({ open }: { open: boolean }) {
 
   if (hosted) return null;
   return (
-    <section className="flex flex-col gap-3 border-t pt-4">
-      <div className="flex items-baseline justify-between gap-3">
-        <h3 className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">Phone notifications</h3>
-        <p className="text-xs font-medium">{n?.enabled ? "On" : "Off"}</p>
-      </div>
-      <p className="text-xs leading-relaxed text-muted-foreground">Get a push when an agent needs you, opens a pull request or fails. Messages name the repo and say what happened, never issue text or code. They pass through the ntfy server below.</p>
+    <section className="flex flex-col gap-4">
+      <PaneHead title="Phone notifications" status={n ? (n.enabled ? "On" : "Off") : undefined}>Get a push when an agent needs you, opens a pull request or fails. Messages name the repo and say what happened, never issue text or code. They pass through the ntfy server below.</PaneHead>
 
       {n?.enabled && n.topic && (
-        <div className="flex flex-col gap-2">
-          <ol className="list-decimal pl-4 text-xs leading-relaxed text-muted-foreground">
+        <div className="flex flex-col gap-3">
+          <ol className="list-decimal pl-4 text-[13px] leading-relaxed text-muted-foreground">
             <li>Install the free <b className="font-medium text-foreground">ntfy</b> app on your phone.</li>
             <li>Subscribe to this topic{n.server !== "https://ntfy.sh" && <> on <span className="font-mono">{n.server}</span></>}:</li>
           </ol>
-          <code className="rounded-lg border bg-muted/50 px-3 py-2 font-mono text-xs [overflow-wrap:anywhere]">{n.topic}</code>
-          <p className="text-xs text-muted-foreground">Anyone who knows the topic can read your notifications. Use New topic if it leaks.</p>
+          <code className={codeBox}>{n.topic}</code>
+          <p className="text-[12.5px] text-muted-foreground">Anyone who knows the topic can read your notifications. Use New topic if it leaks.</p>
           <div role="group" aria-label="Notify me when" className="flex flex-col gap-1.5">
             {n.available.map((k) => (
-              <label key={k.id} className="flex items-center gap-2 text-xs">
+              <label key={k.id} className="flex min-h-6 items-center gap-2 text-[13px] pointer-coarse:min-h-11">
                 <Checkbox checked={n.kinds.includes(k.id)} disabled={!!busy}
                   onCheckedChange={(v) => void save({ kinds: v ? [...n.kinds, k.id] : n.kinds.filter((x) => x !== k.id) })} />
                 {k.label}
@@ -60,14 +58,17 @@ export function NotifySection({ open }: { open: boolean }) {
           </div>
           <div className="flex flex-wrap gap-2">
             <Button type="button" variant="outline" disabled={!!busy} onClick={test}>{spin("test")}Send a test</Button>
-            <Button type="button" variant="outline" disabled={!!busy} onClick={() => save({ newTopic: true }, "topic")}>{spin("topic")}New topic</Button>
-            <Button type="button" variant="outline" disabled={!!busy} onClick={() => save({ enabled: false }, "off")}>{spin("off")}Turn off</Button>
+            {(busy === "topic" || busy === "off") && <Loader2Icon aria-label="Working" className="size-4 animate-spin self-center text-muted-foreground" />}
+            <Menu label="More notification actions" align="start" disabled={!!busy}>
+              <MenuItem onSelect={() => void save({ newTopic: true }, "topic")}>New topic</MenuItem>
+              <MenuItem onSelect={() => void save({ enabled: false }, "off")}>Turn off notifications</MenuItem>
+            </Menu>
           </div>
-          {sent && <p role="status" className="text-xs text-success">Sent. It should arrive on your phone within a few seconds.</p>}
+          {sent && <p role="status" className="text-[13px] text-success">Sent. It should arrive on your phone within a few seconds.</p>}
         </div>
       )}
-      {n && !n.enabled && <div><Button type="button" variant="outline" disabled={!!busy} onClick={() => save({ enabled: true }, "on")}>{spin("on")}Turn on</Button></div>}
-      {error && <p role="alert" className="rounded-lg border border-destructive/40 bg-destructive/10 px-3 py-2 text-[13px] text-destructive [overflow-wrap:anywhere]">{error}</p>}
+      {n && !n.enabled && <div><Button type="button" disabled={!!busy} onClick={() => save({ enabled: true }, "on")}>{spin("on")}Turn on</Button></div>}
+      {error && <Problem text={error} />}
     </section>
   );
 }
