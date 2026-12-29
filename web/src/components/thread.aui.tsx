@@ -22,6 +22,7 @@ import {
   ToolGroupRoot,
   ToolGroupTrigger,
 } from "@/components/tool-group.aui";
+import { LiveDots } from "@/components/bits";
 import { TooltipIconButton } from "@/components/tooltip-icon-button";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
@@ -117,9 +118,9 @@ const reasoningDuration = (timing: ThreadGroupPart["timing"]) =>
  * `ToolFallback`. When `TaskGroup` is set, tool calls that carry a nested
  * conversation and have no registered UI render through it instead of the
  * tool group; without it they render like any other tool call.
- * `ComposerExtra` renders in the composer's action row beside the attach
- * button, `ComposerEnd` in the same row before the send button, and
- * `ComposerFooter` directly under the composer.
+ * `ComposerPlus` replaces the attach button at the start of the message box
+ * (a menu that also attaches), `ComposerFooter` renders directly under the
+ * box, and `Starters` under that while the chat is new and nothing is typed.
  */
 export type ThreadComponents = {
   AssistantMessage?: ComponentType | undefined;
@@ -133,9 +134,9 @@ export type ThreadComponents = {
     | ComponentType<PropsWithChildren<{ group: ThreadGroupPart }>>
     | undefined;
   TaskGroup?: ComponentType<{ group: ThreadGroupPart }> | undefined;
-  ComposerExtra?: ComponentType | undefined;
-  ComposerEnd?: ComponentType | undefined;
+  ComposerPlus?: ComponentType | undefined;
   ComposerFooter?: ComponentType | undefined;
+  Starters?: ComponentType | undefined;
   /** A hook returning a handler for typed commands: true means it was handled and must not be sent. */
   useComposerCommand?: (() => (text: string) => boolean) | undefined;
 };
@@ -231,7 +232,7 @@ const ThreadRoot: FC<{ isEmpty: boolean; autoFocus: boolean }> = ({
   isEmpty,
   autoFocus,
 }) => {
-  const { Welcome = ThreadWelcome, ComposerFooter } = useContext(
+  const { Welcome = ThreadWelcome, ComposerFooter, Starters } = useContext(
     ThreadComponentsContext,
   );
 
@@ -239,11 +240,9 @@ const ThreadRoot: FC<{ isEmpty: boolean; autoFocus: boolean }> = ({
     <ThreadPrimitive.Root
       className="aui-root aui-thread-root bg-background @container flex h-full flex-col"
       style={{
-        ["--thread-max-width" as string]: "44rem",
-        ["--composer-bg" as string]:
-          "color-mix(in oklab, var(--color-muted) 30%, transparent)",
-        ["--composer-radius" as string]: "1rem",
-        ["--composer-padding" as string]: "8px",
+        ["--thread-max-width" as string]: "46rem",
+        ["--composer-bg" as string]: "var(--color-background)",
+        ["--composer-radius" as string]: "14px",
       }}
     >
       <ThreadPrimitive.Viewport
@@ -253,8 +252,9 @@ const ThreadRoot: FC<{ isEmpty: boolean; autoFocus: boolean }> = ({
       >
         <div
           className={cn(
-            "mx-auto flex w-full max-w-(--thread-max-width) flex-1 flex-col px-4 pt-4",
-            isEmpty && "justify-center",
+            "mx-auto flex w-full max-w-(--thread-max-width) flex-1 flex-col px-3 pt-5 md:px-6",
+            // A new chat: greeting and message box together, a little above the middle.
+            isEmpty && "justify-center pb-[8vh]",
           )}
         >
           <AuiIf condition={isNewChatView}>
@@ -268,7 +268,7 @@ const ThreadRoot: FC<{ isEmpty: boolean; autoFocus: boolean }> = ({
 
           <div
             data-slot="aui_message-group"
-            className="mb-14 flex flex-col gap-y-6 empty:hidden"
+            className="mb-14 flex flex-col gap-y-5 text-[15px] leading-[1.4] empty:hidden"
           >
             <ThreadPrimitive.Messages>
               {() => <ThreadMessage />}
@@ -277,7 +277,7 @@ const ThreadRoot: FC<{ isEmpty: boolean; autoFocus: boolean }> = ({
 
           <ThreadPrimitive.ViewportFooter
             className={cn(
-              "aui-thread-viewport-footer bg-background flex flex-col gap-4 overflow-visible pb-4 md:pb-6",
+              "aui-thread-viewport-footer bg-background flex flex-col gap-4 overflow-visible pb-2 md:pb-3",
               !isEmpty &&
                 "sticky bottom-0 mt-auto rounded-t-(--composer-radius)",
             )}
@@ -287,7 +287,7 @@ const ThreadRoot: FC<{ isEmpty: boolean; autoFocus: boolean }> = ({
             <Composer autoFocus={autoFocus} />
             {ComposerFooter && <ComposerFooter />}
             <AuiIf condition={(s) => isNewChatView(s) && s.composer.isEmpty}>
-              <ThreadSuggestions />
+              {Starters ? <Starters /> : <ThreadSuggestions />}
             </AuiIf>
           </ThreadPrimitive.ViewportFooter>
         </div>
@@ -539,7 +539,7 @@ const ThreadSuggestionItem: FC = () => {
 const useNoCommand = () => () => false;
 
 const Composer: FC<{ autoFocus: boolean }> = ({ autoFocus }) => {
-  const { useComposerCommand = useNoCommand } = useContext(ThreadComponentsContext);
+  const { useComposerCommand = useNoCommand, ComposerPlus } = useContext(ThreadComponentsContext);
   const command = useComposerCommand();
   const aui = useAui();
   const intercept = (e: SyntheticEvent) => {
@@ -548,6 +548,7 @@ const Composer: FC<{ autoFocus: boolean }> = ({ autoFocus }) => {
     e.stopPropagation();
     aui.composer().setText("");
   };
+  const isNew = useAuiState(isNewChatView);
   return (
     <ComposerPrimitive.Root data-tour="composer"
       className="aui-composer-root relative flex w-full flex-col"
@@ -558,18 +559,22 @@ const Composer: FC<{ autoFocus: boolean }> = ({ autoFocus }) => {
       <ComposerPrimitive.AttachmentDropzone asChild>
         <div
           data-slot="aui_composer-shell"
-          className="border-foreground/10 focus-within:border-foreground/25 data-[dragging=true]:border-ring flex w-full cursor-text flex-col gap-2 rounded-(--composer-radius) border bg-(--composer-bg) p-(--composer-padding) transition-[border-color] data-[dragging=true]:border-dashed data-[dragging=true]:bg-[color-mix(in_oklab,var(--color-accent)_50%,var(--color-background))]"
+          className="border-foreground/[0.13] focus-within:border-foreground/25 data-[dragging=true]:border-ring flex w-full cursor-text flex-col rounded-(--composer-radius) border bg-(--composer-bg) shadow-[0_2px_10px_rgb(0_0_0/0.05)] transition-[border-color] data-[dragging=true]:border-dashed data-[dragging=true]:bg-[color-mix(in_oklab,var(--color-accent)_50%,var(--color-background))] dark:shadow-none motion-reduce:transition-none"
         >
-          <ComposerAttachments />
-          <ComposerPrimitive.Input
-            placeholder="Send a message..."
-            className="aui-composer-input caret-primary placeholder:text-muted-foreground/60 max-h-48 min-h-10 w-full resize-none bg-transparent px-2.5 py-1 text-base leading-6 outline-none"
-            rows={1}
-            autoFocus={autoFocus}
-            enterKeyHint="send"
-            aria-label="Message input"
-          />
-          <ComposerAction />
+          <div className="px-2 pt-2 has-[.aui-composer-attachments:empty]:hidden"><ComposerAttachments /></div>
+          {/* One slim row that grows with the text: add, the message, send or stop. */}
+          <div className="aui-composer-action-wrapper flex items-end gap-1 p-1.5">
+            {ComposerPlus ? <ComposerPlus /> : <ComposerAddAttachment />}
+            <ComposerPrimitive.Input
+              placeholder={isNew ? "Describe what you want to plan" : "Reply"}
+              className="aui-composer-input caret-primary placeholder:text-muted-foreground/80 max-h-48 min-h-8 min-w-0 flex-1 resize-none bg-transparent px-1.5 py-1 text-[15px] leading-6 outline-none"
+              rows={1}
+              autoFocus={autoFocus}
+              enterKeyHint="send"
+              aria-label="Message input"
+            />
+            <ComposerAction />
+          </div>
         </div>
       </ComposerPrimitive.AttachmentDropzone>
     </ComposerPrimitive.Root>
@@ -577,7 +582,6 @@ const Composer: FC<{ autoFocus: boolean }> = ({ autoFocus }) => {
 };
 
 const ComposerAction: FC = () => {
-  const { ComposerExtra, ComposerEnd } = useContext(ThreadComponentsContext);
   // The stop control only cancels the send while no run it could stop is going.
   const isSending = useAuiState(
     (s) =>
@@ -586,17 +590,7 @@ const ComposerAction: FC = () => {
   );
 
   return (
-    <div className="aui-composer-action-wrapper relative flex items-center justify-between gap-2">
-      {ComposerExtra ? (
-        <div className="aui-composer-action-start flex shrink-0 items-center gap-1.5">
-          <ComposerAddAttachment />
-          <ComposerExtra />
-        </div>
-      ) : (
-        <ComposerAddAttachment />
-      )}
-      <div className="flex min-w-0 items-center gap-1.5">
-        {ComposerEnd && <ComposerEnd />}
+      <div className="flex shrink-0 items-center gap-1">
         <AuiIf condition={(s) => s.thread.capabilities.dictation}>
           <AuiIf condition={(s) => s.composer.dictation == null}>
             <ComposerPrimitive.Dictate asChild>
@@ -606,7 +600,7 @@ const ComposerAction: FC = () => {
                 type="button"
                 variant="ghost"
                 size="icon"
-                className="aui-composer-dictate text-muted-foreground hover:text-foreground size-7 rounded-full"
+                className="aui-composer-dictate text-muted-foreground hover:text-foreground size-8 rounded-full"
                 aria-label="Start voice input"
               >
                 <MicIcon className="aui-composer-dictate-icon size-4" />
@@ -621,7 +615,7 @@ const ComposerAction: FC = () => {
                 type="button"
                 variant="ghost"
                 size="icon"
-                className="aui-composer-stop-dictation text-destructive size-7 rounded-full"
+                className="aui-composer-stop-dictation text-destructive size-8 rounded-full"
                 aria-label="Stop voice input"
               >
                 <SquareIcon className="aui-composer-stop-dictation-icon size-3.5 animate-pulse fill-current" />
@@ -644,7 +638,7 @@ const ComposerAction: FC = () => {
               type="button"
               variant="default"
               size="icon"
-              className="aui-composer-send size-7 rounded-full"
+              className="aui-composer-send size-8 rounded-full disabled:bg-foreground/15 disabled:text-background disabled:opacity-100"
               aria-label="Send message"
             >
               <ArrowUpIcon className="aui-composer-send-icon size-4" />
@@ -659,7 +653,7 @@ const ComposerAction: FC = () => {
               type="button"
               variant="default"
               size="icon"
-              className="aui-composer-resume size-7 rounded-full"
+              className="aui-composer-resume size-8 rounded-full"
               aria-label="Resume generating"
             >
               <PlayIcon className="aui-composer-resume-icon size-4" />
@@ -678,15 +672,14 @@ const ComposerAction: FC = () => {
               type="button"
               variant="default"
               size="icon"
-              className="aui-composer-cancel size-7 rounded-full"
+              className="aui-composer-cancel size-8 rounded-full"
               aria-label={isSending ? "Cancel sending" : "Stop generating"}
             >
-              <SquareIcon className="aui-composer-cancel-icon size-3.5 fill-current" />
+              <SquareIcon className="aui-composer-cancel-icon size-3 fill-current" />
             </Button>
           </ComposerPrimitive.Cancel>
         </AuiIf>
       </div>
-    </div>
   );
 };
 
@@ -744,7 +737,7 @@ const AssistantMessage: FC = () => {
     >
       <div
         data-slot="aui_assistant-message-content"
-        className="text-foreground px-2 leading-relaxed wrap-break-word"
+        className="text-foreground px-2 wrap-break-word"
       >
         <MessagePrimitive.GroupedParts groupBy={groupBy}>
           {({ part, children }) => {
@@ -807,10 +800,11 @@ const AssistantMessage: FC = () => {
                 ) : (
                   <span
                     data-slot="aui_assistant-message-indicator"
-                    className="animate-pulse font-sans"
+                    role="status"
+                    className="inline-flex h-[21px] items-center"
                     aria-label="Assistant is working"
                   >
-                    {"●"}
+                    <LiveDots />
                   </span>
                 );
               default:
@@ -939,7 +933,7 @@ const UserMessage: FC = () => {
       <UserMessageAttachments />
 
       <div className="aui-user-message-content-wrapper relative col-start-2 min-w-0">
-        <div className="aui-user-message-content peer bg-muted text-foreground rounded-(--composer-radius) px-4 py-2 wrap-break-word empty:hidden">
+        <div className="aui-user-message-content peer bg-secondary text-foreground rounded-xl px-4 py-2.5 wrap-break-word empty:hidden">
           <MessagePrimitive.Parts
             components={{ File: UserFilePart, Image: UserImagePart }}
           />
@@ -981,7 +975,7 @@ const EditComposer: FC = () => {
     >
       <ComposerPrimitive.Root className="aui-edit-composer-root border-foreground/10 focus-within:border-foreground/25 ms-auto flex w-full max-w-[85%] cursor-text flex-col rounded-(--composer-radius) border bg-(--composer-bg) transition-[border-color]">
         <ComposerPrimitive.Input
-          className="aui-edit-composer-input text-foreground min-h-14 w-full resize-none bg-transparent px-4 pt-3 pb-1 text-base outline-none"
+          className="aui-edit-composer-input text-foreground min-h-14 w-full resize-none bg-transparent px-4 pt-3 pb-1 text-[15px] outline-none"
           autoFocus
         />
         <div className="aui-edit-composer-footer mx-2.5 mb-2.5 flex items-center gap-1.5 self-end">

@@ -1,6 +1,4 @@
 import { useAui, useAuiState } from "@assistant-ui/react";
-import { ScanSearchIcon } from "lucide-react";
-import { Button } from "@/components/ui/button";
 import { useChatRepo } from "./runtime";
 
 /* Starting points for a whole-repo analysis. The title is what the user sees; the prompt is what Claude gets. */
@@ -27,46 +25,9 @@ export const ANALYSES = [
   },
 ];
 
-function useAnalyze() {
+export function useAnalyze() {
   const aui = useAui();
   const repo = useChatRepo();
   const running = useAuiState((s) => s.thread.isRunning);
   return { repo, disabled: !repo || running, run: (prompt: string) => aui.thread().append(prompt) };
-}
-
-/* Composer action: one click starts the full audit on the selected repo. */
-export function AnalyzeButton() {
-  const { repo, disabled, run } = useAnalyze();
-  return (
-    <Button type="button" variant="outline" size="sm" className="h-7 gap-1.5 rounded-full bg-transparent px-2 text-xs shadow-none" disabled={disabled} onClick={() => run(ANALYSES[1].prompt)}
-      aria-label="Analyze repo" title={repo ? `Analyze repo: explore all of ${repo} and propose a backlog of issues` : "Pick a repository first"}>
-      <ScanSearchIcon aria-hidden className="size-3.5" /><span className="hidden @[32rem]:inline">Analyze repo</span>
-    </Button>
-  );
-}
-
-/* Empty-state for the chat: what it can do, and the analysis starting points. */
-export function ChatWelcome() {
-  const { repo, disabled, run } = useAnalyze();
-  return (
-    <div className="mb-5 flex flex-col px-2">
-      <p className="fade-in slide-in-from-bottom-1 animate-in fill-mode-both text-2xl font-medium tracking-tight duration-200">What should we build?</p>
-      <p className="mt-1.5 text-[13px] leading-relaxed text-muted-foreground">
-        {repo
-          ? <>Think it through with me. I read all of <span className="font-mono text-foreground/80">{repo}</span> and turn the plan into issues you approve; the delivery loop builds them.</>
-          : "Pick a repository to plan its backlog."}
-      </p>
-      <ul aria-label="Starting points" className="mt-4 flex flex-col">
-        {ANALYSES.map((a) => (
-          <li key={a.title}>
-            <button type="button" disabled={disabled} onClick={() => run(a.prompt)}
-              className="group flex w-full items-baseline gap-2.5 rounded-md px-2 py-2 text-start text-sm outline-none transition-colors hover:bg-foreground/[0.04] focus-visible:ring-1 focus-visible:ring-ring/50 disabled:pointer-events-none disabled:opacity-50 motion-reduce:transition-none">
-              <span aria-hidden className="font-mono text-xs text-muted-foreground/60 transition-colors group-hover:text-brand">{">"}</span>
-              <span className="min-w-0 flex-1">{a.title}</span>
-            </button>
-          </li>
-        ))}
-      </ul>
-    </div>
-  );
 }
