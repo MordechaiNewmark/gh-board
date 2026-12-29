@@ -7,7 +7,7 @@
 // no delivery loop, no remote access settings and none of the credentials in the environment. What a member may call is
 // the allow-list below; a route added later is closed to them until it is listed.
 import { randomBytes, timingSafeEqual } from 'node:crypto';
-import { mkdirSync } from 'node:fs';
+import { mkdirSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { createAccounts } from './accounts.mjs';
 import { createClaudeAuth } from './claude-auth.mjs';
@@ -16,11 +16,12 @@ import { parseConf, readiness, modulesOf, CONF_PATH } from './loop/conf.mjs';
 import { apiReader } from './runner/workspace.mjs';
 import { parseRepo } from './repo-cache.mjs';
 import { createGoogle, isGoogleUser } from './google.mjs';
+import { isPasswordUser } from './passwords.mjs';
 import { DEFAULT_PRESET } from './loop/models.mjs';
 
 export const MEMBER_ROUTES = new Set([
   'GET /', 'GET /api/download', 'POST /api/approve', 'POST /api/chat',
-  'GET /api/session', 'POST /api/session/logout', 'POST /api/session/logout-all',
+  'GET /api/session', 'POST /api/session/logout', 'POST /api/session/logout-all', 'POST /api/account/password',
   'GET /api/auth/status', 'GET /api/auth/accounts', 'POST /api/auth/token', 'POST /api/auth/logout', 'POST /api/auth/default', 'POST /api/auth/reconnect',
   'GET /api/repo/account', 'POST /api/repo/account',
   'GET /api/settings', 'GET /api/chat/tools', 'POST /api/settings/claude', 'POST /api/settings/claude/remove', 'POST /api/settings/claude/test',
@@ -62,7 +63,7 @@ function memberRunner(accounts) {
   };
 }
 
-export function createUsers({ env = process.env, dataDir, apiBase, readOnly = false, fetchImpl = fetch }) {
+export function createUsers({ env = process.env, dataDir, apiBase, readOnly = false, fetchImpl = fetch, passwordKey = () => '' }) {
   const clientId = String(env.GITHUB_CLIENT_ID || '').trim();
   const secret = String(env.GITHUB_CLIENT_SECRET || '').trim();
   delete env.GITHUB_CLIENT_SECRET; // no child process gets it
@@ -86,13 +87,17 @@ export function createUsers({ env = process.env, dataDir, apiBase, readOnly = fa
     return { user: { id: u.id, login: u.login }, token };
   }
 
-  // A GitHub id is a number and a Google one is `g-<digits>`, so neither can pass for the other.
-  const isOwner = (user) => (isGoogleUser(user) ? google.isOwner(user) : !!owner && user.login.toLowerCase() === owner);
-  const isBlocked = (user) => (isGoogleUser(user) ? google.isBlocked(user) : !isOwner(user) && blocked.has(user.login.toLowerCase()));
+  // A GitHub id is a number, a Google one is `g-<digits>` and a password one is `p-<hex>`, so none can pass for another.
+  // Nothing here makes a password user the owner, whatever their email says: the one owner record is told apart by its
+  // stored entry, which the handler reads on every request (passwords.mjs).
+  const isOwner = (user) => (isPasswordUser(user) ? false : isGoogleUser(user) ? google.isOwner(user) : !!owner && typeof user?.login === 'string' && user.login.toLowerCase() === owner);
+  // A password user is shut out by turning them off in Settings, not by a list here.
+  const isBlocked = (user) => (isPasswordUser(user) ? false : isGoogleUser(user) ? google.isBlocked(user) : !isOwner(user) && blocked.has(user.login.toLowerCase()));
   /** What a user's sessions depend on: '' (nobody's are valid) once their way of signing in is turned off. */
-  const sessionSecret = (user) => (isGoogleUser(user) ? google.sessionSecret : enabled ? `github-oauth:${secret}` : '');
+  const sessionSecret = (user) => (isPasswordUser(user) ? passwordKey() : isGoogleUser(user) ? google.sessionSecret : enabled ? `github-oauth:${secret}` : '');
+  /** The name of a user's own folder: one of the three id shapes, none of which holds a dot, a slash or a capital. */
   const folder = (id) => {
-    if (isGoogleUser({ id })) return id;
+    if (isGoogleUser({ id }) || isPasswordUser({ id })) return id;
     if (!Number.isSafeInteger(id) || id < 0) throw new Error('That is not a valid user id.');
     return String(id);
   };
@@ -117,8 +122,15 @@ export function createUsers({ env = process.env, dataDir, apiBase, readOnly = fa
     return m;
   }
 
+  /** Drop a removed password user's folder (accounts, keys, chats) and what this process holds of them. Only theirs. */
+  function remove(id) {
+    if (!isPasswordUser({ id })) throw new Error('That is not a valid user id.');
+    members.delete(id);
+    rmSync(join(dataDir, '.users', folder(id)), { recursive: true, force: true, maxRetries: 3, retryDelay: 100 });
+  }
+
   const newState = () => randomBytes(24).toString('base64url');
   const sameState = (a, b) => !!a && !!b && a.length === b.length && timingSafeEqual(Buffer.from(a), Buffer.from(b));
 
-  return { enabled, google, authorizeUrl, exchange, isOwner, isBlocked, member, newState, sameState, sessionSecret };
+  return { enabled, google, authorizeUrl, exchange, isOwner, isBlocked, member, remove, newState, sameState, sessionSecret };
 }

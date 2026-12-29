@@ -21,7 +21,8 @@ import { replayHistory } from './history.mjs';
 import { scope, perUser, currentMember } from './tenancy.mjs';
 import { createUsers, MEMBER_ROUTES, checkMemberBody } from './users.mjs';
 import { googleCookie, isGoogleUser } from './google.mjs';
-import { locked, readForm } from './signin.mjs';
+import { locked, setPassword, readForm } from './signin.mjs';
+import { createPasswords, fileUsers, redisUsers, isPasswordUser, checkPassword } from './passwords.mjs';
 import { createVault } from './vault.mjs';
 import { securityHeaders, allowInlineScripts, issueNumber } from './security.mjs';
 import { createSessions, fileStore, redisStore, sessionCookie, readSessionCookie, clientAddress, IDLE_S, MAX_S } from './session.mjs';
@@ -85,7 +86,7 @@ const ownerClaudeAuth = createClaudeAuth({ dir: DATA_DIR, envFile: join(__dirnam
 // Inside a member's request these are the member's own (tenancy.mjs); otherwise the owner's.
 const accounts = perUser('accounts', ownerAccounts);
 const claudeAuth = perUser('claudeAuth', ownerClaudeAuth);
-const users = createUsers({ dataDir: DATA_DIR, apiBase: GITHUB_API, readOnly: READ_ONLY });
+const users = createUsers({ dataDir: DATA_DIR, apiBase: GITHUB_API, readOnly: READ_ONLY, passwordKey: () => passwords.sessionSecret });
 // Sign-ins started from the chat's /login. OPENROUTER_API_URL exists for tests.
 const login = createLogin({ ...(process.env.OPENROUTER_API_URL && { openrouterApi: process.env.OPENROUTER_API_URL }) });
 // The delivery loop: gh-board drives the delivery-loop plugin (runner/) and shows its state (loop/). See docs/PLATFORM.md.
@@ -104,7 +105,7 @@ let device = null;
 async function authStatus() {
   const s = await accounts.status();
   const who = scope.getStore() || {};
-  const me = { signedIn: !!who.signedIn, ...(who.user && { me: who.user.login }), ...(isGoogleUser(who.user) && { googleId: who.user.id.slice(2) }) };
+  const me = { signedIn: !!who.signedIn, ...(who.user && { me: who.user.login }), ...(isGoogleUser(who.user) && { googleId: who.user.id.slice(2) }), ...(isPasswordUser(who.user) && { passwordUser: true }) };
   if (who.member) {
     const c = claudeAuth.status();
     const mine = c.method === 'apikey';
@@ -961,6 +962,32 @@ const routes = {
   'POST /api/computer/code': () => { if (!HOSTED) throw new Error('Only the hosted board pairs with a computer.'); return relay.newCode(currentMember()?.id); },
   'POST /api/computer/unpair': () => { if (!HOSTED) throw new Error('Only the hosted board pairs with a computer.'); return relay.unpair(currentMember()?.id); },
   'POST /api/computer/clone': (u, b) => { if (!HOSTED) throw new Error('Only the hosted board pairs with a computer.'); return relay.ask(currentMember()?.id, 'clone', { repo: checkRepo(b.repo) }); },
+  // Email and password users (passwords.mjs). All but the last are the owner's: none is in MEMBER_ROUTES.
+  'GET /api/users': async () => (passwords.available ? { available: true, reason: '', ...(await passwords.list()) } : { available: false, reason: passwords.reason, me: null, users: [] }),
+  'POST /api/users/invite': async (u, b, req) => { const link = linkMaker(req); const { user, token, expiresAt } = await passwords.invite(b.email); return { user, link: link(token), expiresAt }; },
+  'POST /api/users/link': async (u, b, req) => { const link = linkMaker(req); const { token, expiresAt } = await passwords.newLink(b.id); return { link: link(token), expiresAt }; },
+  // Sessions are ended on the way out and again on the way back in: if the first could not be done, none from before returns.
+  'POST /api/users/disable': async (u, b) => { if (b.disabled === false && isPasswordUser(b)) await endSessionsOf(b.id); const user = await passwords.setDisabled(b.id, b.disabled); if (b.disabled) await endSessionsOf(user.id); return { user }; },
+  'POST /api/users/remove': async (u, b) => { await removeUser(b.id); return { ok: true }; },
+  'POST /api/users/me': async (u, b, req) => {
+    const me = await passwords.setOwner(b.email, b.password);
+    // Signed in with that login: this session stays. Signed in another way: every session of the login ends.
+    if (scope.getStore()?.user?.id === me.id) await sessions.signOutOthers(req.session, me.id); else await endSessionsOf(me.id);
+    return { me: { email: me.email } };
+  },
+  'POST /api/users/me/remove': async (u, b, req) => {
+    const gone = await passwords.removeOwner();
+    for (const id of gone) await endSessionsOf(id);
+    if (gone.includes(scope.getStore()?.user?.id)) req.endSession = true;
+    return { ok: true };
+  },
+  'POST /api/account/password': async (u, b, req) => {
+    const user = scope.getStore()?.user;
+    if (!isPasswordUser(user)) throw Object.assign(new Error('Only someone who signs in with an email and password has a password to change here.'), { http: 400 });
+    await passwords.change(user.id, b.current, b.password);
+    await sessions.signOutOthers(req.session, user.id);
+    return { ok: true };
+  },
   'GET /api/session': (url, body, req) => ({ signedIn: !!req.session, idleHours: IDLE_S / 3600, maxDays: MAX_S / 86400 }),
   'POST /api/session/logout': async (url, body, req) => { await sessions.signOut(req.session); req.endSession = true; return { ok: true }; },
   'POST /api/session/logout-all': async (url, body, req) => { await sessions.signOutAll(currentMember()?.id); req.endSession = true; return { ok: true }; },
@@ -1077,6 +1104,42 @@ const sessions = createSessions({
   keys: () => [KEY, tunnel.key()],
   userKey: users.sessionSecret,
 });
+// People the owner added by email (passwords.mjs). Hosted they live in the database, sealed like everything there;
+// on your own computer in a file. Without ACCESS_KEY a local board has no sign-in at all, so there is nobody to add.
+const passwords = createPasswords({
+  ...(vault
+    ? { store: redisUsers(async (args) => { vault.needDb(); return vault.command(args); }), seal: vault.seal, open: vault.open, available: vault.configured, reason: 'No database is connected, so there is nowhere to keep users. In the Vercel project open Storage, add an Upstash Redis database, then redeploy.' }
+    : { store: fileUsers(join(DATA_DIR, '.password-users.json')), available: !!KEY, reason: 'This board has no sign-in yet, so anyone who can open it is the owner. Set ACCESS_KEY (12+ characters) in .env and restart, then add people.' }),
+  limiter: { tried: (name) => sessions.tried(name), forgive: (name) => sessions.forgive(name) },
+});
+/** Ends every session of one password user. Never called without an id: that would sign the whole board out. */
+async function endSessionsOf(id) {
+  if (!isPasswordUser({ id })) throw new Error('That is not one of the people added here.');
+  await sessions.signOutAll(id);
+}
+/** The record first, so from that moment no session or sign-in of theirs passes; then what they had saved, and only that. */
+async function removeUser(id) {
+  await passwords.remove(id); // refuses anything but a password user's id, and the owner's own login
+  await endSessionsOf(id);
+  await conversations.forget(id);
+  if (vault) {
+    await vault.forget(id);
+    await vaultConversations(vault, id).clear();
+    await relay.unpair(id);
+  }
+  users.remove(id);
+}
+/**
+ * Makes the address of a one-time link. Host is safe to build on here: the handler has matched it against this board's own
+ * addresses, and where it accepts any (hosted: the platform routes only this deployment's domains) the request also
+ * carried the owner's session cookie, which a browser sends to no other host. It must still be a plain host name.
+ */
+function linkMaker(req) {
+  const host = String(req.headers.host || '');
+  // Checked before anyone is added or a link replaced, so a refusal changes nothing.
+  if (host.length > 260 || !/^[a-z0-9]([a-z0-9.-]*[a-z0-9])?(:\d{1,5})?$/i.test(host)) throw Object.assign(new Error('A link cannot be made for this address. Open the board at its usual address and try again.'), { http: 400 });
+  return (token) => `${HOSTED || req.headers['x-forwarded-proto'] === 'https' ? 'https' : 'http'}://${host}/auth/set-password?token=${token}`;
+}
 async function useStored() {
   const member = currentMember();
   const sealed = await vault.read(member?.id);
@@ -1095,7 +1158,7 @@ async function saveStored() {
 }
 
 /* ---- "Sign in with GitHub" (users.mjs) and "Sign in with Google" (google.mjs) ---- */
-const signInPage = () => ({ github: users.enabled, google: users.google.enabled });
+const signInPage = () => ({ github: users.enabled, google: users.google.enabled, password: passwords.available });
 // A page, not a redirect: the browser is still arriving from the other site, and would withhold a Strict cookie.
 function signedInPage(res, cookies) {
   res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store', 'Set-Cookie': cookies });
@@ -1150,6 +1213,45 @@ async function googleSignIn(req, res, url, secure) {
   } catch (e) { fail(e.shown ? e.message : redact(e.message || e).replace(/[<>&]/g, '')); }
 }
 
+/* ---- Email and password (passwords.mjs) ---- */
+// The forms are posted by this board's own pages. A browser says where a form post comes from; one that says nothing,
+// or names another page, is refused, so no other site can sign a visitor in to an account of its choosing.
+const fromThisBoard = (req) => (req.headers.origin ? req.headers.origin.replace(/^https?:\/\//, '') === req.headers.host : req.headers['sec-fetch-site'] === 'same-origin');
+async function passwordPages(req, res, url, secure, page) {
+  const key = `${req.method} ${url.pathname}`;
+  const signedIn = async (user) => {
+    // Only the id goes into the session: who they are is read from their record on every request.
+    const { token } = await sessions.signInUser({ id: user.id });
+    res.writeHead(303, { 'Set-Cookie': sessionCookie(token, secure), Location: '/', 'Cache-Control': 'no-store' });
+    res.end();
+  };
+  if (key === 'GET /auth/set-password') {
+    const user = await passwords.peek(url.searchParams.get('token') || ''); // looking does not use the link up: previews fetch it too
+    return setPassword(res, user ? { token: url.searchParams.get('token'), email: user.email } : { expired: true, status: 410 });
+  }
+  if (req.method !== 'POST') { res.writeHead(303, { Location: '/' }); return res.end(); }
+  if (!fromThisBoard(req)) return json(res, 403, { error: 'Requests from other sites are refused.' });
+  const form = await readForm(req);
+  if (key === 'POST /auth/password') {
+    const email = String(form.get('email') || '').slice(0, 320);
+    const r = page.password ? await passwords.signIn(email, form.get('password') || '', clientAddress(req, !!HOSTED)) : {};
+    if (r.user) return signedIn(r.user);
+    await sleep(700); // slows guessing
+    return locked(req, res, url, r.locked ? 'Too many attempts. Try again in 15 minutes.' : 'Wrong email or password.', { ...page, email, status: r.locked ? 429 : 401 });
+  }
+  const token = form.get('token') || '';
+  const user = await passwords.peek(token);
+  if (!user) return setPassword(res, { expired: true, status: 410 });
+  const password = form.get('password') || '';
+  const problem = password !== (form.get('confirm') || '') ? 'The two passwords are not the same. Type them again.' : checkPassword(password);
+  if (problem) return setPassword(res, { token, email: user.email, message: problem, status: 400 });
+  await endSessionsOf(user.id); // anything signed in with the old password: before, in case the second cannot be done
+  const used = await passwords.useLink(token, password);
+  if (!used.user) return setPassword(res, { expired: true, status: 410 });
+  await endSessionsOf(used.user.id); // and after, for a sign-in that slipped in between
+  return signedIn(used.user);
+}
+
 export async function handler(req, res) {
   let url;
   // A malformed address must not throw: before sign-in, that would let anyone who can connect stop the server.
@@ -1182,6 +1284,11 @@ export async function handler(req, res) {
       try { return await googleSignIn(req, res, url, secure); }
       catch (e) { return json(res, 500, { error: redact(e.message || e) }); }
     }
+    if (url.pathname === '/auth/password' || url.pathname === '/auth/set-password') {
+      try { return await passwordPages(req, res, url, secure, page); }
+      // Trouble with the store lets nobody in, and says nothing about anyone.
+      catch { return locked(req, res, url, 'Signing in with a password is not working right now. Try again in a moment.', { ...page, status: 503 }); }
+    }
     const form = key === 'POST /signin';
     // The hosted board takes the key only in a request body: an address can end up in history and logs.
     const given = String((form ? (await readForm(req)).get('key') : !HOSTED && url.searchParams.get('key')) || '').trim();
@@ -1193,18 +1300,31 @@ export async function handler(req, res) {
           return res.end();
         }
         await sleep(700); // slows guessing
-        return locked(req, res, url, r.locked ? 'Too many attempts. Wait 15 minutes and try again.' : 'That key is not right.', page);
+        return locked(req, res, url, r.locked ? 'Too many attempts. Wait 15 minutes and try again.' : 'That key is not right.', { ...page, focus: 'key' });
       }
       const token = readSessionCookie(req.headers.cookie);
       const session = await sessions.check(token, { touch: !req.headers['x-gh-background'] });
-      if (!session) return locked(req, res, url, page.github || page.google ? `Sign in with ${[page.google && 'Google', page.github && 'GitHub'].filter(Boolean).join(' or ')}, or enter the access key.` : undefined, page);
+      if (!session) {
+        const ways = [page.password && 'your email', page.google && 'Google', page.github && 'GitHub'].filter(Boolean);
+        return locked(req, res, url, ways.length ? `Sign in with ${ways.length > 2 ? `${ways.slice(0, -1).join(', ')} or ${ways.at(-1)}` : ways.join(' or ')}, or enter the access key.` : undefined, page);
+      }
+      if (session !== true) {
+        let user = session;
+        let owner = users.isOwner(user); // never true for a password user
+        if (isPasswordUser(user)) {
+          // Asked of the stored record on every request, not of the session: removed or turned off, they are out at once,
+          // and only the record says whether this is the owner's own login. If the store cannot answer, the catch below refuses.
+          const record = await passwords.active(user.id);
+          if (!record) { await sessions.signOut(token); return locked(req, res, url, 'Sign in again.', page); }
+          user = { id: record.id, login: record.email };
+          owner = record.owner === true;
+        } else if (users.isBlocked(user)) { await sessions.signOut(token); return locked(req, res, url, 'This account cannot use this board.', page); }
+        who.user = user;
+        // Everyone but the owner gets a member's own context: without one a request would run as the owner.
+        if (owner !== true) who.member = users.member(user);
+      }
       req.session = token;
       who.signedIn = true;
-      if (session !== true) {
-        if (users.isBlocked(session)) { await sessions.signOut(token); return locked(req, res, url, 'This account cannot use this board.', page); }
-        who.user = session;
-        if (!users.isOwner(session)) who.member = users.member(session);
-      }
     } catch (e) { return json(res, 500, { error: redact(e.message || e) }); }
   }
   return scope.run(who, () => serve(req, res, url, key));
@@ -1259,7 +1379,7 @@ async function serve(req, res, url, key) {
     json(res, 404, { error: 'not found' });
   } catch (e) {
     if (vault && req.method === 'POST') remember(null); // memory may be ahead of the database: reload next time
-    if (!res.headersSent) json(res, 500, { error: redact(e.message || e) });
+    if (!res.headersSent) json(res, [400, 409, 429].includes(e?.http) ? e.http : 500, { error: redact(e.message || e) });
     else res.end();
   }
 }

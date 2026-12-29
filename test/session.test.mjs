@@ -72,6 +72,37 @@ test('too many attempts lock that address out for a while, the right key include
   assert.ok((await s.signIn(KEY, 'guesser')).token);
 });
 
+test('a user can end their other sessions and keep the one in use; nobody else is touched', async () => {
+  const { clock, file } = setup();
+  let t = 1_800_000_000_000;
+  const s = createSessions({ store: fileStore(file, () => t), keys: () => [KEY], userKey: () => 'k', now: () => t });
+  const bob = { id: 'p-0123456789abcdef01234567' };
+  const [here, there, carol, owner] = [(await s.signInUser(bob)).token, (await s.signInUser(bob)).token, (await s.signInUser({ id: 'p-aaaaaaaaaaaaaaaaaaaaaaaa' })).token, (await s.signIn(KEY, 'ip')).token];
+  await s.signOutOthers(here, bob.id);
+  assert.deepEqual([!!(await s.check(here)), await s.check(there), !!(await s.check(carol)), await s.check(owner)], [true, false, true, true]);
+  // Somebody else's token is not kept alive by it, and it never becomes the board-wide sign-out.
+  await s.signOutOthers(carol, bob.id);
+  assert.deepEqual([await s.check(here), !!(await s.check(carol)), await s.check(owner)], [false, true, true]);
+  await assert.rejects(s.signOutOthers(carol, undefined), /Whose/);
+  assert.equal(await s.check(owner), true);
+  // The kept session still ends at its seven days.
+  const kept = (await s.signInUser(bob)).token;
+  t += (MAX_S - 100) * 1000; clock.pass(0);
+  await s.signOutOthers(kept, bob.id);
+  t += 101 * 1000;
+  assert.equal(await s.check(kept), false);
+});
+
+test('tries against a name are counted in a window, and can be forgiven', async () => {
+  const { s, clock } = setup();
+  for (let i = 1; i <= 3; i++) assert.equal(await s.tried('pw-account:bob@example.com'), i);
+  assert.equal(await s.tried('pw-account:carol@example.com'), 1);
+  await s.forgive('pw-account:bob@example.com');
+  assert.equal(await s.tried('pw-account:bob@example.com'), 1);
+  clock.pass(WINDOW_S + 1);
+  assert.equal(await s.tried('pw-account:bob@example.com'), 1);
+});
+
 test('the counted address cannot be chosen by a direct caller', () => {
   const req = (remoteAddress, headers) => ({ socket: { remoteAddress }, headers });
   assert.equal(clientAddress(req('203.0.113.5', { 'x-forwarded-for': '1.1.1.1' })), '203.0.113.5');

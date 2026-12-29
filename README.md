@@ -49,6 +49,10 @@ To host your own, import the repository into Vercel and set:
 Connect an Upstash Redis database under the project's **Storage** tab: sign-in needs it, and it keeps the accounts and
 keys you add in the app.
 
+To let particular people in without a GitHub or Google account, add them by email in Settings: you get a one-time link
+to pass on, and they choose a password ([details](docs/PLATFORM.md#email-and-password)). It needs no setting. Changing
+`ACCESS_KEY` on the hosted board discards them along with everything else saved there.
+
 What differs from the board on your computer: no loop runner, no `claude login`; the chat reads the repo through the
 GitHub API, and can search code only on a [connected computer](docs/PLATFORM.md#connecting-a-computer-to-the-hosted-board); and a conversation can reset, or an approval fail to arrive, when Vercel switches servers.
 

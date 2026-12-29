@@ -105,6 +105,22 @@ export function createSessions({ store, keys, userKey = () => '', now = Date.now
   const signOut = async (token) => { if (token) await store.del(sessionEntry(token)); };
   /** Everyone, or only one user's own sessions. */
   const signOutAll = async (userId) => { await store.count(entry(userId ? `epoch:${userId}` : 'epoch')); };
+  /** End one user's sessions except this one (they changed their password in it). */
+  async function signOutOthers(token, userId) {
+    if (!userId) throw new Error('Whose sessions?'); // never the board-wide sign-out by accident
+    const id = sessionEntry(token);
+    const mine = await store.count(entry(`epoch:${userId}`));
+    const [raw] = token ? await store.get([id]) : [null];
+    let r; try { r = JSON.parse(raw); } catch { return; }
+    const t = seconds();
+    if (r?.u?.id !== userId || t - r.c >= MAX_S) return;
+    await store.set(id, JSON.stringify({ ...r, ue: String(mine) }), Math.min(IDLE_S, r.c + MAX_S - t));
+  }
 
-  return { signIn, signInUser, check, signOut, signOutAll };
+  // Limits beside the access key's own (passwords.mjs): tries against a name in the current window, counted first.
+  const triesEntry = (name) => entry(`tries:${sha(name).toString('hex').slice(0, 32)}`);
+  const tried = (name) => store.count(triesEntry(name), WINDOW_S);
+  const forgive = (name) => store.del(triesEntry(name));
+
+  return { signIn, signInUser, check, signOut, signOutAll, signOutOthers, tried, forgive };
 }

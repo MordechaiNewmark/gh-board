@@ -534,7 +534,7 @@ The sign-in page then offers **Sign in with GitHub** to anyone with a GitHub acc
 `BLOCKED_GITHUB_LOGINS` (comma separated) shuts out particular accounts. The access key still signs in as the owner.
 
 The owner keeps the whole board. Everyone else is a member, with their own GitHub token (from the sign-in, scope
-`repo read:org`), OpenAI or Gemini keys, Anthropic API key and chats, stored under `.users/<GitHub id>` locally or in
+`repo read:org`), OpenAI or Gemini keys, Anthropic API key and chats, stored under `.users/<id>` locally or in
 their own encrypted database entry when hosted. A member never gets the owner's tokens, keys, Claude sign-in or AI
 Gateway, a local checkout, the delivery loop, remote access settings, or a custom provider address. Members may only call
 the routes listed in `users.mjs`.
@@ -564,13 +564,48 @@ email), put in your board's address and a support email of the account that owns
 compares redirect addresses exactly: `<address>/auth/google/callback`, including the port. Vercel preview addresses are
 not covered. Firebase refuses `127.0.0.1`, so a sign-in started there continues on `localhost`.
 
+### Email and password
+
+The owner can also add people by email, with no GitHub or Google account involved (`passwords.mjs`). It needs no
+setting: it is there wherever the board asks for a key and has somewhere to keep users, which is `ACCESS_KEY` set on
+your own computer (a file, `.password-users.json`, in the data folder) or a connected database when hosted.
+
+- **Nobody signs themself up.** In Settings the owner enters an email and gets a link to pass on; the board sends no
+  mail. The link works once, for 72 hours, and lets that person choose a password (12 to 200 characters, nothing else
+  demanded). Opening the link does not use it up; a newer link, turning the person off, or removing them kills it.
+  The same button makes a reset link: the old password works until the new link is used.
+- **They are members**, known as `p-<random id>`, with their own keys, GitHub token (added in the app) and chats.
+  Nothing is matched by email: the same address signing in with Google is someone else, and an address that matches
+  the owner's makes nobody the owner.
+- **The owner's own email login** is the one exception: set under your own name in Settings while signed in as the
+  owner, it opens the whole board like the access key. It is told apart by its stored record, read on every request,
+  which only that Settings action writes. The access key keeps working whatever happens to it.
+- **Turning off or removing** someone ends their sessions at once: every request of a password session looks up the
+  stored record, and if it is missing, turned off, or cannot be read (the database is down, the file is damaged), the
+  request is refused. Removing also deletes their saved accounts, keys, chats and paired computer, and nothing else.
+- **What is stored**: a scrypt hash of each password (N=32768, r=8, p=3, random salt, parameters kept with it) and
+  the SHA-256 of each link, never the password or the link. Hosted, every entry is sealed like the vault's.
+- **Limits**: 10 tries per address and 20 per account in 15 minutes, counted before the password is looked at and
+  for any email typed, so a refusal says nothing about who exists; every failure reads "Wrong email or password."
+  An address over its own limit stops counting against the account, so one address cannot lock a person out. Several
+  addresses together can, for up to 15 minutes at a time, and only for new sign-ins: open sessions go on, and the
+  owner's access key has a count of its own. In return, guesses at one account stay under 2,000 a day however many
+  addresses take part. Changing your own password asks for the current one, 10 tries in 15 minutes.
+- **Changing `ACCESS_KEY` on the hosted board discards password users** along with everything else saved there: their
+  records are sealed with a key derived from it, so afterwards nobody exists, nobody can sign in with a password, and
+  the people have to be added again (their saved keys and chats are unreadable too). On your own computer the file is
+  not sealed and changing the key changes nothing for them. To start over there, delete `.password-users.json`.
+- The sign-in forms are accepted only from the board's own pages (the browser's `Origin`, or `Sec-Fetch-Site:
+  same-origin`), so another site cannot sign a visitor in to an account of its choosing.
+
 ## Sign-in sessions
 
 Wherever a key is required (hosted, `ACCESS_KEY` set, or a remote tunnel request), the key is exchanged for a random
 session token in an HttpOnly cookie (`session.mjs`). Only its hash is stored: in the database when hosted (sign-in
 needs one), in `.sessions.json` locally. A session ends after 12 hours without use (automatic refreshes do not count),
-7 days after sign-in, on Sign out or Sign out everywhere (Settings), or when its key changes. Ten sign-in attempts from
-one address lock it out for 15 minutes. `?key=` links work only on the local board, for the tunnel.
+7 days after sign-in, on Sign out or Sign out everywhere (Settings), or when its key changes. A password user's sessions
+also end when they are turned off or removed, and all but the one in use when they change their password or use a new
+link. Ten sign-in attempts from one address lock it out for 15 minutes. `?key=` links work only on the local board, for the tunnel.
 
 ## Security notes
 

@@ -66,6 +66,13 @@ export function vaultConversations(vault, user, { max = 1000 } = {}) {
   const del = async (id) => { vault.needDb(); await vault.command(['DEL', row(id)]); await vault.command(['HDEL', INDEX, id]); };
   return {
     list, del,
+    /** Every chat of this user (they were removed). The ids come from the index, so an entry that cannot be opened goes too. */
+    clear: async () => {
+      vault.needDb();
+      const ids = ((await vault.command(['HKEYS', INDEX])) || []).filter((id) => /^[A-Za-z0-9-]{8,64}$/.test(id));
+      for (let i = 0; i < ids.length; i += 50) await vault.command(['DEL', ...ids.slice(i, i + 50).map(row)]);
+      await vault.command(['DEL', INDEX]);
+    },
     get: async (id) => { if (!vault.configured) return null; const v = await vault.command(['GET', row(id)]); return v ? vault.open(v) : null; },
     put: async (r) => {
       vault.needDb();
@@ -196,6 +203,8 @@ export function createConversations({ now = Date.now, everyMs = 3000 } = {}) {
       return metaOf({ ...r, title: t });
     },
     async remove(store, owner, id) { await live.get(`${owner}:${checkId(id)}`)?.drop(); await store.del(id); return { ok: true }; },
+    /** Stop saving the chats of someone who was removed: a reply still arriving must not write them back. */
+    async forget(owner) { for (const [k, r] of [...live]) if (k.startsWith(`${owner}:`)) await r.drop(); },
     approved(owner, approvalId, ok) { for (const [k, r] of live) if (k.startsWith(`${owner}:`)) r.approve(approvalId, ok); },
   };
 }

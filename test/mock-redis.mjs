@@ -3,7 +3,7 @@ import http from 'node:http';
 
 export async function startRedis() {
   const token = 'db-token-MOCK-0123456789';
-  const rows = new Map(); let commands = 0; let skew = 0;
+  const rows = new Map(); let commands = 0; let skew = 0; let down = false;
   const now = () => Date.now() + skew;
   const live = (k) => { const r = rows.get(k); if (r?.x && r.x <= now()) { rows.delete(k); return undefined; } return r; };
   const val = (k) => live(k)?.v ?? null;
@@ -21,8 +21,11 @@ export async function startRedis() {
       case 'RPOP': { const r = live(k); const v = r?.v.pop() ?? null; if (r && !r.v.length) rows.delete(k); return v; }
       case 'HSET': { const r = live(k) || { v: new Map(), x: 0 }; r.v.set(a[0], a[1]); rows.set(k, r); return 1; }
       case 'HVALS': return [...(live(k)?.v.values() || [])];
+      case 'HKEYS': return [...(live(k)?.v.keys() || [])];
+      case 'HMGET': return a.map((f) => live(k)?.v.get(f) ?? null);
+      case 'HGETALL': return [...(live(k)?.v || [])].flat(); // field, value, field, value: as the REST API answers
       case 'HLEN': return live(k)?.v.size || 0;
-      case 'HDEL': return Number(live(k)?.v.delete(a[0]) || 0);
+      case 'HDEL': return a.filter((f) => live(k)?.v.delete(f)).length;
       default: throw new Error(`mock-redis: ${cmd}`);
     }
   };
@@ -30,12 +33,15 @@ export async function startRedis() {
     let text = ''; for await (const c of req) text += c;
     if (req.headers.authorization !== `Bearer ${token}`) { res.writeHead(401); return res.end('{}'); }
     commands += 1;
+    if (down) { res.writeHead(500); return res.end('{}'); }
     try { res.end(JSON.stringify({ result: run(JSON.parse(text)) })); } catch (e) { res.writeHead(500); res.end(JSON.stringify({ error: String(e.message) })); }
   });
   await new Promise((r) => server.listen(0, '127.0.0.1', r));
   return {
     url: `http://127.0.0.1:${server.address().port}`, token,
     commands: () => commands, advance: (ms) => { skew += ms; },
+    fail: (on) => { down = on; }, // every command is refused, as when the database is unreachable
+    raw: () => rows,
     dump: () => JSON.stringify([...rows].map(([k, r]) => [k, r.v instanceof Map ? [...r.v] : r.v])),
     close: () => new Promise((r) => { server.closeAllConnections(); server.close(r); }),
   };

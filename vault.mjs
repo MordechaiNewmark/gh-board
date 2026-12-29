@@ -44,5 +44,7 @@ export function createVault(secret, env = process.env) {
     /** The stored entry as sealed text, or ''. */
     read: async (user) => (configured ? String((await command(['GET', user ? `${ENTRY}:u:${user}` : ENTRY])) || '') : ''),
     write: async (sealed, user) => { needDb(); await command(['SET', user ? `${ENTRY}:u:${user}` : ENTRY, sealed]); },
+    /** Delete one member's entry (they were removed). Never the owner's. */
+    forget: async (user) => { needDb(); if (!user) throw new Error('Whose entry?'); await command(['DEL', `${ENTRY}:u:${user}`]); },
   };
 }
