@@ -1,26 +1,26 @@
 import { useAui, useAuiState } from "@assistant-ui/react";
 import { useChatRepo } from "./runtime";
 
-/* Starting points for a whole-repo analysis. The title is what the user sees; the prompt is what Claude gets. */
+/* Starting points for a whole-repo analysis. The title (or the short one) is what the user sees; the prompt is what Claude gets. */
 export const ANALYSES = [
   {
-    title: "Plan a feature into loop-ready tasks",
+    title: "Plan a feature into loop-ready tasks", short: "Plan a feature",
     prompt: "I want to plan a feature. Ask me what it should do and what done means, read the code and specs it touches, then propose an epic with tasks the delivery loop can run (module, size, depends-on, executable acceptance criteria) and submit them with create_issues for my approval.",
   },
   {
-    title: "Audit this repo and propose a backlog",
+    title: "Audit this repo and propose a backlog", short: "Audit the repo",
     prompt: "Audit this repo end to end: sync it, survey the structure, architecture, README/specs, tests, config and CI, and look for bugs, risks and gaps. Summarize your findings with path:line evidence, then propose a backlog of epics and loop-ready tasks and submit it with create_issues for my approval.",
   },
   {
-    title: "Check which issues are ready for the loop",
+    title: "Check which issues are ready for the loop", short: "Check issues",
     prompt: "Run check_issues on this repo and tell me which open issues the delivery loop cannot run yet and why. Propose the fixes (acceptance criteria as commands, size, module, dependencies) and apply them with update_issue after I approve.",
   },
   {
-    title: "Find TODOs and turn them into issues",
+    title: "Find TODOs and turn them into issues", short: "Find TODOs",
     prompt: "Sync the repo and find every TODO, FIXME, HACK and XXX, plus skipped or disabled tests. Read the surrounding code for each, group related ones, drop the trivial ones, and propose issues (with path:line and the snippet) via create_issues for my approval. Skip anything an open issue already covers.",
   },
   {
-    title: "Compare README/specs to the code and file gaps",
+    title: "Compare README/specs to the code and file gaps", short: "Compare docs to code",
     prompt: "Sync the repo, read the README and any docs/specs, and compare what they promise with what the code actually does. List each gap (documented but missing, implemented but undocumented, or contradicting) with evidence from both sides, then propose issues for the gaps via create_issues for my approval.",
   },
 ];

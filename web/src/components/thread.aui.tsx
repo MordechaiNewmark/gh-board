@@ -120,7 +120,7 @@ const reasoningDuration = (timing: ThreadGroupPart["timing"]) =>
  * tool group; without it they render like any other tool call.
  * `ComposerPlus` replaces the attach button at the start of the message box
  * (a menu that also attaches), `ComposerFooter` renders directly under the
- * box, and `Starters` under that while the chat is new and nothing is typed.
+ * box, and `Starters` under that while the chat is new.
  */
 export type ThreadComponents = {
   AssistantMessage?: ComponentType | undefined;
@@ -242,7 +242,7 @@ const ThreadRoot: FC<{ isEmpty: boolean; autoFocus: boolean }> = ({
       style={{
         ["--thread-max-width" as string]: "46rem",
         ["--composer-bg" as string]: "var(--color-background)",
-        ["--composer-radius" as string]: "14px",
+        ["--composer-radius" as string]: "18px",
       }}
     >
       <ThreadPrimitive.Viewport
@@ -286,7 +286,8 @@ const ThreadRoot: FC<{ isEmpty: boolean; autoFocus: boolean }> = ({
             <ThreadFollowupSuggestions />
             <Composer autoFocus={autoFocus} />
             {ComposerFooter && <ComposerFooter />}
-            <AuiIf condition={(s) => isNewChatView(s) && s.composer.isEmpty}>
+            {/* Kept while typing: the box is centred, and would jump if this went away. */}
+            <AuiIf condition={isNewChatView}>
               {Starters ? <Starters /> : <ThreadSuggestions />}
             </AuiIf>
           </ThreadPrimitive.ViewportFooter>
@@ -562,17 +563,17 @@ const Composer: FC<{ autoFocus: boolean }> = ({ autoFocus }) => {
           className="border-foreground/[0.13] focus-within:border-foreground/25 data-[dragging=true]:border-ring flex w-full cursor-text flex-col rounded-(--composer-radius) border bg-(--composer-bg) shadow-[0_2px_10px_rgb(0_0_0/0.05)] transition-[border-color] data-[dragging=true]:border-dashed data-[dragging=true]:bg-[color-mix(in_oklab,var(--color-accent)_50%,var(--color-background))] dark:shadow-none motion-reduce:transition-none"
         >
           <div className="px-2 pt-2 has-[.aui-composer-attachments:empty]:hidden"><ComposerAttachments /></div>
-          {/* One slim row that grows with the text: add, the message, send or stop. */}
-          <div className="aui-composer-action-wrapper flex items-end gap-1 p-1.5">
+          {/* The message, roomy and growing with the text, over a row with add on the left and send or stop on the right. */}
+          <ComposerPrimitive.Input
+            placeholder={isNew ? "Describe what you want to plan" : "Reply"}
+            className={cn("aui-composer-input caret-primary placeholder:text-muted-foreground/80 max-h-60 w-full resize-none bg-transparent px-4 pb-1 pt-3.5 text-[15px] leading-6 outline-none", isNew ? "min-h-[4.75rem]" : "min-h-11")}
+            rows={1}
+            autoFocus={autoFocus}
+            enterKeyHint="send"
+            aria-label="Message input"
+          />
+          <div className="aui-composer-action-wrapper flex items-center justify-between gap-1 px-2 pb-2">
             {ComposerPlus ? <ComposerPlus /> : <ComposerAddAttachment />}
-            <ComposerPrimitive.Input
-              placeholder={isNew ? "Describe what you want to plan" : "Reply"}
-              className="aui-composer-input caret-primary placeholder:text-muted-foreground/80 max-h-48 min-h-8 min-w-0 flex-1 resize-none bg-transparent px-1.5 py-1 text-[15px] leading-6 outline-none"
-              rows={1}
-              autoFocus={autoFocus}
-              enterKeyHint="send"
-              aria-label="Message input"
-            />
             <ComposerAction />
           </div>
         </div>

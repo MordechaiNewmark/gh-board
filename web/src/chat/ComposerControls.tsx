@@ -1,11 +1,14 @@
-import { createContext, useContext, useRef } from "react";
+import { createContext, useContext, useMemo, useRef } from "react";
 import { ComposerPrimitive, useAuiState } from "@assistant-ui/react";
-import { ChevronDownIcon, PaperclipIcon, PlusIcon, ScanSearchIcon, ZapIcon } from "lucide-react";
+import { CheckIcon, ChevronDownIcon, FolderGit2Icon, LockIcon, PaperclipIcon, PlusIcon, ScanSearchIcon, ZapIcon } from "lucide-react";
 import { Menu, MenuChoice, MenuItem, MenuLabel, MenuSeparator } from "@/components/menu";
-import type { Auth, RepoAccount } from "@/lib/api";
+import { Skeleton } from "@/components/ui/skeleton";
+import type { Auth, Repo, RepoAccount } from "@/lib/api";
+import { ago } from "@/lib/loop";
 import { cn } from "@/lib/utils";
 import { useProviders, useSelection } from "@/settings/providers";
 import { ANALYSES, useAnalyze } from "./Analyze";
+import { useConversations } from "./conversations";
 import { GITHUB, parseLogin, resolveTarget } from "./login";
 import { ProviderNotice, ProviderPicker } from "./ProviderPicker";
 
@@ -19,7 +22,10 @@ type Controls = {
   openSettings: () => void;
   openSignIn: (request: { target: string; error?: string }) => void;
   openGitHub: () => void;
-  pickRepo: () => void;
+  pickRepo: () => void; // opens the picker
+  chooseRepo: (repo: string) => void;
+  repos: Repo[];
+  reposLoading: boolean;
 };
 
 /* The thread's composer slots take no props, so the app's chat state reaches them through here. */
@@ -71,12 +77,12 @@ export function ComposerPlus() {
   );
 }
 
-/* The empty chat, above the message box: a short greeting and the repository, which is chosen here. */
+/* The empty chat, above the message box: a short greeting, and for the chosen repository a few ways to begin. */
 export function ChatWelcome() {
   const { pickRepo } = useControls();
-  const { repo } = useAnalyze();
+  const { repo, disabled, run } = useAnalyze();
   return (
-    <div className="mb-6 flex flex-col items-center gap-1.5 px-2 text-center">
+    <div className="mb-5 flex flex-col items-center gap-1.5 px-2 text-center">
       <h2 className="fade-in slide-in-from-bottom-1 animate-in fill-mode-both text-[26px] font-medium leading-tight tracking-tight duration-200 motion-reduce:animate-none">What should we build?</h2>
       <p className="flex max-w-full flex-wrap items-center justify-center gap-x-0.5 text-sm text-muted-foreground">
         {repo && <span>Planning for</span>}
@@ -84,24 +90,61 @@ export function ChatWelcome() {
           <span className="truncate">{repo || "Choose a repository"}</span><ChevronDownIcon aria-hidden className="size-3.5 shrink-0 text-muted-foreground" />
         </button>
       </p>
+      {/* Holds its place until a repository is chosen, so choosing one moves nothing. */}
+      <ul aria-label="Starting points" className={cn("mt-2.5 flex flex-wrap justify-center gap-1.5", !repo && "invisible")}>
+        {ANALYSES.slice(0, 4).map((a) => (
+          <li key={a.title}>
+            <button type="button" disabled={disabled} title={a.title} onClick={() => run(a.prompt)}
+              className="h-7 rounded-full border px-3 text-[13px] text-muted-foreground outline-none transition-colors hover:bg-accent hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/60 disabled:pointer-events-none disabled:opacity-50 pointer-coarse:h-11 pointer-coarse:px-4">{a.short}</button>
+          </li>
+        ))}
+      </ul>
     </div>
   );
 }
 
-/* The empty chat, under the message box: a few quiet ways to begin. */
+const SHOWN = 6;
+/* The empty chat, under the message box: the repositories to start from. Those of the latest chats come first, then the
+   ones that changed last on GitHub. */
 export function ChatStarters() {
-  const { disabled, run } = useAnalyze();
+  const { repos, reposLoading, chooseRepo, pickRepo } = useControls();
+  const { repo } = useAnalyze();
+  const { list } = useConversations();
+  const rows = useMemo(() => {
+    const known = new Map(repos.map((r) => [r.name.toLowerCase(), r]));
+    const last = new Map<string, number>(); // the list is newest first
+    for (const c of list) if (c.repo && !last.has(c.repo.toLowerCase())) last.set(c.repo.toLowerCase(), c.updatedAt);
+    const names = new Map<string, string>();
+    for (const n of [...list.map((c) => c.repo), ...repos.map((r) => r.name)]) if (n && !names.has(n.toLowerCase())) names.set(n.toLowerCase(), n);
+    return [...names].slice(0, SHOWN).map(([key, n]) => ({ name: known.get(key)?.name ?? n, private: known.get(key)?.private, at: last.get(key) }));
+  }, [repos, list]);
+  if (!rows.length && !reposLoading) return null;
   return (
-    <ul aria-label="Starting points" className="mx-auto flex w-full max-w-xl flex-col">
-      {ANALYSES.slice(0, 4).map((a) => (
-        <li key={a.title} className="border-b border-border/70 last:border-0">
-          <button type="button" disabled={disabled} onClick={() => run(a.prompt)}
-            className="flex min-h-10 w-full items-center rounded-lg px-2.5 text-start text-sm text-muted-foreground outline-none transition-colors hover:bg-accent/70 hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/60 disabled:pointer-events-none disabled:opacity-50 motion-reduce:transition-none pointer-coarse:min-h-11">
-            {a.title}
-          </button>
-        </li>
-      ))}
-    </ul>
+    <section aria-label="Repositories to start from" className="mt-3 w-full">
+      <div className="flex items-center justify-between px-2.5 pb-1">
+        <h3 className="text-xs font-medium text-muted-foreground">Your repositories</h3>
+        <button type="button" onClick={pickRepo} className={cn(QUIET, "-mr-1.5 text-xs text-muted-foreground")}>See all</button>
+      </div>
+      {!rows.length ? <div aria-hidden className="flex flex-col gap-2 px-2.5 py-1">{[52, 40, 60].map((w) => <Skeleton key={w} className="h-5" style={{ width: `${w}%` }} />)}</div> : (
+        <ul className="grid gap-x-2 @[36rem]:grid-cols-2">
+          {rows.map((r) => {
+            const [owner, name] = r.name.split("/"); const on = r.name.toLowerCase() === repo.toLowerCase();
+            return (
+              <li key={r.name} className="min-w-0">
+                <button type="button" aria-pressed={on} title={r.name} onClick={() => chooseRepo(r.name)}
+                  className={cn("flex h-10 w-full items-center gap-2.5 rounded-lg px-2.5 text-start text-sm outline-none transition-colors hover:bg-accent focus-visible:ring-2 focus-visible:ring-ring/60 pointer-coarse:h-12", on && "bg-accent")}>
+                  <FolderGit2Icon aria-hidden className="size-4 shrink-0 text-muted-foreground" />
+                  <span className="min-w-0 truncate">{name}</span>
+                  <span className="min-w-0 shrink-[3] truncate text-xs text-muted-foreground">{owner}</span>
+                  {r.private && <LockIcon role="img" aria-label="Private" className="size-3 shrink-0 text-muted-foreground" />}
+                  <span className="ml-auto shrink-0 pl-2 text-xs text-muted-foreground">{on ? <CheckIcon role="img" aria-label="Chosen" className="size-4" /> : r.at ? <><span className="sr-only">last chat </span>{ago(new Date(r.at).toISOString())}</> : null}</span>
+                </button>
+              </li>
+            );
+          })}
+        </ul>
+      )}
+    </section>
   );
 }
 

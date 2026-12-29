@@ -338,6 +338,9 @@ export default function App() {
     return <Board columns={current.columns} prefix={current.prefix} issues={shown} filtered={filtered} onOpen={(n) => setTarget({ number: n })} onMove={move} onNew={(column) => newIssue({ column })} />;
   };
 
+  const boardSeen = useRef(false);
+  if (!chat) boardSeen.current = true;
+
   /* Start of every header: the drawer on a phone, and the way back when the sidebar is collapsed. */
   const headStart = (
     <>
@@ -395,13 +398,14 @@ export default function App() {
               <IconButton label="Collapse sidebar" className="hidden md:flex" onClick={() => showNav(false)}><PanelLeftIcon /></IconButton>
               <span className="min-w-0 flex-1 truncate px-1 text-[13px] font-semibold tracking-tight text-foreground/80">gh-board</span>
               {/* Chat or Board: the one switch for what the main area shows. */}
-              <div role="group" aria-label="Show" data-tour="modes" className="hidden h-7 w-[70px] shrink-0 grid-cols-2 rounded-lg bg-accent p-0.5 md:grid">
+              <div role="group" aria-label="Show" data-tour="modes" className="relative hidden h-7 w-[70px] shrink-0 grid-cols-2 rounded-lg bg-accent p-0.5 md:grid">
+                <span aria-hidden className={cn("absolute inset-y-0.5 left-0.5 w-[33px] rounded-md bg-background shadow-xs transition-transform duration-200 ease-out", !chat && "translate-x-full")} />
                 {([["chat", "Chat", MessageSquareIcon, "0"], ["board", inboxCount ? `Board, ${inboxCount} waiting in the inbox` : "Board", KanbanIcon, "1"]] as const).map(([id, label, Icon, key]) => {
                   const on = (id === "chat") === chat;
                   return (
                     <Tip key={id} text={`${label} (${key})`}>
                       <button type="button" aria-label={label} aria-pressed={on} aria-keyshortcuts={key} onClick={() => (id === "chat" ? goChat() : goBoard())}
-                        className={cn("relative flex items-center justify-center rounded-md outline-none transition-colors focus-visible:ring-2 focus-visible:ring-ring/60", on ? "bg-background text-foreground shadow-xs" : "text-muted-foreground hover:text-foreground")}>
+                        className={cn("relative flex items-center justify-center rounded-md outline-none transition-colors focus-visible:ring-2 focus-visible:ring-ring/60", on ? "text-foreground" : "text-muted-foreground hover:text-foreground")}>
                         <Icon aria-hidden className="size-4" />
                         {id === "board" && inboxCount > 0 && <span aria-hidden className="absolute right-1 top-0.5 size-1.5 rounded-full bg-live" />}
                       </button>
@@ -415,16 +419,17 @@ export default function App() {
               <NavRow icon={SquarePenIcon} data-tour="sessions" onClick={() => startChat(repo)}>New chat</NavRow>
               <NavRow icon={SearchIcon} aria-keyshortcuts="Control+K" onClick={() => { setDrawer(false); setPalette("chats"); }}>Search</NavRow>
             </div>
-            {!chat && (
-              <div role="group" aria-label="Board views" className="mt-3 hidden shrink-0 flex-col gap-0.5 px-2 md:flex">
+            {/* Folds open and shut, so the chats below glide instead of jumping. */}
+            <div inert={chat} aria-hidden={chat || undefined} className={cn("hidden shrink-0 transition-[grid-template-rows,margin,opacity] duration-200 ease-out md:grid", chat ? "mt-0 grid-rows-[0fr] opacity-0" : "mt-3 grid-rows-[1fr] opacity-100")}>
+              <div role="group" aria-label="Board views" className="flex min-h-0 flex-col gap-0.5 overflow-hidden px-2">
                 {BOARD_VIEWS.map((v, i) => (
-                  <NavRow key={v.id} icon={v.icon} on={boardView === v.id} aria-keyshortcuts={String(i + 1)} data-tour={v.id === "inbox" ? "inbox" : undefined} onClick={() => goBoard(v.id)}
+                  <NavRow key={v.id} icon={v.icon} on={boardView === v.id} aria-keyshortcuts={String(i + 1)} data-tour={v.id === "inbox" && !chat ? "inbox" : undefined} onClick={() => goBoard(v.id)}
                     end={v.id === "inbox" && inboxCount > 0 ? <span className="shrink-0 pr-1 text-xs tabular-nums text-muted-foreground"><span className="sr-only">, </span>{inboxCount}<span className="sr-only"> waiting</span></span> : undefined}>
                     {v.label}
                   </NavRow>
                 ))}
               </div>
-            )}
+            </div>
             <ChatList chatting={chat} onChat={(c) => openChat(c.id, c.repo)} onToast={toast} />
             <div className="flex h-11 shrink-0 items-center gap-1 border-t px-2 pointer-coarse:h-14">
               <Menu label="Account and settings" side="top" trigger={
@@ -464,7 +469,8 @@ export default function App() {
               {!chat && boardTools}
             </div>
             {!chat && refreshFailed}
-            <div className="min-h-0 flex-1 pt-3">{!chat && body()}</div>
+            {/* Stays loaded behind the chat once opened, so coming back is instant. The side panel shows its own. */}
+            <div key={view} className="view-in min-h-0 flex-1 pt-3">{(!chat || (boardSeen.current && !paneled)) && body()}</div>
           </main>
 
           <section id="chat" data-tour="chat" aria-label="Chat" className={cn("min-h-0 min-w-0 flex-1 flex-col bg-background md:min-w-[22rem]", chat ? "flex" : "hidden")}>
@@ -485,8 +491,8 @@ export default function App() {
               <IconButton label="Side panel" tip={panelOpen ? "Close the side panel" : "Open the board beside the chat"} aria-pressed={panelOpen} aria-controls="side-panel" className="-mr-1.5 hidden md:flex" onClick={() => showPanel(!panelOpen)}><PanelRightIcon /></IconButton>
             </div>
             <AgentsBar onOpen={(name) => { setBoardRepo(repos.find((r) => r.name.toLowerCase() === name.toLowerCase())?.name ?? name); goBoard("board"); }} />
-            <div className="min-h-0 flex-1">
-              <ChatControlsContext.Provider value={{ auth, actor, autoApprove, setAutoApprove, changeActor, changeClaudeModel, openSettings: () => setSettingsOpen(true), openSignIn: setSignIn, openGitHub: () => { setSignIn(null); setAuthOpen(true); }, pickRepo: () => setPalette("repos") }}>
+            <div className="view-in min-h-0 flex-1">
+              <ChatControlsContext.Provider value={{ auth, actor, autoApprove, setAutoApprove, changeActor, changeClaudeModel, openSettings: () => setSettingsOpen(true), openSignIn: setSignIn, openGitHub: () => { setSignIn(null); setAuthOpen(true); }, pickRepo: () => setPalette("repos"), chooseRepo: pickRepo, repos, reposLoading }}>
                 {/* Every session stays mounted, so a hidden one keeps streaming. */}
                 {chats.list.map((s) => {
                   const on = s.key === chats.active;
@@ -506,7 +512,7 @@ export default function App() {
             <>
               <Splitter {...panel.handleProps} />
               {/* The board beside the chat. Views made for a wide page scroll sideways in here instead of squeezing. */}
-              <aside id="side-panel" aria-label="Board side panel" className="flex min-h-0 w-[min(var(--panel-w),calc(100%-22rem-var(--nav-now)))] shrink-0 flex-col bg-background" style={{ "--nav-now": navOpen ? "min(var(--nav-w), 40vw)" : "0px" } as CSSProperties}>
+              <aside id="side-panel" aria-label="Board side panel" className="view-in flex min-h-0 w-[min(var(--panel-w),calc(100%-22rem-var(--nav-now)))] shrink-0 flex-col bg-background" style={{ "--nav-now": navOpen ? "min(var(--nav-w), 40vw)" : "0px" } as CSSProperties}>
                 <div className="flex h-11 shrink-0 items-center gap-1 border-b px-2">
                   <div role="tablist" aria-label="Board views" className="scroll-thin flex min-w-0 flex-1 items-center gap-0.5 overflow-x-auto">
                     {BOARD_VIEWS.map((v) => (
