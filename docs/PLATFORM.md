@@ -562,7 +562,7 @@ To create the Google client, copy `firebase.example.json` to `firebase.json` (gi
 email), put in your board's address and a support email of the account that owns the project, and run
 `firebase deploy --only auth --project <project id>`. The support email is shown on Google's consent screen. Google
 compares redirect addresses exactly: `<address>/auth/google/callback`, including the port. Vercel preview addresses are
-not covered.
+not covered. Firebase refuses `127.0.0.1`, so a sign-in started there continues on `localhost`.
 
 ## Sign-in sessions
 

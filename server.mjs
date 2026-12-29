@@ -1133,6 +1133,8 @@ async function githubSignIn(req, res, url, secure) {
 async function googleSignIn(req, res, url, secure) {
   const redirect = `${secure ? 'https' : 'http'}://${req.headers.host}/auth/google/callback`;
   if (url.pathname === '/auth/google') {
+    // Firebase registers localhost but refuses 127.0.0.1, and Google compares the address exactly.
+    if (req.headers.host === `127.0.0.1:${PORT}`) { res.writeHead(302, { Location: `http://localhost:${PORT}/auth/google`, 'Cache-Control': 'no-store' }); return res.end(); }
     const { location, cookie } = await users.google.begin(redirect);
     res.writeHead(302, { 'Set-Cookie': googleCookie(cookie, secure), Location: location, 'Cache-Control': 'no-store' });
     return res.end();

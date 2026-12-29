@@ -14,7 +14,7 @@ import { createGoogle } from '../google.mjs';
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
 const PORT = 3951;
-const BASE = `http://127.0.0.1:${PORT}`;
+const BASE = `http://localhost:${PORT}`;
 const KEY = 'access-key-for-the-owner-0123456789';
 const OWNER_SUB = '109876543210987654321';
 // Two real-length ids that are the same number once they lose precision.
@@ -58,6 +58,11 @@ test('the sign-in page offers Google only, and asks for identity scopes with sta
   assert.ok(q.get('state').length >= 32 && q.get('nonce').length >= 32 && q.get('code_challenge').length === 43);
   assert.ok(!to.href.includes(CLIENT_SECRET));
   assert.match(setCookie(res, 'ghbg'), /; HttpOnly; SameSite=Lax; Path=\/auth\/google; Max-Age=600$/);
+});
+
+test('a sign-in started on 127.0.0.1 continues on localhost, the address Google knows', async () => {
+  const r = await fetch(`http://127.0.0.1:${PORT}/auth/google`, { redirect: 'manual' });
+  assert.deepEqual([r.status, r.headers.get('location'), r.headers.getSetCookie()], [302, `${BASE}/auth/google`, []]);
 });
 
 test('a wrong or missing state signs nobody in', async () => {
