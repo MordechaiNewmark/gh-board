@@ -9,7 +9,7 @@ const SEEN = "gh-board:agents-seen";
 const readSeen = (): Record<string, string> => { try { return JSON.parse(localStorage.getItem(SEEN) ?? "{}"); } catch { return {}; } };
 const LOOK = {
   blocked: { dot: "bg-amber-500", label: "needs you" },
-  working: { dot: "animate-pulse bg-brand motion-reduce:animate-none", label: "working" },
+  working: { dot: "animate-pulse bg-live motion-reduce:animate-none", label: "working" },
   done: { dot: "bg-success", label: "done" },
 };
 const ORDER = { blocked: 0, working: 1, done: 2 };
@@ -43,12 +43,12 @@ export function AgentsBar({ onOpen }: { onOpen: (repo: string) => void }) {
     onOpen(a.repo);
   };
   return (
-    <ul aria-label="Loop agents" className="scroll-thin flex max-h-28 shrink-0 flex-col overflow-y-auto border-b px-2 py-1 text-xs">
+    <ul aria-label="Loop agents" className="scroll-thin flex max-h-28 shrink-0 flex-col overflow-y-auto border-b px-2 py-1 text-[13px] md:px-3">
       {shown.map((a) => (
         <li key={a.repo}>
-          <button type="button" onClick={() => open(a)} title={a.problem || a.activity || a.repo} className="flex min-h-6 w-full items-center gap-1.5 rounded px-1 text-left hover:bg-accent pointer-coarse:min-h-10">
+          <button type="button" onClick={() => open(a)} title={a.problem || a.activity || a.repo} className="flex min-h-7 w-full items-center gap-2 rounded-lg px-1.5 text-left hover:bg-accent pointer-coarse:min-h-11">
             <span aria-hidden className={cn("size-2 shrink-0 rounded-full", LOOK[a.state].dot)} />
-            <span className="shrink-0 font-medium">{a.repo.split("/")[1]}</span>
+            <span className="shrink-0">{a.repo.split("/")[1]}</span>
             <span className="shrink-0 text-muted-foreground">{LOOK[a.state].label}</span>
             <span className="min-w-0 truncate text-muted-foreground">{a.state === "working" ? a.activity : a.problem}</span>
           </button>

@@ -8,7 +8,7 @@ import {
   type PendingAttachment,
   type ThreadMessageLike,
 } from "@assistant-ui/react";
-import { conversationList, readConversation, refreshConversations, type Conversation } from "./conversations";
+import { readConversation, refreshConversations, type Conversation } from "./conversations";
 
 /* Small keyed stores the tool cards subscribe to (approvals and generated files). */
 function createStore<T>() {
@@ -109,13 +109,11 @@ export async function openConversation(id: string) {
     show(restore(c), true);
   } finally { if (mine === opening && sessions.opening) emit({ opening: "" }); }
 }
-/** Picking a repo shows its latest chat, or a new one. */
-export async function showRepo(repo: string) {
+/** Choosing a repo: a chat with nothing sent takes it and keeps its text; a started chat keeps its own, so a new one begins. */
+export function chooseRepo(repo: string) {
   const now = activeSlot();
   if (now.repo === repo) return;
-  if (now.blank && !now.running && !now.repo) { now.repo = repo; return emit(); }
-  const latest = conversationList().find((c) => c.repo.toLowerCase() === repo.toLowerCase());
-  if (latest) return openConversation(latest.id);
+  if (now.blank && !now.running) { now.repo = repo; return emit(); }
   newChat(repo);
 }
 /** Stops what the chat is running and removes it from the open ones. */

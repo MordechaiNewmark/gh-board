@@ -7,20 +7,22 @@ export const tourDone = () => { try { return localStorage.getItem(KEY) === "1"; 
 /* Each step points at the real control (an element marked data-tour="…") and says what to do with it. A step whose control
    is not on screen (another layout, no repo chosen yet) is shown as a centered card instead. */
 type Step = { target?: string; title: string; body: string; action?: string };
+/* "a|b" means: point at a, or at b when a is not on screen. "menu" is the phone's button that opens the sidebar, where the
+   sidebar's own controls are; "modes" is the Chat / Board switch, for controls that only exist in Board mode ("board" is its phone counterpart, in the bottom bar). */
 const steps = (hosted: boolean): Step[] => [
   { title: "Welcome to gh-board", body: "A board over your GitHub issues, and a chat that turns plans into issues. Agents build from those issues and open pull requests; you decide what gets merged. This takes a minute, and you can try each control as we go." },
-  { target: "account", title: "1. Connect GitHub", body: "Your boards and the chat need a GitHub account.", action: "Click here to connect an account (or add another), then close that window to carry on." },
-  { target: "repos", title: "2. Add a repository", body: "The sidebar lists the repositories you work on under each GitHub account, with your chats under each one. Your first message in a repository clones it into your folder.", action: "Click here and choose a repository." },
-  { target: "composer|chat", title: "3. Plan in the chat", body: "Describe what you want. The chat reads the code and proposes issues. Nothing is written to GitHub until you approve it, unless you turn on Auto-approve.", action: "Type a request here, for example: “audit this repo and propose issues”." },
-  { target: "boardtype", title: "4. Two boards over the same issues", body: "The Board tab at the top of the sidebar shows the issues of the repository you are chatting about. Loop shows the delivery loop's own states (ready, claimed, in review, approved). Classic shows plain columns.", action: "Switch between them." },
+  { target: "account|menu", title: "1. Connect GitHub", body: "Your boards and the chat need a GitHub account. Accounts, Settings and this walkthrough are in the menu under your name, at the bottom of the sidebar.", action: "Open the menu and choose GitHub accounts, then close that window to carry on." },
+  { target: "repo", title: "2. Choose a repository", body: "Every chat is about one repository, shown beside its title. A chat keeps its repository once you send the first message, which also clones it into your folder.", action: "Click the repository name and choose one. Typing a full owner/name opens any repository." },
+  { target: "composer|chat", title: "3. Plan in the chat", body: "Describe what you want. The chat reads the code and proposes issues. Nothing is written to GitHub until you approve it, unless you turn on Auto-approve under the message box.", action: "Type a request here, for example: “audit this repo and propose issues”." },
+  { target: "boardtype|modes|board", title: "4. Two boards over the same issues", body: "Board, at the top of the sidebar, shows the issues of the repository you are chatting about. Loop shows the delivery loop's own states (ready, claimed, in review, approved). Classic shows plain columns.", action: "Switch to Board to see them." },
   hosted
-    ? { title: "5. Build on your computer", body: "This is the hosted board: use it to plan, review and manage issues. To let chat search the code on your computer, choose Connect a computer in the sidebar. To have agents write code, run gh-board there. Settings > Remote access there lets you reach it from your phone." }
-    : { target: "run", title: "5. Run the delivery loop", body: "Set up the repository once, then run a tick. Agents work on ready issues and open pull requests. Auto-start can do this for you when new work appears.", action: "Press Run one tick when you are ready." },
-  { target: "inbox", title: "6. Review and merge", body: "The Inbox, in the Board tab, lists what needs you: pull requests to merge, failed checks and questions. Read the evidence, then merge or ask for changes.", action: "Open it here. A number means something is waiting." },
-  { target: "sessions", title: "Work on several things at once", body: hosted
-    ? "The + next to a repository starts another chat there. Chats are saved, and up to four can run side by side."
-    : "The + next to a repository starts another chat there. Chats are saved, and up to four can run side by side. You can also ask one chat to send agents to several repositories; they are listed above the chat while they work.", action: "Click + to start one." },
-  { target: "settings", title: "Settings and help", body: "Models, providers, phone notifications, remote access and the folder for your repositories live in Settings. The ? button next to it brings this walkthrough back." },
+    ? { target: "computer", title: "5. Build on your computer", body: "This is the hosted board: use it to plan, review and manage issues. To let chat search the code on your computer, connect it with the computer button at the bottom of the sidebar. To have agents write code, run gh-board there. Settings > Remote access there lets you reach it from your phone." }
+    : { target: "run|modes|board", title: "5. Run the delivery loop", body: "On the board, set up the repository once, then start a tick from the Run menu. Agents work on ready issues and open pull requests. Auto-start can do this for you when new work appears.", action: "Open Board, then use the Run menu when you are ready." },
+  { target: "inbox|modes", title: "6. Review and merge", body: "The Inbox, one of the board's views, lists what needs you: pull requests to merge, failed checks and questions. Read the evidence, then merge or ask for changes.", action: "Open it here. A dot or a number means something is waiting." },
+  { target: "sessions|menu", title: "Work on several things at once", body: hosted
+    ? "New chat starts another chat in the current repository; choose another repository in it before you send. Chats are saved under Recents, and up to four can run side by side."
+    : "New chat starts another chat in the current repository; choose another repository in it before you send. Chats are saved under Recents, and up to four can run side by side. You can also ask one chat to send agents to several repositories; they are listed above the chat while they work.", action: "Click New chat to start one." },
+  { target: "account|menu", title: "Settings and help", body: "Models, providers, phone notifications, remote access and the folder for your repositories live in Settings, in the menu under your name. Walkthrough, in the same menu, brings this back." },
 ];
 
 const PAD = 6;
@@ -109,8 +111,8 @@ export function Tour({ open, hosted, onClose }: { open: boolean; hosted: boolean
     <div className="pointer-events-none fixed inset-0 z-[80]" data-testid="tour">
       {box ? (
         // The dimmed screen is this box's shadow, so the control stays clickable through the hole.
-        <div aria-hidden className="absolute rounded-lg ring-2 ring-brand transition-all duration-200 motion-reduce:transition-none" style={{ left: box.x - PAD, top: box.y - PAD, width: box.w + PAD * 2, height: box.h + PAD * 2, boxShadow: "0 0 0 9999px rgba(0,0,0,0.5)" }}>
-          <span className="absolute inset-0 animate-ping rounded-lg ring-2 ring-brand/60 motion-reduce:animate-none" />
+        <div aria-hidden className="absolute rounded-lg ring-2 ring-background transition-all duration-200 motion-reduce:transition-none" style={{ left: box.x - PAD, top: box.y - PAD, width: box.w + PAD * 2, height: box.h + PAD * 2, boxShadow: "0 0 0 9999px rgba(0,0,0,0.5)" }}>
+          <span className="absolute inset-0 animate-ping rounded-lg ring-2 ring-background/60 motion-reduce:animate-none" />
         </div>
       ) : <div aria-hidden className="absolute inset-0 bg-black/50" />}
       <div ref={card} role="region" aria-label="Walkthrough" aria-live="polite"
@@ -118,12 +120,12 @@ export function Tour({ open, hosted, onClose }: { open: boolean; hosted: boolean
         style={{ width: `min(${CARD_W}px, calc(100vw - 24px))`, ...(pos ? { left: pos.left, top: pos.top } : { left: "50%", top: "50%", transform: "translate(-50%, -50%)" }) }}>
         <h2 className="text-[15px] font-semibold leading-snug">{step.title}</h2>
         <p className="text-[13px] leading-relaxed text-muted-foreground">{step.body}</p>
-        {step.action && box && <p className="rounded-md bg-brand/10 px-2.5 py-1.5 text-[12.5px] font-medium text-foreground">{step.action}</p>}
+        {step.action && box && <p className="rounded-md bg-accent px-2.5 py-1.5 text-[12.5px] font-medium text-foreground">{step.action}</p>}
         <div className="mt-1 flex items-center gap-2">
           <span className="text-xs tabular-nums text-muted-foreground">{at + 1} of {all.length}</span>
           <Button variant="ghost" size="sm" className="ml-auto" onClick={close}>Skip</Button>
           {at > 0 && <Button variant="outline" size="sm" onClick={() => setAt(at - 1)}>Back</Button>}
-          <Button ref={next} size="sm" className="bg-brand text-brand-foreground hover:bg-brand/90" onClick={() => (last ? close() : setAt(at + 1))}>{last ? "Start using it" : "Next"}</Button>
+          <Button ref={next} size="sm" onClick={() => (last ? close() : setAt(at + 1))}>{last ? "Start using it" : "Next"}</Button>
         </div>
       </div>
     </div>
