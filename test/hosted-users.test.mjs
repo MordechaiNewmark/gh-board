@@ -13,8 +13,10 @@ import { createVault } from '../vault.mjs';
 
 const [mock, db] = [await startMock(), await startRedis()];
 // github.com and api.github.com in one: the "code" names which mock account signed in.
+let onUser = null; // runs while GitHub is asked whose the owner's new token is
 const github = http.createServer(async (req, res) => {
   let body = ''; for await (const c of req) body += c;
+  if (req.url === '/user' && req.headers.authorization === `Bearer ${TOK.alice2}`) await onUser?.();
   if (req.url === '/login/oauth/access_token') {
     const token = TOK[new URLSearchParams(body).get('code')];
     res.writeHead(200, { 'Content-Type': 'application/json' });
@@ -216,4 +218,45 @@ test('the owner signing in repairs a lost GitHub connection, saved over the newe
   const after = db.raw().get('gh-board:state').v;
   assert.ok((await signIn('bob')).session);
   assert.equal(db.raw().get('gh-board:state').v, after);
+});
+
+test('a save by another server while the owner signs in is not lost', async () => {
+  await vault.write(vault.seal({ accounts: { version: 1, accounts: [], overrides: {}, defaultLogin: '' } }));
+  mock.revoke(TOK.alice);
+  let calls = 0;
+  onUser = async () => {
+    calls += 1;
+    if (calls !== 2) return; // the first is the sign-in itself, the second is asked between reading the entry and writing it
+    const other = stored(); other.accounts.accounts = [{ login: 'bob', avatar: '', token: TOK.bob, source: 'token', addedAt: new Date().toISOString() }]; other.accounts.overrides = { 'acme/api': 'bob' };
+    await vault.write(vault.seal(other));
+  };
+  try {
+    assert.ok((await signIn('alice2')).session);
+    assert.ok(calls > 2, 'it started again from the newer state');
+    assert.deepEqual(stored().accounts.accounts.map((a) => a.login), ['bob', 'alice']);
+    assert.deepEqual(stored().accounts.overrides, { 'acme/api': 'bob' });
+  } finally { onUser = null; mock.restore(TOK.alice); }
+});
+
+test('an entry sealed with another ACCESS_KEY survives the owner signing in, and the unused token is taken back', async () => {
+  const foreign = createVault('some-other-access-key-0123456789', { KV_REST_API_URL: db.url, KV_REST_API_TOKEN: db.token });
+  const sealed = foreign.seal({ accounts: { accounts: [{ login: 'bob', token: TOK.bob, source: 'token' }] } });
+  const was = db.raw().get('gh-board:state').v;
+  await vault.write(sealed);
+  mock.revoke(TOK.alice);
+  const taken = mock.revocations.filter((t) => t === TOK.alice2).length;
+  try {
+    assert.ok((await signIn('alice2')).session);
+    assert.equal(db.raw().get('gh-board:state').v, sealed);
+    assert.equal(mock.revocations.filter((t) => t === TOK.alice2).length, taken + 1);
+  } finally { mock.restore(TOK.alice); await vault.write(was); }
+});
+
+test('removing someone takes back the token their sign-in gave the board', async () => {
+  assert.equal((await send('/api/users/github/add', { cookie: owner, body: { login: 'erin' } })).status, 200);
+  assert.ok((await signIn('erin')).session);
+  const taken = mock.revocations.filter((t) => t === TOK.erin).length;
+  assert.equal((await send('/api/users/github/remove', { cookie: owner, body: { id: 5 } })).status, 200);
+  assert.equal(mock.revocations.filter((t) => t === TOK.erin).length, taken + 1);
+  assert.equal(stored(5), null);
 });

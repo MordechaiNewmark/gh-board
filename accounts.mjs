@@ -77,7 +77,7 @@ export function createAccounts({ dir, apiBase = 'https://api.github.com', envTok
     for (const t of tokens()) if (t.length >= 8) s = s.split(t).join('***');
     return s;
   }
-  function raw(token, path, { method = 'GET', body } = {}) {
+  function raw(token, path, { method = 'GET', body, timeout } = {}) {
     return fetchImpl(`${apiBase}${path}`, {
       method,
       headers: {
@@ -88,11 +88,12 @@ export function createAccounts({ dir, apiBase = 'https://api.github.com', envTok
         ...(body ? { 'Content-Type': 'application/json' } : {}),
       },
       body: body ? JSON.stringify(body) : undefined,
+      ...(timeout && { signal: AbortSignal.timeout(timeout) }),
     });
   }
   async function whoami(token) {
     let res;
-    try { res = await raw(token, '/user'); } catch (e) { throw Object.assign(new Error(`Could not reach GitHub: ${scrub(e.message || e)}`), { network: true }); }
+    try { res = await raw(token, '/user', { timeout: 10000 }); } catch (e) { throw Object.assign(new Error(`Could not reach GitHub: ${scrub(e.message || e)}`), { network: true }); }
     if (!res.ok) throw Object.assign(new Error(`GitHub ${res.status}`), { status: res.status });
     const u = await res.json();
     if (!u?.login) throw new Error('GitHub did not return a login for that token.');

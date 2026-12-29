@@ -4,6 +4,7 @@
 import { createCipheriv, createDecipheriv, randomBytes, scryptSync } from 'node:crypto';
 
 const ENTRY = 'gh-board:state';
+const SWAP = "if (redis.call('GET', KEYS[1]) or '') == ARGV[1] then redis.call('SET', KEYS[1], ARGV[2]) return 1 end return 0";
 
 export function createVault(secret, env = process.env) {
   const url = String(env.KV_REST_API_URL || env.UPSTASH_REDIS_REST_URL || '').replace(/\/+$/, '');
@@ -44,6 +45,8 @@ export function createVault(secret, env = process.env) {
     /** The stored entry as sealed text, or ''. */
     read: async (user) => (configured ? String((await command(['GET', user ? `${ENTRY}:u:${user}` : ENTRY])) || '') : ''),
     write: async (sealed, user) => { needDb(); await command(['SET', user ? `${ENTRY}:u:${user}` : ENTRY, sealed]); },
+    /** Write the owner's entry only if it still is `before` ('' = there is none). False when another server changed it meanwhile. */
+    swap: async (sealed, before) => { needDb(); return Number(await command(['EVAL', SWAP, '1', ENTRY, before, sealed])) === 1; },
     /** Delete one member's entry (they were removed). Never the owner's. */
     forget: async (user) => { needDb(); if (!user) throw new Error('Whose entry?'); await command(['DEL', `${ENTRY}:u:${user}`]); },
   };

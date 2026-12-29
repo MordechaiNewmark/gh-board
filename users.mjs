@@ -85,6 +85,7 @@ export function createUsers({ env = process.env, dataDir, apiBase, readOnly = fa
   const secret = String(env.GITHUB_CLIENT_SECRET || '').trim();
   delete env.GITHUB_CLIENT_SECRET; // no child process gets it
   const owner = String(env.OWNER_GITHUB_LOGIN || '').trim().toLowerCase();
+  const ownerId = String(env.OWNER_GITHUB_ID || '').trim(); // the owner's numeric id: a username can be given up and taken by someone else
   const blocked = new Set(String(env.BLOCKED_GITHUB_LOGINS || '').split(',').map((s) => s.trim().toLowerCase()).filter(Boolean));
   const site = String(env.GITHUB_OAUTH_URL || 'https://github.com').replace(/\/+$/, '');
   /** The settings GitHub sign-in still lacks, by name. */
@@ -122,7 +123,7 @@ export function createUsers({ env = process.env, dataDir, apiBase, readOnly = fa
   // Nothing here makes a password user the owner, whatever their email says: the one owner record is told apart by its
   // stored entry, which the handler reads on every request (passwords.mjs).
   const isOwnerLogin = (login) => !!owner && typeof login === 'string' && login.toLowerCase() === owner;
-  const isOwner = (user) => (isPasswordUser(user) ? false : isGoogleUser(user) ? google.isOwner(user) : isGithubId(user?.id) && isOwnerLogin(user.login));
+  const isOwner = (user) => (isPasswordUser(user) ? false : isGoogleUser(user) ? google.isOwner(user) : isGithubId(user?.id) && !!owner && (ownerId ? String(user.id) === ownerId : isOwnerLogin(user.login)));
   // A password user is shut out by turning them off in Settings, not by a list here.
   const isBlocked = (user) => (isPasswordUser(user) ? false : isGoogleUser(user) ? google.isBlocked(user) : !isOwner(user) && blocked.has(String(user?.login).toLowerCase()));
   /** What a user's sessions depend on: '' (nobody's are valid) once their way of signing in is turned off. */

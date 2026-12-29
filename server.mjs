@@ -1136,7 +1136,7 @@ const githubPeople = createGithubUsers({
     ? { store: redisUsers(dbCommand, 'gh'), seal: vault.seal, open: vault.open, available: vault.configured, reason: NO_DB }
     : { store: fileUsers(join(DATA_DIR, '.github-users.json'), Date.now, 'The saved list of people could not be read, so only the owner can sign in with GitHub. Restore .github-users.json in the data folder, or delete it to start again.') }),
   lookup: (login) => ownerAccounts.lookupUser(login),
-  isOwner: (u) => users.isOwnerLogin(u.login), isBlocked: (u) => users.isBlocked(u),
+  isOwner: (u) => users.isOwner(u) || users.isOwnerLogin(u.login), isBlocked: (u) => users.isBlocked(u),
 });
 const githubOn = () => { if (!users.methods.has('github')) throw Object.assign(new Error('Signing in with GitHub is switched off on this board. To use it, add "github" to LOGIN_METHODS.'), { http: 400 }); };
 /** Ends every session of one person the owner added. Never called without an id: that would sign the whole board out. */
@@ -1167,23 +1167,38 @@ async function removeGithubUser(given) {
   if (me && isGithubId(me.id) && String(me.id) === String(given)) throw Object.assign(new Error('That is you. The owner cannot be removed.'), { http: 400 });
   const id = await githubPeople.remove(given); // refuses anything but a GitHub id, and gives it back as a number
   await endSessionsOf(id);
+  await revokeTokensOf(id);
   await forgetData(id);
+}
+/** Take back at GitHub what this board was given when they signed in. Best effort: it must never stand in the way of the removal. */
+async function revokeTokensOf(id) {
+  try {
+    const member = users.member({ id, login: '' });
+    const tokens = await scope.run({ member }, async () => { if (vault) await useStored(); else await accounts.init(); return accounts.snapshot().accounts.filter((a) => a.source === 'device').map((a) => a.token); });
+    await Promise.all(tokens.map((t) => users.revoke(t)));
+  } catch { /* their stored copy goes either way */ }
 }
 /**
  * The owner signed in with GitHub: keep that token when the board has no working GitHub account of theirs
  * (accounts.adopt), so signing in repairs a lost connection. Hosted, the newest stored state is loaded first and the
- * change saved over that. Resolves to whether the token is now kept. Signing in never depends on it.
+ * change saved only over that same state: if another server saved something meanwhile, it starts again from there. An
+ * entry this ACCESS_KEY cannot open is left alone, because the right key may still open it. Resolves to whether the token is now kept. Signing in never depends on it.
  */
 async function adoptOwnerToken(user, token) {
   if (vault && !vault.configured) return false;
   return scope.run({ member: null, user, signedIn: true }, async () => {
-    let saved = null;
     try {
-      if (vault) await useStored();
-      saved = await ownerAccounts.adopt(token, user.login);
-      if (saved && vault) await saveStored();
+      if (!vault) return !!(await ownerAccounts.adopt(token, user.login));
+      for (let i = 0; i < 3; i++) {
+        const before = await useStored();
+        if (before && !vault.open(before)) return false;
+        if (!(await ownerAccounts.adopt(token, user.login))) return false;
+        const sealed = sealState();
+        if (await vault.swap(sealed, before)) { remember(sealed); return true; }
+        remember(null);
+      }
     } catch { if (vault) remember(null); } // memory may be ahead of the database: reload next time
-    return !!saved;
+    return false;
   });
 }
 /**
@@ -1200,16 +1215,18 @@ function linkMaker(req) {
 async function useStored() {
   const member = currentMember();
   const sealed = await vault.read(member?.id);
-  if (sealed === (member ? member.applied : applied)) return;
+  if (sealed === (member ? member.applied : applied)) return sealed;
   const state = sealed ? vault.open(sealed) : null;
   await accounts.restore(state?.accounts);
   restoreProviders(state?.providers || (member ? { providers: {}, custom: [] } : BASE_PROVIDERS));
   if (member) claudeAuth.restore(state?.claude);
   remember(sealed);
+  return sealed;
 }
 const remember = (sealed) => { const member = currentMember(); if (member) member.applied = sealed; else applied = sealed; };
+const sealState = () => vault.seal({ accounts: accounts.snapshot(), providers: snapshotProviders(), ...(currentMember() && { claude: claudeAuth.snapshot() }) });
 async function saveStored() {
-  const sealed = vault.seal({ accounts: accounts.snapshot(), providers: snapshotProviders(), ...(currentMember() && { claude: claudeAuth.snapshot() }) });
+  const sealed = sealState();
   await vault.write(sealed, currentMember()?.id);
   remember(sealed);
 }

@@ -551,14 +551,17 @@ Set all three, then restart or redeploy:
 - `GITHUB_CLIENT_ID` and `GITHUB_CLIENT_SECRET`: a GitHub OAuth app (below).
 - `OWNER_GITHUB_LOGIN`: your GitHub username.
 
+And, recommended, `OWNER_GITHUB_ID`: the numeric id of that account (`gh api user --jq .id`).
+
 The sign-in page then shows **Continue with GitHub** as its one button, with the access key folded away below it. If
 any of the three is missing there is no button, the key form is the main form, and **Settings > Users** names what is
 missing.
 
 **Only people the owner added can sign in.** There is no open sign-up:
 
-- **The owner** is the account named in `OWNER_GITHUB_LOGIN`, always. Do not give that username up: whoever holds it
-  is the owner. If you rename your account, change the setting first.
+- **The owner** is the account named in `OWNER_GITHUB_LOGIN`, always. With `OWNER_GITHUB_ID` set, only the
+  account with that id counts, whatever it is called. Without it, whoever holds the username is the owner: do not give
+  it up, and change the setting before you rename your account.
 - **Anyone else** only once the owner has added them in **Settings > Users** by GitHub username. The board asks GitHub
   who that is (`GET /users/<name>`, with the owner's account, or without one) and keeps the account's numeric id, its
   username and avatar at that moment, and the date. Only personal accounts can be added, not organizations. Nothing is

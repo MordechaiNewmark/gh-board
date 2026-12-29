@@ -26,6 +26,8 @@ export async function startRedis() {
       case 'HGETALL': return [...(live(k)?.v || [])].flat(); // field, value, field, value: as the REST API answers
       case 'HLEN': return live(k)?.v.size || 0;
       case 'HDEL': return a.filter((f) => live(k)?.v.delete(f)).length;
+      // The one script gh-board uses (vault.mjs): set a key only while it still has the value that was read.
+      case 'EVAL': { const [, key, before, after] = a; if (!k.includes("redis.call('GET', KEYS[1])")) throw new Error('mock-redis: unknown script'); if ((val(key) ?? '') !== before) return 0; rows.set(key, { v: after, x: 0 }); return 1; }
       default: throw new Error(`mock-redis: ${cmd}`);
     }
   };

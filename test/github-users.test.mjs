@@ -353,3 +353,11 @@ test('looking a username up: as the connected account, as nobody when there is n
   try { await rejects(a.lookupUser('bob'), /rate limit/); } finally { mock.failLookups(false); }
   await rejects(createAccounts({ dir: d, apiBase: 'http://127.0.0.1:9' }).lookupUser('bob'), /Could not reach GitHub/);
 });
+
+test('with OWNER_GITHUB_ID the owner is that account, whatever it is called, and nobody who takes the name', () => {
+  const make = (id) => createUsers({ env: { GITHUB_CLIENT_ID: 'cid', GITHUB_CLIENT_SECRET: 'sec', OWNER_GITHUB_LOGIN: 'alice', OWNER_GITHUB_ID: id }, dataDir: '.', apiBase: 'https://api.example' });
+  const pinned = make('1');
+  assert.deepEqual([{ id: 1, login: 'alice' }, { id: 1, login: 'renamed' }, { id: 9, login: 'alice' }, { id: 'g-1', login: 'alice' }].map((u) => pinned.isOwner(u)), [true, true, false, false]);
+  assert.equal(make('not a number').isOwner({ id: 1, login: 'alice' }), false, 'a wrong value lets nobody in as the owner');
+  assert.equal(make('').isOwner({ id: 9, login: 'alice' }), true);
+});
