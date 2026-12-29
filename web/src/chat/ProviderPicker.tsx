@@ -1,3 +1,4 @@
+import { requestSettingsSection } from "@/settings/bits";
 import { useState } from "react";
 import { DropdownMenu } from "radix-ui";
 import { CheckIcon, ChevronDownIcon, LogInIcon, Settings2Icon, TriangleAlertIcon } from "lucide-react";
@@ -25,6 +26,7 @@ const item = "relative flex cursor-default select-none items-center gap-2 rounde
 /* Composer control: which provider and model answer in this chat. The provider is remembered per browser (Claude unless
    changed); the Claude model is the server setting also found in Settings > Claude. */
 export function ProviderPicker({ claudeModel, claudeSignIn, onClaudeModel, onOpenSettings, onSignIn }: PickerProps) {
+  const toProviders = () => { requestSettingsSection("providers"); onOpenSettings(); };
   const { view } = useProviders();
   const [choices, setChoices] = useState<string[]>([]);
   const loadChoices = (open: boolean) => {
@@ -77,7 +79,7 @@ export function ProviderPicker({ claudeModel, claudeSignIn, onClaudeModel, onOpe
               <DropdownMenu.Separator className="my-1 h-px bg-border" />
               <DropdownMenu.Label className="px-2 pb-0.5 pt-1.5 text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">Not set up</DropdownMenu.Label>
               {pendingSetup.map((p) => (
-                <DropdownMenu.Item key={p.id} onSelect={onOpenSettings} className={cn(item, "text-muted-foreground")}>
+                <DropdownMenu.Item key={p.id} onSelect={toProviders} className={cn(item, "text-muted-foreground")}>
                   <span>{p.label}</span>
                   <span className="ml-auto text-[11px]">{WHY[p.status] ?? ""}</span>
                 </DropdownMenu.Item>
@@ -89,10 +91,10 @@ export function ProviderPicker({ claudeModel, claudeSignIn, onClaudeModel, onOpe
           <DropdownMenu.Item onSelect={onSignIn} className={item}>
             <LogInIcon aria-hidden className="absolute left-2 size-3.5 text-muted-foreground" />Sign in…<span className="ml-auto font-mono text-[11px] text-muted-foreground">/login</span>
           </DropdownMenu.Item>
-          <DropdownMenu.Item onSelect={onOpenSettings} className={item}>
+          <DropdownMenu.Item onSelect={toProviders} className={item}>
             <Settings2Icon aria-hidden className="absolute left-2 size-3.5 text-muted-foreground" />Manage providers…
           </DropdownMenu.Item>
-          {claudeSignIn && <DropdownMenu.Item onSelect={onOpenSettings} className={cn(item, "text-muted-foreground")} title="Claude sign-in method. Change it in Settings.">Claude: {claudeSignIn}</DropdownMenu.Item>}
+          {claudeSignIn && <DropdownMenu.Item onSelect={() => { requestSettingsSection("account"); onOpenSettings(); }} className={cn(item, "text-muted-foreground")} title="Claude sign-in method. Change it in Settings.">Claude: {claudeSignIn}</DropdownMenu.Item>}
           <p className="px-2 pb-1.5 pt-1 text-[11.5px] leading-snug text-muted-foreground">{CAPABILITY_NOTE} Switching between Claude and another provider starts a fresh conversation.</p>
         </DropdownMenu.Content>
       </DropdownMenu.Portal>
@@ -130,7 +132,7 @@ export function ProviderNotice({ onOpenSettings }: Props) {
       <span className="min-w-0 flex-1 basis-40">{problem} Messages will fail until this is fixed.</span>
       <span className="flex gap-3">
         {fixable && <button type="button" className="font-medium underline underline-offset-2" onClick={() => selectModel(p!.id, lastModel(p!))}>Use {lastModel(p!)}</button>}
-        <button type="button" className="font-medium underline underline-offset-2" onClick={onOpenSettings}>Open settings</button>
+        <button type="button" className="font-medium underline underline-offset-2" onClick={() => { requestSettingsSection("providers"); onOpenSettings(); }}>Open settings</button>
         <button type="button" className="font-medium underline underline-offset-2" onClick={() => selectModel(CLAUDE)}>Use Claude</button>
       </span>
     </p>
