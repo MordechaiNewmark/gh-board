@@ -2,7 +2,7 @@ import type { ReactNode } from "react";
 import { cn } from "@/lib/utils";
 
 /* The panes of the Settings dialog. Not every board has all of them (hosted, member, remote). */
-export type SectionId = "account" | "providers" | "remote" | "repos" | "hosted" | "notify" | "session";
+export type SectionId = "account" | "providers" | "remote" | "repos" | "hosted" | "notify" | "users" | "session";
 let wanted: SectionId | null = null;
 /** Call just before opening Settings to land on one section, e.g. requestSettingsSection("providers"). */
 export const requestSettingsSection = (id: SectionId) => { wanted = id; };

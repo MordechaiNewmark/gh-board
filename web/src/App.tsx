@@ -165,7 +165,8 @@ export default function App() {
   const boot = useCallback(async () => {
     const a = await api<Auth>("/api/auth/status").catch((e) => ({ connected: false, error: errMsg(e) }) as Auth);
     setAuth(a); setBooted(true);
-    if (!a.connected) { setRepos([]); setAuthOpen(true); return; }
+    // The saved chats do not need GitHub: without this, Recents stayed on "Loading" for someone with no account connected.
+    if (!a.connected) { setRepos([]); setAuthOpen(true); void refreshConversations(); return; }
     setReposLoading(true);
     setRepos((await api<Repo[]>("/api/repos").catch(() => [])).filter((r) => r.issues));
     setReposLoading(false);
@@ -557,7 +558,7 @@ export default function App() {
 
       <Palette mode={palette} repo={chat ? chatRepo || repo : repo} repos={repos} accounts={accounts} loading={reposLoading} onClose={() => setPalette(null)} onRepo={pickRepo} onChat={(c) => openChat(c.id, c.repo)} />
       <AuthDialog open={authOpen} auth={auth} onOpenChange={setAuthOpen} onChanged={() => void boot()} />
-      <SettingsDialog open={settingsOpen} repo={repo} member={auth.member} onOpenChange={setSettingsOpen} onChanged={() => void refreshAuth()} />
+      <SettingsDialog open={settingsOpen} repo={repo} member={auth.member} passwordEmail={auth.passwordUser ? auth.me : undefined} onOpenChange={setSettingsOpen} onChanged={() => void refreshAuth()} />
       <FolderSetup ready={booted && !!auth.connected && !authOpen && !signIn} />
       <ComputerDialog open={computerOpen} onOpenChange={setComputerOpen} />
       <SignInDialog request={signIn} auth={auth} onChange={setSignIn} onGitHub={() => { setSignIn(null); setAuthOpen(true); }} onAuthChanged={() => void refreshAuth()} />

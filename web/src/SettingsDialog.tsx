@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { Tabs } from "radix-ui";
-import { ArrowLeftIcon, BellIcon, ChevronRightIcon, FolderGit2Icon, KeyRoundIcon, LogOutIcon, MonitorIcon, SmartphoneIcon, SparklesIcon, type LucideIcon } from "lucide-react";
+import { ArrowLeftIcon, BellIcon, ChevronRightIcon, FolderGit2Icon, KeyRoundIcon, LogOutIcon, MonitorIcon, SmartphoneIcon, SparklesIcon, UsersIcon, type LucideIcon } from "lucide-react";
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
 import { api } from "@/lib/api";
 import { cn } from "@/lib/utils";
@@ -11,10 +11,12 @@ import { ConnectorSection } from "./settings/ConnectorSection";
 import { TunnelSection } from "./settings/TunnelSection";
 import { NotifySection } from "./settings/NotifySection";
 import { SessionSection } from "./settings/SessionSection";
+import { UsersSection } from "./settings/UsersSection";
 import { CLAUDE, useSelection } from "./settings/providers";
 import { takeSettingsSection, type SectionId } from "./settings/bits";
 
-type Props = { open: boolean; repo: string; member?: boolean; onOpenChange: (open: boolean) => void; onChanged: () => void };
+/* passwordEmail: the email of someone signed in with a password, who can change it under Sign-in session. */
+type Props = { open: boolean; repo: string; member?: boolean; passwordEmail?: string; onOpenChange: (open: boolean) => void; onChanged: () => void };
 type Info = { hosted: boolean; signedIn: boolean };
 
 const SECTIONS: { id: SectionId; label: string; icon: LucideIcon }[] = [
@@ -24,6 +26,7 @@ const SECTIONS: { id: SectionId; label: string; icon: LucideIcon }[] = [
   { id: "repos", label: "Repositories", icon: FolderGit2Icon },
   { id: "hosted", label: "Hosted board", icon: MonitorIcon },
   { id: "notify", label: "Notifications", icon: BellIcon },
+  { id: "users", label: "Users", icon: UsersIcon },
   { id: "session", label: "Sign-in session", icon: LogOutIcon },
 ];
 const LOCAL_ONLY: SectionId[] = ["remote", "repos", "hosted", "notify"];
@@ -31,8 +34,9 @@ const LOCAL_ONLY: SectionId[] = ["remote", "repos", "hosted", "notify"];
 /**
  * Settings, as two panes: the sections on the left, the chosen one on the right. On a phone the list comes first and a
  * section opens over it with a back control. A section that does not apply here (hosted board, member, no sign-in) is not listed.
+ * Users is the owner's alone.
  */
-export function SettingsDialog({ open, repo, member, onOpenChange, onChanged }: Props) {
+export function SettingsDialog({ open, repo, member, passwordEmail, onOpenChange, onChanged }: Props) {
   const [info, setInfo] = useState<Info | null>(null);
   const [section, setSection] = useState<SectionId>("account");
   const [phone, setPhone] = useState<"list" | "pane">("list");
@@ -53,7 +57,7 @@ export function SettingsDialog({ open, repo, member, onOpenChange, onChanged }: 
     return () => { live = false; };
   }, [open]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  const shown = SECTIONS.filter((s) => (s.id === "session" ? !!info?.signedIn : LOCAL_ONLY.includes(s.id) ? !!info && !info.hosted && !member : true));
+  const shown = SECTIONS.filter((s) => (s.id === "session" ? !!info?.signedIn : s.id === "users" ? !!info && !member : LOCAL_ONLY.includes(s.id) ? !!info && !info.hosted && !member : true));
   const current = shown.some((s) => s.id === section) ? section : "account";
   // A section loads and polls only while it is the one on screen.
   const on = (id: SectionId) => open && current === id;
@@ -91,7 +95,8 @@ export function SettingsDialog({ open, repo, member, onOpenChange, onChanged }: 
             {shown.some((s) => s.id === "repos") && <Tabs.Content forceMount value="repos" className={pane}><FolderSection open={on("repos")} repo={repo} /></Tabs.Content>}
             {shown.some((s) => s.id === "hosted") && <Tabs.Content forceMount value="hosted" className={pane}><ConnectorSection open={on("hosted")} /></Tabs.Content>}
             {shown.some((s) => s.id === "notify") && <Tabs.Content forceMount value="notify" className={pane}><NotifySection open={on("notify")} /></Tabs.Content>}
-            {shown.some((s) => s.id === "session") && <Tabs.Content forceMount value="session" className={pane}><SessionSection open={on("session")} /></Tabs.Content>}
+            {shown.some((s) => s.id === "users") && <Tabs.Content forceMount value="users" className={pane}><UsersSection open={on("users")} /></Tabs.Content>}
+            {shown.some((s) => s.id === "session") && <Tabs.Content forceMount value="session" className={pane}><SessionSection open={on("session")} passwordEmail={passwordEmail} /></Tabs.Content>}
           </div>
         </Tabs.Root>
       </DialogContent>
