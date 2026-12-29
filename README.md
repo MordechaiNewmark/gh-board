@@ -53,7 +53,8 @@ keys you add in the app, and the list of people who may sign in.
 **Who can sign in.** The access key always opens the board as the owner. With the three GitHub settings, the sign-in
 page shows **Continue with GitHub**: you (the account in `OWNER_GITHUB_LOGIN`) always, and anyone else only after you
 add their GitHub username in **Settings > Users**. Removing someone there ends their access on their next request and
-deletes what they stored. Nobody signs themself up.
+deletes what they stored. Nobody signs themself up unless you choose **Anyone with a GitHub account** there (it needs
+`OWNER_GITHUB_ID`; see docs/PLATFORM.md > Open sign-up for the limits, blocking and what members are told).
 
 For the three settings, create an OAuth app on GitHub (**Settings > Developer settings > OAuth Apps > New OAuth App**)
 with the callback URL `https://<board>/auth/github/callback`, copy its Client ID, and generate a client secret. An

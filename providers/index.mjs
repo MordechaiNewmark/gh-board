@@ -6,12 +6,12 @@
 //   defineTool           the plain tool-definition helper shared with the MCP server
 import { randomUUID } from 'node:crypto';
 import { CLAUDE_ID, checkModel } from './registry.mjs';
-import { initProviders, offerKey, snapshotProviders, restoreProviders, publicView, saveProvider, addCustom, removeProvider, resolveProvider, connectOpenRouter } from './store.mjs';
+import { initProviders, snapshotProviders, restoreProviders, publicView, saveProvider, addCustom, removeProvider, resolveProvider, connectOpenRouter } from './store.mjs';
 import { buildTools, defineTool } from './tools.mjs';
 import { runAgentLoop, adapterFor } from './agent-loop.mjs';
 import { ProviderError, scrub } from './http.mjs';
 
-export { initProviders, defineTool, offerKey, snapshotProviders, restoreProviders, connectOpenRouter };
+export { initProviders, defineTool, snapshotProviders, restoreProviders, connectOpenRouter };
 export const isClaude = (id) => !id || id === CLAUDE_ID;
 
 /* ----------------------------- settings API ----------------------------- */
@@ -74,19 +74,21 @@ read_file / list_tree / search_code go through the GitHub API one file at a time
 
 // Conversation history for non-Claude providers lives here, in memory, per session. (The Claude path keeps
 // its history in the Agent SDK's session store.) Lost on restart; the UI then simply starts a new session.
-const sessions = new Map(); // id -> { repo, messages, at, busy }
-const SESSION_MAX = 30;
+const sessions = new Map(); // id -> { repo, owner, messages, at, busy }
+const SESSION_MAX = 30; // for the owner; each member has a smaller share of their own, so nobody's push out another's
+const MEMBER_SESSION_MAX = 6;
 const SESSION_TTL_MS = 12 * 3600e3;
 
-function openSession(sessionId, repoKey) {
+function openSession(sessionId, repoKey, owner = '') {
   const now = Date.now();
   for (const [k, v] of sessions) if (now - v.at > SESSION_TTL_MS && !v.busy) sessions.delete(k);
   let id = typeof sessionId === 'string' ? sessionId : '';
   let s = id && sessions.get(id);
   // Like the Claude path, switching repos starts a fresh conversation.
-  if (!s || s.repo !== repoKey) { id = `p-${randomUUID()}`; s = { repo: repoKey, messages: [], at: now, busy: false }; }
+  if (!s || s.repo !== repoKey || s.owner !== owner) { id = `p-${randomUUID()}`; s = { repo: repoKey, owner, messages: [], at: now, busy: false }; }
   sessions.delete(id); sessions.set(id, s); s.at = now;
-  while (sessions.size > SESSION_MAX) sessions.delete(sessions.keys().next().value);
+  const theirs = [...sessions].filter(([, v]) => v.owner === owner).map(([k]) => k); // oldest first
+  for (const k of theirs.slice(0, Math.max(0, theirs.length - (owner ? MEMBER_SESSION_MAX : SESSION_MAX)))) sessions.delete(k);
   return { id, session: s };
 }
 export const _sessions = sessions; // for tests
@@ -103,6 +105,7 @@ export async function runProviderChat({
   repoName, checkout, systemPrompt, content, earlier, owner = '',
   defs, readNames, previewTools, readOnly, trunc,
   ensureSynced, send, signal, pending, mine,
+  mustAsk = (name) => ['run_loop_skill', 'dispatch_agents'].includes(name), // what asks even with auto-approve on
 }) {
   let provider;
   try {
@@ -115,7 +118,7 @@ export async function runProviderChat({
     return;
   }
 
-  const { id, session } = openSession(sessionId, `${owner}|${String(repoName || '').toLowerCase()}`);
+  const { id, session } = openSession(sessionId, `${owner}|${String(repoName || '').toLowerCase()}`, owner);
   if (session.busy) { send({ type: 'error', error: 'This conversation is still running. Stop it first.' }); return; }
   session.busy = true;
   send({ type: 'session', sessionId: id });
@@ -133,7 +136,7 @@ export async function runProviderChat({
       send({ type: 'approval', id: '', blocked: true, toolUseId: callId, tool: tool.name, input: preview });
       return { allow: false, message: 'Blocked: this server is in read-only mode (READ_ONLY=1). Do not retry; present the proposal in chat instead.' };
     }
-    if (autoApprove && !['run_loop_skill', 'dispatch_agents'].includes(tool.name)) return { allow: true };
+    if (autoApprove && !mustAsk(tool.name, args)) return { allow: true };
     const approvalId = randomUUID();
     mine.add(approvalId);
     send({ type: 'approval', id: approvalId, toolUseId: callId, tool: tool.name, input: preview });

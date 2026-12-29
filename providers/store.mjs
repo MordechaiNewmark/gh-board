@@ -8,7 +8,7 @@ import { readFileSync, writeFileSync, renameSync, chmodSync, statSync, unlinkSyn
 import { randomBytes } from 'node:crypto';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { currentMember } from '../tenancy.mjs';
+import { currentMember, scope } from '../tenancy.mjs';
 import { BUILTIN, CLAUDE_ID, PRESETS, builtin, checkApiKey, checkBaseUrl, checkKeyEnv, checkLabel, checkModels, isKeyEnvName } from './registry.mjs';
 
 const ROOT = dirname(dirname(fileURLToPath(import.meta.url)));
@@ -38,15 +38,10 @@ export function initProviders({ env = process.env, file } = {}) {
 
 export const providersFile = () => currentMember()?.providersFile || FILE;
 // A member of a multi-user board never gets a key or an address from the owner's environment.
-const envKey = (name) => (currentMember() ? undefined : envKeys.get(name));
+// A key the platform handed over with this very request (the owner's, established by the server) stands in where the
+// environment has none. It lives with that request only: no other request, and no member, ever reads it.
+const envKey = (name) => (currentMember() ? undefined : envKeys.get(name) ?? scope.getStore()?.offered?.get(name));
 const envUrl = (id) => (currentMember() ? undefined : envUrls.get(id));
-
-/** A short-lived key the platform hands over per request. A key set by the user wins. */
-const offered = new Set();
-export function offerKey(name, key) {
-  if (envKeys.has(name) && !offered.has(name)) return;
-  offered.add(name); envKeys.set(name, key);
-}
 
 /* ------------------------------ persistence ----------------------------- */
 
@@ -245,6 +240,7 @@ export function removeProvider(id) {
 /** Every secret this module knows, for scrubbing error text. Server-side only. */
 export function allSecrets() {
   const out = new Set(envKeys.values());
+  for (const v of scope.getStore()?.offered?.values() || []) out.add(v);
   try { const s = load(); for (const p of [...Object.values(s.providers), ...s.custom]) if (p?.apiKey) out.add(p.apiKey); } catch {}
   return [...out];
 }

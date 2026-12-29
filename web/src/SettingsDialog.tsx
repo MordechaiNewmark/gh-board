@@ -96,7 +96,7 @@ export function SettingsDialog({ open, repo, member, passwordEmail, onOpenChange
             {shown.some((s) => s.id === "hosted") && <Tabs.Content forceMount value="hosted" className={pane}><ConnectorSection open={on("hosted")} /></Tabs.Content>}
             {shown.some((s) => s.id === "notify") && <Tabs.Content forceMount value="notify" className={pane}><NotifySection open={on("notify")} /></Tabs.Content>}
             {shown.some((s) => s.id === "users") && <Tabs.Content forceMount value="users" className={pane}><UsersSection open={on("users")} /></Tabs.Content>}
-            {shown.some((s) => s.id === "session") && <Tabs.Content forceMount value="session" className={pane}><SessionSection open={on("session")} passwordEmail={passwordEmail} /></Tabs.Content>}
+            {shown.some((s) => s.id === "session") && <Tabs.Content forceMount value="session" className={pane}><SessionSection open={on("session")} passwordEmail={passwordEmail} member={member} /></Tabs.Content>}
           </div>
         </Tabs.Root>
       </DialogContent>

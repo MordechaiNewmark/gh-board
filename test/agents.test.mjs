@@ -1,5 +1,6 @@
 // The main agent: one chat dispatches loop agents to several repos at once. A real server process, a scripted model,
 // the stub CLI in place of Claude Code, the mock GitHub and throwaway local git repos as the "remotes".
+import './browser.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync, spawn } from 'node:child_process';

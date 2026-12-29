@@ -2,7 +2,7 @@ import http from 'node:http';
 import { readFile } from 'node:fs/promises';
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { dirname, join, basename, normalize, extname, sep } from 'node:path';
 import { query, tool, createSdkMcpServer } from '@anthropic-ai/claude-agent-sdk';
@@ -12,7 +12,7 @@ import { createAccounts } from './accounts.mjs';
 import { createClaudeAuth } from './claude-auth.mjs';
 import { createLogin, openrouterLanding } from './login.mjs';
 import { createTunnel, isRemote } from './tunnel.mjs';
-import { createConversations, fileConversations, vaultConversations } from './conversations.mjs';
+import { createConversations, fileConversations, vaultConversations, MAX_BYTES as CHAT_BYTES } from './conversations.mjs';
 import { createRepoLinks } from './repo-links.mjs';
 import { createRelay, RelayError } from './relay.mjs';
 import { createConnector } from './connector.mjs';
@@ -21,13 +21,14 @@ import { replayHistory } from './history.mjs';
 import { scope, perUser, currentMember } from './tenancy.mjs';
 import { createUsers, MEMBER_ROUTES, checkMemberBody } from './users.mjs';
 import { googleCookie, isGoogleUser } from './google.mjs';
-import { locked, setPassword, readForm } from './signin.mjs';
+import { locked, setPassword, readForm, privacy } from './signin.mjs';
 import { createPasswords, fileUsers, redisUsers, isPasswordUser, checkPassword } from './passwords.mjs';
-import { createGithubUsers, isGithubId } from './github-users.mjs';
+import { createGithubUsers, isGithubId, signupDefault, memberCap, FULL } from './github-users.mjs';
+import { createLimits, memoryCounters, redisCounters, readLimits, SIGNIN_WINDOW_S } from './limits.mjs';
 import { createVault } from './vault.mjs';
 import { securityHeaders, allowInlineScripts, issueNumber } from './security.mjs';
 import { createSessions, fileStore, redisStore, sessionCookie, readSessionCookie, clientAddress, IDLE_S, MAX_S } from './session.mjs';
-import { initProviders, providerRoutes, isClaude, runProviderChat, defineTool, offerKey, snapshotProviders, restoreProviders, connectOpenRouter } from './providers/index.mjs';
+import { initProviders, providerRoutes, isClaude, runProviderChat, defineTool, snapshotProviders, restoreProviders, connectOpenRouter } from './providers/index.mjs';
 import { isHosted, prepareHosted, localOnlyRoute, savesState, checkHostedProvider, hostedNote, memberNote, computerNote, hostedClaude, hostedAgent, NO_CLAUDE_CODE, HOSTED_TOOLS_OFF, GATEWAY_ID, GATEWAY_KEY_ENV } from './hosted.mjs';
 import { createRunner } from './runner/index.mjs';
 import { createNotifier } from './notify.mjs';
@@ -58,7 +59,10 @@ const PLANNER = !/^classic$/i.test(process.env.CHAT_MODE || '');
 // default to the strong model; implementers of small tasks to the cheap one. Aliases the Agent tool accepts.
 // Three tiers: cheap < strong < top. A repo can override them and pick a preset in its Model policy panel.
 const ENV_TIERS = checkTiers({ cheap: process.env.CHEAP_MODEL, strong: process.env.STRONG_MODEL, top: process.env.TOP_MODEL });
-const tiersFor = (repo) => { try { return checkTiers({ ...ENV_TIERS, ...(repo ? runner.modelChoice(repo).tiers : {}) }); } catch { return ENV_TIERS; } };
+// A member never sees, or runs on, the model names the owner set in the environment: for them the tiers are the built-in ones.
+const MEMBER_TIERS = checkTiers({});
+const envTiers = () => (currentMember() ? MEMBER_TIERS : ENV_TIERS);
+const tiersFor = (repo) => { try { return checkTiers({ ...envTiers(), ...(repo ? runner.modelChoice(repo).tiers : {}) }); } catch { return envTiers(); } };
 /** Model of the planner chat: the Settings choice, else the tier the selected repo's preset gives the planner (top by default). */
 const chatModel = (repo) => {
   if (claudeAuth.model() || !PLANNER) return claudeAuth.model();
@@ -87,7 +91,7 @@ const ownerClaudeAuth = createClaudeAuth({ dir: DATA_DIR, envFile: join(__dirnam
 // Inside a member's request these are the member's own (tenancy.mjs); otherwise the owner's.
 const accounts = perUser('accounts', ownerAccounts);
 const claudeAuth = perUser('claudeAuth', ownerClaudeAuth);
-const users = createUsers({ dataDir: DATA_DIR, apiBase: GITHUB_API, readOnly: READ_ONLY, passwordKey: () => passwords.sessionSecret });
+const users = createUsers({ dataDir: DATA_DIR, apiBase: GITHUB_API, readOnly: READ_ONLY, passwordKey: () => passwords.sessionSecret, hosted: !!HOSTED, busy: (id) => !!liveChats.get(id)?.size });
 // Sign-ins started from the chat's /login. OPENROUTER_API_URL exists for tests.
 const login = createLogin({ ...(process.env.OPENROUTER_API_URL && { openrouterApi: process.env.OPENROUTER_API_URL }) });
 // The delivery loop: gh-board drives the delivery-loop plugin (runner/) and shows its state (loop/). See docs/PLATFORM.md.
@@ -110,7 +114,7 @@ async function authStatus() {
   if (who.member) {
     const c = claudeAuth.status();
     const mine = c.method === 'apikey';
-    return { ...s, ...me, member: true, hosted: !!HOSTED, database: !vault || vault.configured, deviceFlow: false, device: null, readOnly: READ_ONLY, chatMode: PLANNER ? 'planner' : 'classic', plannerModel: chatModel(), claude: { method: 'apikey', label: mine ? c.label : 'add your Claude API key', source: c.source, tail: mine ? c.tail : '', model: c.model, billing: 'api' } };
+    return { ...s, ...me, member: true, runningChats: LIMITS.runningChats, uid: String(who.user?.id ?? ''), hosted: !!HOSTED, database: !vault || vault.configured, deviceFlow: false, device: null, readOnly: READ_ONLY, chatMode: PLANNER ? 'planner' : 'classic', plannerModel: chatModel(), claude: { method: 'apikey', label: mine ? c.label : 'add your Claude API key', source: c.source, tail: mine ? c.tail : '', model: c.model, billing: 'api' } };
   }
   const { method, label, source, tail, model, billing } = claudeAuth.status();
   // Hosted, say what actually answers: the owner's subscription, or the gateway (which has no sign-in of its own).
@@ -122,7 +126,11 @@ async function connectToken(token) {
   return { ...(await authStatus()), added };
 }
 async function disconnect(login) {
+  const before = accounts.snapshot().accounts;
   const { removed, orphaned } = await accounts.remove(login);
+  // A token GitHub gave this board at a sign-in is taken back there too. Best effort: the account is disconnected either way.
+  const gone = before.find((a) => String(a.login).toLowerCase() === String(removed).toLowerCase());
+  if (gone?.source === 'device' && gone.token && users.enabled) await users.revoke(gone.token);
   if (currentMember()) return { ...(await authStatus()), removed }; // members have no checkouts, and no say over the owner's
   device = null;
   // Checkouts of repos only that account could reach are private to it: drop them with the account.
@@ -418,19 +426,42 @@ const conversations = createConversations({ everyMs: HOSTED ? 10000 : 3000 });
 let ownerChats = null;
 function chatStore() {
   const m = currentMember();
-  if (HOSTED) return vaultConversations(vault, m?.id, { max: m ? 300 : 1000 });
-  if (m) return (m.chats ||= fileConversations(join(m.dir, '.conversations'), { max: 500 }));
+  if (HOSTED) return vaultConversations(vault, m?.id, m ? { max: MEMBER_CHATS, maxBytes: LIMITS.storageMb * 1e6 } : { max: 1000 });
+  if (m) return (m.chats ||= fileConversations(join(m.dir, '.conversations'), { max: MEMBER_CHATS, maxBytes: LIMITS.storageMb * 1e6 }));
   return (ownerChats ||= fileConversations(join(DATA_DIR, '.conversations')));
 }
 const chatOwner = () => String(currentMember()?.id || 'owner');
+// The replies being written for each member right now, so they can be stopped when the person is removed, blocked or deletes their account.
+const liveChats = new Map(); // member id -> Set<AbortController>
 
 /* ---- per-chat file context ---- */
-const downloads = new Map();
-const chatFiles = new Map(); // chatId -> { uploads, generated }
+// Kept per person, each with a share of their own, so one person's files never push out another's. A member's share is small.
+const downloads = new Map(); // id -> { name, buf, exp, owner }
+const chatFiles = new Map(); // "<person>:<chatId>" -> { uploads, generated }
+const KEPT = { owner: { chats: 20, downloads: 200, bytes: 400e6 }, member: { chats: 6, downloads: 30, bytes: 20e6 } };
+const shareOf = (owner) => (owner === 'owner' ? KEPT.owner : KEPT.member);
 function filesFor(chatId) {
-  const id = String(chatId || 'default').slice(0, 64);
-  if (!chatFiles.has(id)) { chatFiles.set(id, { uploads: new Map(), generated: new Map() }); if (chatFiles.size > 20) chatFiles.delete(chatFiles.keys().next().value); }
+  const owner = chatOwner();
+  const id = `${owner}:${String(chatId || 'default').slice(0, 64)}`;
+  if (!chatFiles.has(id)) {
+    chatFiles.set(id, { uploads: new Map(), generated: new Map() });
+    const theirs = [...chatFiles.keys()].filter((k) => k.startsWith(`${owner}:`));
+    if (theirs.length > shareOf(owner).chats) chatFiles.delete(theirs[0]);
+  }
   return chatFiles.get(id);
+}
+/** Keep a generated file for an hour, for the person who made it. Their oldest go when they hold too many or too much. */
+function keepDownload(id, name, buf) {
+  const owner = chatOwner(); const share = shareOf(owner);
+  if (buf.length > share.bytes) throw new Error(`That file is too large to offer as a download here (${Math.round(share.bytes / 1e6)} MB at most).`);
+  downloads.set(id, { name, buf, exp: Date.now() + 3600e3, owner });
+  const theirs = [...downloads].filter(([, d]) => d.owner === owner); // oldest first
+  let count = theirs.length; let bytes = theirs.reduce((n, [, d]) => n + d.buf.length, 0);
+  for (const [k, d] of theirs) {
+    if (count <= share.downloads && bytes <= share.bytes) break;
+    if (k === id) continue;
+    downloads.delete(k); count -= 1; bytes -= d.buf.length;
+  }
 }
 setInterval(() => { const n = Date.now(); for (const [k, v] of downloads) if (v.exp < n) downloads.delete(k); }, 60000).unref();
 
@@ -459,7 +490,7 @@ function generateFile(ctx, filename, content) {
   const buf = Buffer.from(content, 'utf8');
   ctx.generated.set(name, { buf, type: 'text/plain' });
   const id = randomUUID();
-  downloads.set(id, { name, buf, exp: Date.now() + 3600e3 });
+  keepDownload(id, name, buf);
   ctx.send({ type: 'file', id, name, size: buf.length });
   return { saved: name, bytes: buf.length, note: PLANNER ? 'Shown to the user as a download. Small text files can be added to an issue with attach_to_issue; this chat cannot commit files.' : 'Shown to the user as a download. Use attach_to_issue or commit_file to place it in the repo.' };
 }
@@ -610,7 +641,21 @@ function ghTools(ctx, T = defineTool) {
 const makeServer = (ctx, offered) => createSdkMcpServer({ name: 'gh', version: '2.0.0', tools: ghTools(ctx).filter(offered).map((d) => T(d.name, d.description, d.shape, d.run)) });
 
 const READ_TOOLS = READ_NAMES.map((t) => `mcp__gh__${t}`);
-const pending = new Map();
+// Approvals a reply is waiting for. Each is kept with whose it is: another person's answer to it is an answer to nothing.
+const pending = new Map(); // id -> resolve, with .owner
+const pendingOf = (owner) => ({ set: (id, resolve) => pending.set(id, Object.assign(resolve, { owner })), get: (id) => pending.get(id), has: (id) => pending.has(id), delete: (id) => pending.delete(id) });
+/**
+ * What asks even with "Auto-approve writes" on. For everyone: starting agents. For a member also what cannot be taken
+ * back or touches many things at once: deleting, closing, and creating a whole backlog.
+ */
+function mustAsk(name, input, member) {
+  if (ALWAYS_ASK.has(name)) return true;
+  if (!member) return false;
+  if (['delete_issue', 'delete_label', 'create_issues', 'commit_file'].includes(name)) return true;
+  if ((name === 'update_issue' || name === 'update_milestone') && input?.state === 'closed') return true;
+  if (name === 'move_issue' && colFromName(String(input?.column ?? '')) === DONE) return true;
+  return false;
+}
 
 function systemPrompt(repo, checkout, actor, loop) {
   if (PLANNER) return plannerPrompt({ repo, checkout, actor, loop, readOnly: READ_ONLY });
@@ -665,9 +710,13 @@ Labels: reuse existing ones; add one type label (bug, enhancement, tech-debt, do
 /* -------------------------------- HTTP --------------------------------- */
 
 const json = (res, code, data) => { res.writeHead(code, { 'Content-Type': 'application/json' }); res.end(JSON.stringify(data)); };
+const tooLarge = (max) => Object.assign(new Error(`That is too much to send at once. The most this board takes in one request here is ${max >= 1e6 ? `${Math.round(max / 1e5) / 10} MB` : `${Math.round(max / 1000)} KB`}.`), { http: 413 });
 const readText = (req, max = 30e6) => new Promise((resolve, reject) => {
   const parts = []; let n = 0;
-  req.on('data', (c) => { n += c.length; if (n > max) { reject(new Error('Request too large')); req.destroy(); } else parts.push(c); });
+  // Said before anything is read, so the browser gets the answer and not a cut connection. A body with no stated length is counted as it comes.
+  if (Number(req.headers['content-length']) > max) { req.resume(); return reject(tooLarge(max)); }
+  // Over the limit nothing more is kept. A little more is let pass unread, so the answer arrives; much more, and the connection is cut.
+  req.on('data', (c) => { n += c.length; if (n <= max) return parts.push(c); parts.length = 0; reject(tooLarge(max)); if (n > max * 2 + 1e6) req.destroy(); });
   req.on('end', () => resolve(Buffer.concat(parts).toString('utf8')));
   req.on('error', reject);
 });
@@ -705,7 +754,7 @@ const sessionCwd = new Map(); try { for (const [k, v] of Object.entries(JSON.par
 const saveSessions = () => { try { writeFileSync(SESSIONS_FILE, JSON.stringify(Object.fromEntries(sessionCwd))); } catch {} };
 
 async function chat(req, res) {
-  const { message, repo, sessionId, autoApprove, files, chatId, provider, model, history, messageId, turns } = await readBody(req);
+  const { message, repo, sessionId, autoApprove, files, chatId, provider, model, history, messageId, turns } = await readBody(req, currentMember() ? LIMITS.chatBody : undefined);
   res.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-cache', Connection: 'keep-alive' });
   const write = (o) => { if (!res.writableEnded) res.write(`data: ${JSON.stringify(o)}\n\n`); };
   let saved = null; // the recorder of this turn, for the saved chat
@@ -719,6 +768,11 @@ async function chat(req, res) {
   // A member of a multi-user board is limited the way the hosted board is: no checkout, no file tools, no loop.
   const member = currentMember();
   const limited = !!HOSTED || !!member;
+  if (member) {
+    const theirs = liveChats.get(member.id) || new Set();
+    liveChats.set(member.id, theirs.add(abort));
+    res.on('close', () => { theirs.delete(abort); if (!theirs.size && liveChats.get(member.id) === theirs) liveChats.delete(member.id); });
+  }
   // The agent's working directory is the selected repo's checkout (created empty here; sync_repo fills it).
   let checkout = null, repoName = '';
   try { repoName = parseRepo(repo).full; if (!limited) checkout = checkoutDir(repoName); } catch {}
@@ -741,7 +795,8 @@ async function chat(req, res) {
   const note = () => (member ? memberNote(repoName) : HOSTED ? hostedNote(repoName) : '') + (computer ? computerNote(computer) : '');
   const offered = (d) => !limited || !HOSTED_TOOLS_OFF.has(d.name);
 
-  const ctx = { ...filesFor(`${member?.id || ''}:${chatId || ''}`), send, repo: repoName, checkout, signal: abort.signal, computer, member: member?.id };
+  const waiting = pendingOf(chatOwner());
+  const ctx = { ...filesFor(chatId), send, repo: repoName, checkout, signal: abort.signal, computer, member: member?.id };
   // The agent process gets one Claude credential (the method chosen in Settings) and no GitHub token at all:
   // GitHub calls happen in this process, through forRepo(), with the token of the account that owns the repo.
   const env = hosted?.env || claudeAuth.agentEnv(process.env);
@@ -759,7 +814,8 @@ async function chat(req, res) {
     const prompt = systemPrompt(repoName || repo, checkout, '', loopCtx) + note();
     try {
       await runProviderChat({
-        providerId: viaGateway ? GATEWAY_ID : provider, model: viaGateway ? HOSTED.model : model, sessionId, autoApprove, repoName, checkout, send, signal: abort.signal, pending, mine,
+        providerId: viaGateway ? GATEWAY_ID : provider, model: viaGateway ? HOSTED.model : model, sessionId, autoApprove, repoName, checkout, send, signal: abort.signal, pending: waiting, mine,
+        mustAsk: (name, input) => mustAsk(name, input, member),
         systemPrompt: prompt, content: buildPrompt(message, files, ctx.uploads), earlier: replayHistory(history),
         owner: String(member?.id || ''), defs: ghTools(ctx).filter(offered), readNames: READ_NAMES, previewTools: PREVIEW_TOOLS, readOnly: READ_ONLY, trunc,
         ensureSynced: async () => { if (!isSynced(repoName)) await syncCheckout(repoName, { onProgress: (text) => send({ type: 'progress', text }) }); },
@@ -819,6 +875,8 @@ async function chat(req, res) {
         disallowedTools: ['Bash', 'BashOutput', 'KillShell', 'Write', 'Edit', 'MultiEdit', 'NotebookEdit', 'WebFetch', 'WebSearch', 'Task', 'Agent', 'TodoWrite', 'Skill', 'SlashCommand', 'ExitPlanMode', 'EnterWorktree', 'ExitWorktree'],
         // No settings, CLAUDE.md, skills, hooks or MCP config are loaded from disk: the checkout is untrusted content.
         settingSources: [],
+        strictMcpConfig: true, // only the server named above: no MCP configuration found anywhere else is used
+        permissionMode: 'default', // every tool call goes through the hook and canUseTool below
         maxTurns: 150,
         hooks: {
           // Runs before every tool call, ahead of any permission rule. Authoritative for built-in tools.
@@ -840,11 +898,11 @@ async function chat(req, res) {
             send({ type: 'approval', id: '', blocked: true, toolUseId: opts?.toolUseID, tool: name, input: preview });
             return { behavior: 'deny', message: 'Blocked: this server is in read-only mode (READ_ONLY=1). Do not retry; present the proposal in chat instead.' };
           }
-          if (autoApprove && !ALWAYS_ASK.has(name)) return { behavior: 'allow', updatedInput: inp };
+          if (autoApprove && !mustAsk(name, inp, member)) return { behavior: 'allow', updatedInput: inp };
           const id = randomUUID();
           mine.add(id);
           send({ type: 'approval', id, toolUseId: opts?.toolUseID, tool: name, input: preview });
-          const approved = await new Promise((r) => pending.set(id, r));
+          const approved = await new Promise((r) => waiting.set(id, r));
           pending.delete(id); mine.delete(id);
           return approved ? { behavior: 'allow', updatedInput: inp } : { behavior: 'deny', message: 'The user rejected this action.' };
         },
@@ -918,7 +976,7 @@ const localOnly = (req) => { if (isRemote(req, PORT)) throw new Error('Remote ac
 const memberStub = () => !!currentMember();
 const foldersHere = (req) => { if (isRemote(req, PORT)) throw new Error('Folders can only be chosen on the computer running gh-board.'); };
 const workspaceView = async (req, extra = false) => ({ ...links.view(), local: !isRemote(req, PORT), ...(extra && !isRemote(req, PORT) && { found: await links.found() }) });
-const relay = HOSTED ? createRelay({ vault: { get configured() { return vault.configured; }, needDb: () => vault.needDb(), command: (a) => vault.command(a), seal: (v) => vault.seal(v), open: (v) => vault.open(v) } }) : null;
+const relay = HOSTED ? createRelay({ vault: { get configured() { return vault.configured; }, needDb: () => vault.needDb(), command: (a) => vault.command(a), seal: (v) => vault.seal(v), open: (v) => vault.open(v) } }) : null; // its records name whose they are inside the sealed text
 const connector = HOSTED ? null : createConnector({
   dir: DATA_DIR, log: (m) => console.warn(m),
   info: () => { const v = links.view(); return { folder: v.root, repos: v.repos.map(({ repo, path, state, text }) => ({ repo, path, state, ...(text && { text }) })) }; },
@@ -968,8 +1026,22 @@ const routes = {
   'GET /api/users': async () => ({
     ...(passwords.available ? { available: true, reason: '', ...(await passwords.list()) } : { available: false, reason: PASSWORD_ON ? passwords.reason : '', me: null, users: [] }),
     password: PASSWORD_ON,
-    github: users.methods.has('github') ? { ready: users.enabled, missing: users.missing, owner: users.owner, available: githubPeople.available, reason: githubPeople.available ? '' : githubPeople.reason, people: githubPeople.available ? await githubPeople.list() : [] } : null,
+    github: users.methods.has('github') ? {
+      ready: users.enabled, missing: users.missing, owner: users.owner, available: githubPeople.available, reason: githubPeople.available ? '' : githubPeople.reason,
+      ...(githubPeople.available ? await peopleView() : { people: [], blocked: [], signup: { mode: 'invited', source: 'default', default: SIGNUP_DEFAULT, cap: githubPeople.cap, pinned: OWNER_PINNED } }),
+    } : null,
   }),
+  // Who can join: anyone with a GitHub account, or only the people added here. The stored choice is what every server reads at the next sign-in.
+  'POST /api/users/github/signup': async (u, b) => {
+    githubOn();
+    // With sign-up open, a stranger who takes over the owner's old username must not become the owner: the owner is pinned by id first.
+    if (b.mode === 'open' && !OWNER_PINNED) throw Object.assign(new Error('Set OWNER_GITHUB_ID first. It is your GitHub account number (gh api user --jq .id): with it, nobody who takes over your username can become the owner. Add it to the settings of this board, restart or redeploy, then open sign-up.'), { http: 400 });
+    const signup = await githubPeople.setSignup(b.mode);
+    shown = { open: signup.mode === 'open' && OWNER_PINNED, at: Date.now() };
+    return { signup: { ...signup, default: SIGNUP_DEFAULT, cap: githubPeople.cap, pinned: OWNER_PINNED } };
+  },
+  'POST /api/users/github/block': async (u, b) => { githubOn(); return blockGithubUser(b); },
+  'POST /api/users/github/unblock': async (u, b) => { githubOn(); await githubPeople.unblock(b.id); return { ok: true }; },
   'POST /api/users/github/add': async (u, b) => {
     githubOn();
     if (!users.enabled) throw Object.assign(new Error(`GitHub sign-in is not set up yet, so nobody could use it. Missing: ${users.missing.join(', ')}.`), { http: 400 });
@@ -998,6 +1070,23 @@ const routes = {
     if (!isPasswordUser(user)) throw Object.assign(new Error('Only someone who signs in with an email and password has a password to change here.'), { http: 400 });
     await passwords.change(user.id, b.current, b.password);
     await sessions.signOutOthers(req.session, user.id);
+    return { ok: true };
+  },
+  // A member's own account: what the delete dialog needs to say, and the deletion itself. Never the owner's.
+  'GET /api/account': async () => {
+    const { user, member } = scope.getStore() || {};
+    if (!member || !user) return { member: false };
+    const github = isGithubId(user.id);
+    // Whether they could come back by themselves afterwards: a question for the stored choice, asked only here.
+    const rejoin = isGoogleUser(user) ? true : github ? OWNER_PINNED && (await githubPeople.signup()).mode === 'open' : false;
+    return { member: true, name: user.login, kind: github ? 'github' : isGoogleUser(user) ? 'google' : 'password', rejoin, hosted: !!HOSTED };
+  },
+  'POST /api/account/delete': async (u, b, req) => {
+    const { user, member } = scope.getStore() || {};
+    if (!member || !user) throw Object.assign(new Error('The owner has no account to delete here: the board itself is yours.'), { http: 400 });
+    if (typeof b.confirm !== 'string' || b.confirm.trim().toLowerCase() !== String(user.login).toLowerCase()) throw Object.assign(new Error(`To delete your account, type ${user.login} exactly.`), { http: 400 });
+    await deleteAccount(user);
+    req.endSession = true;
     return { ok: true };
   },
   'GET /api/session': (url, body, req) => ({ signedIn: !!req.session, idleHours: IDLE_S / 3600, maxDays: MAX_S / 86400 }),
@@ -1091,7 +1180,9 @@ async function serveBuilt(pathname, res) {
   if (file !== DIST && !file.startsWith(DIST + sep)) return false;
   try {
     const buf = await readFile(file);
-    res.writeHead(200, { 'Content-Type': MIME[extname(file)] || 'application/octet-stream' });
+    // The page is asked for again each time, so a new version shows at once; its files carry a hash of their content in the name and never change.
+    const cache = extname(file) === '.html' ? 'no-cache' : /[\\/]assets[\\/][^\\/]*-[A-Za-z0-9_-]{8,}\.[a-z0-9]+$/.test(file) ? 'public, max-age=31536000, immutable' : '';
+    res.writeHead(200, { 'Content-Type': MIME[extname(file)] || 'application/octet-stream', ...(cache && { 'Cache-Control': cache }) });
     res.end(buf);
     return true;
   } catch { return false; }
@@ -1131,29 +1222,83 @@ const passwords = createPasswords({
 });
 // People the owner added for GitHub sign-in (github-users.mjs), kept the same way in a place of their own. A username
 // is resolved with the owner's GitHub account, or without one.
+// Beside the list, in a place of its own (`door`): the owner's choice of who can join, and the people the owner blocked.
+const SIGNUP_DEFAULT = signupDefault();
 const githubPeople = createGithubUsers({
   ...(vault
-    ? { store: redisUsers(dbCommand, 'gh'), seal: vault.seal, open: vault.open, available: vault.configured, reason: NO_DB }
-    : { store: fileUsers(join(DATA_DIR, '.github-users.json'), Date.now, 'The saved list of people could not be read, so only the owner can sign in with GitHub. Restore .github-users.json in the data folder, or delete it to start again.') }),
+    ? { store: redisUsers(dbCommand, 'gh'), door: redisUsers(dbCommand, 'gh-door'), seal: vault.seal, open: vault.open, available: vault.configured, reason: NO_DB }
+    : { store: fileUsers(join(DATA_DIR, '.github-users.json'), Date.now, 'The saved list of people could not be read, so only the owner can sign in with GitHub. Restore .github-users.json in the data folder, or delete it to start again.'),
+      door: fileUsers(join(DATA_DIR, '.github-door.json'), Date.now, 'The saved choice of who can join could not be read, so only people on the list can sign in with GitHub. Restore .github-door.json in the data folder, or delete it to start again.') }),
   lookup: (login) => ownerAccounts.lookupUser(login),
   isOwner: (u) => users.isOwner(u) || users.isOwnerLogin(u.login), isBlocked: (u) => users.isBlocked(u),
+  mode: SIGNUP_DEFAULT, cap: memberCap(),
 });
+// What every member is held to (limits.mjs). Hosted the counts live in the database, so every instance adds to the same ones.
+const LIMITS = readLimits();
+const MEMBER_CHATS = HOSTED ? 300 : 500; // saved chats kept per member
+const limits = createLimits({ counters: vault ? redisCounters(dbCommand) : memoryCounters(), limits: LIMITS });
+/** What the sign-in page says about joining. The page may lag a few seconds behind the stored choice; a sign-in never does: it reads the store itself. */
+let shown = { open: false, at: 0 };
+const SHOWN_MS = vault ? 10_000 : 0;
+async function refreshShown() {
+  if (!users.enabled || !githubPeople.available) { shown = { open: false, at: 0 }; return; }
+  if (shown.at && Date.now() - shown.at < SHOWN_MS) return;
+  try { shown = { open: OWNER_PINNED && (await githubPeople.signup()).mode === 'open', at: Date.now() }; }
+  catch { shown = { open: false, at: 0 }; } // not knowing reads as closed
+}
+/** Settings > Users: the list, the blocked people and the choice, read together. */
+async function peopleView() {
+  const [people, blocked, signup] = await Promise.all([githubPeople.list(), githubPeople.blocked(), githubPeople.signup()]);
+  return { people, blocked, signup: { ...signup, default: SIGNUP_DEFAULT, cap: githubPeople.cap, pinned: OWNER_PINNED } };
+}
 const githubOn = () => { if (!users.methods.has('github')) throw Object.assign(new Error('Signing in with GitHub is switched off on this board. To use it, add "github" to LOGIN_METHODS.'), { http: 400 }); };
 /** Ends every session of one person the owner added. Never called without an id: that would sign the whole board out. */
+const isMemberId = (id) => isPasswordUser({ id }) || isGoogleUser({ id }) || isGithubId(id);
 async function endSessionsOf(id) {
-  if (!isPasswordUser({ id }) && !isGithubId(id)) throw new Error('That is not one of the people added here.');
+  if (!isMemberId(id)) throw new Error('That is not one of the people added here.');
   await sessions.signOutAll(id);
+}
+/** What this process holds of one person outside the stores: replies being written, attached and generated files, their folder. */
+function dropHeld(id) {
+  for (const a of liveChats.get(id) || []) a.abort();
+  liveChats.delete(id);
+  for (const k of [...chatFiles.keys()]) if (k.startsWith(`${id}:`)) chatFiles.delete(k);
+  for (const [k, d] of downloads) if (d.owner === String(id)) downloads.delete(k);
+  users.remove(id);
 }
 /** What one member had saved on this board, and only that: chats, GitHub accounts and keys, a paired computer. Never the owner's, who has no id here. */
 async function forgetData(id) {
-  if (!isPasswordUser({ id }) && !isGithubId(id)) throw new Error('That is not one of the people added here.');
+  if (!isMemberId(id)) throw new Error('That is not one of the people added here.');
+  for (const a of liveChats.get(id) || []) a.abort(); // a reply still being written stops here
   await conversations.forget(id);
   if (vault) {
     await vault.forget(id);
     await vaultConversations(vault, id).clear();
     await relay.unpair(id);
   }
-  users.remove(id);
+  dropHeld(id);
+}
+/** Is this member still on the board? Asked of the store after something of theirs was written: a removal may have come in between. Throws when the store cannot answer. */
+async function stillHere(member) {
+  if (isGithubId(member.id)) return !!(await githubPeople.has(member.id));
+  if (isPasswordUser(member)) return !!(await passwords.active(member.id));
+  return true;
+}
+/**
+ * Hosted, a person can be removed through another instance than the ones that hold working copies of their tokens and
+ * keys. Now and then each instance asks the list, in one question, about everyone it holds, and drops those who are gone.
+ */
+const SWEEP_MS = Math.max(1, Number(process.env.MEMBER_SWEEP_SECONDS) || 600) * 1000;
+let swept = Date.now();
+async function sweepGone() {
+  if (!vault?.configured || Date.now() - swept < SWEEP_MS) return;
+  swept = Date.now();
+  try {
+    const ids = users.held().filter(isGithubId);
+    if (!ids.length) return;
+    const here = await githubPeople.which(ids);
+    for (const id of ids) if (!here.has(id)) dropHeld(id);
+  } catch { /* asked again next time */ }
 }
 /** The record first, so from that moment no session or sign-in of theirs passes; then what they had saved, and only that. */
 async function removeUser(id) {
@@ -1170,12 +1315,39 @@ async function removeGithubUser(given) {
   await revokeTokensOf(id);
   await forgetData(id);
 }
+/** Block: the note first, which also takes them off the list, so their next request and any sign-in are refused; then everything they stored. Works again for someone already blocked, to finish what stopped half way. */
+async function blockGithubUser({ id, login } = {}) {
+  const me = scope.getStore()?.user;
+  if (me && isGithubId(me.id) && id !== undefined && String(me.id) === String(id)) throw Object.assign(new Error('That is you. The owner cannot be blocked.'), { http: 400 });
+  const { person } = await githubPeople.block({ id, login });
+  if (users.isOwner(person)) { await githubPeople.unblock(person.id); throw Object.assign(new Error('That is you. The owner cannot be blocked.'), { http: 400 }); }
+  await endSessionsOf(person.id);
+  await revokeTokensOf(person.id, { grant: true });
+  await forgetData(person.id);
+  return { person };
+}
+/**
+ * "Delete my account", asked by the member themself. What they stored goes first, while they are still someone who can
+ * ask again if a step fails; then their place in the list and their sessions; then once more what a request of theirs
+ * that was still running may have written in between.
+ */
+async function deleteAccount(user) {
+  const id = user.id;
+  await revokeTokensOf(id, { grant: true });
+  await forgetData(id);
+  if (isGithubId(id)) await githubPeople.remove(id);
+  else if (isPasswordUser(user)) await passwords.remove(id);
+  await endSessionsOf(id);
+  await forgetData(id);
+}
 /** Take back at GitHub what this board was given when they signed in. Best effort: it must never stand in the way of the removal. */
-async function revokeTokensOf(id) {
+async function revokeTokensOf(id, { grant = false } = {}) {
+  if (!users.enabled) return; // only this board's own GitHub app can take back what it was given
   try {
     const member = users.member({ id, login: '' });
     const tokens = await scope.run({ member }, async () => { if (vault) await useStored(); else await accounts.init(); return accounts.snapshot().accounts.filter((a) => a.source === 'device').map((a) => a.token); });
-    await Promise.all(tokens.map((t) => users.revoke(t)));
+    // `grant`: everything GitHub gave this board for them, not only the token it holds (they are leaving for good).
+    await Promise.all(tokens.map((t) => (grant ? users.revokeGrant(t) : users.revoke(t))));
   } catch { /* their stored copy goes either way */ }
 }
 /**
@@ -1191,7 +1363,7 @@ async function adoptOwnerToken(user, token) {
       if (!vault) return !!(await ownerAccounts.adopt(token, user.login));
       for (let i = 0; i < 3; i++) {
         const before = await useStored();
-        if (before && !vault.open(before)) return false;
+        if (before && !vault.openState(before)) return false;
         if (!(await ownerAccounts.adopt(token, user.login))) return false;
         const sealed = sealState();
         if (await vault.swap(sealed, before)) { remember(sealed); return true; }
@@ -1216,7 +1388,7 @@ async function useStored() {
   const member = currentMember();
   const sealed = await vault.read(member?.id);
   if (sealed === (member ? member.applied : applied)) return sealed;
-  const state = sealed ? vault.open(sealed) : null;
+  const state = sealed ? vault.openState(sealed, member?.id) : null;
   await accounts.restore(state?.accounts);
   restoreProviders(state?.providers || (member ? { providers: {}, custom: [] } : BASE_PROVIDERS));
   if (member) claudeAuth.restore(state?.claude);
@@ -1224,7 +1396,7 @@ async function useStored() {
   return sealed;
 }
 const remember = (sealed) => { const member = currentMember(); if (member) member.applied = sealed; else applied = sealed; };
-const sealState = () => vault.seal({ accounts: accounts.snapshot(), providers: snapshotProviders(), ...(currentMember() && { claude: claudeAuth.snapshot() }) });
+const sealState = () => vault.sealState({ accounts: accounts.snapshot(), providers: snapshotProviders(), ...(currentMember() && { claude: claudeAuth.snapshot() }) }, currentMember()?.id);
 async function saveStored() {
   const sealed = sealState();
   await vault.write(sealed, currentMember()?.id);
@@ -1233,7 +1405,8 @@ async function saveStored() {
 
 /* ---- "Sign in with GitHub" (users.mjs) and "Sign in with Google" (google.mjs) ---- */
 // Only what is listed in LOGIN_METHODS and set up: `enabled` and `available` are false for a way that is switched off.
-const signInPage = () => ({ github: users.enabled, google: users.google.enabled, password: passwords.available });
+const signInPage = () => ({ github: users.enabled, google: users.google.enabled, password: passwords.available, open: users.enabled && shown.open, encrypted: !!HOSTED });
+const addressCode = (req) => createHash('sha256').update(`signin:${clientAddress(req, !!HOSTED)}`).digest('hex').slice(0, 32); // what a count is kept under: not the address
 // A page, not a redirect: the browser is still arriving from the other site, and would withhold a Strict cookie.
 function signedInPage(res, cookies) {
   res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store', 'Set-Cookie': cookies });
@@ -1249,12 +1422,18 @@ async function githubSignIn(req, res, url, secure) {
     return res.end();
   }
   const done = stateCookie('', secure); // one answer per attempt, good or bad
-  const fail = (message, status = 401) => { res.setHeader('Set-Cookie', done); locked(req, res, url, message, { ...signInPage(), focus: 'sso', status }); };
+  const fail = async (message, status = 401) => { await refreshShown(); res.setHeader('Set-Cookie', done); locked(req, res, url, message, { ...signInPage(), focus: 'sso', status }); };
   const given = url.searchParams.get('state') || '';
   const [, kept = '', verifier = ''] = new RegExp(`(?:^|;\\s*)${STATE_COOKIE}=([A-Za-z0-9_-]+)\\.([A-Za-z0-9_-]+)(?:;|$)`).exec(req.headers.cookie || '') || [];
   // The state ties the answer to the browser that asked, so nobody can sign another person in as themselves.
   if (!users.sameState(given, kept)) return fail('That sign-in expired. Try again.');
   if (url.searchParams.get('error') === 'access_denied') return fail('GitHub sign-in was cancelled.');
+  // Counted per address before GitHub is asked anything, whoever it turns out to be. If the count cannot be kept, nobody is signed in.
+  try { await limits.signIn(addressCode(req)); }
+  catch (e) {
+    if (e.http === 429) res.setHeader('Retry-After', String(e.retryAfter || 60));
+    return fail(e.http === 429 ? e.message : 'Signing in is not working right now. Try again in a moment.', e.http === 429 ? 429 : 503);
+  }
   let token = '', keep = false, session = '', problem = '', status = 401;
   try {
     const got = await users.exchange(url.searchParams.get('code') || '', redirect, verifier);
@@ -1265,8 +1444,16 @@ async function githubSignIn(req, res, url, secure) {
     else {
       const notAdded = `${user.login} has not been added to this board. Ask the owner of this board to add the GitHub username ${user.login}.`;
       // Asked of the stored list, by id, before anything is made for them. A store that cannot answer throws: nobody comes in.
-      if (!(await githubPeople.has(user.id))) problem = notAdded;
-      else {
+      let joined = false;
+      if (!(await githubPeople.has(user.id))) {
+        // Not on the list: blocked, or free to join while the owner has sign-up open. Both are read from the store now.
+        const gate = await githubPeople.gate(user.id);
+        if (gate.blocked) problem = 'This account cannot use this board.';
+        else if (gate.mode !== 'open') problem = notAdded;
+        else if (!OWNER_PINNED) problem = 'This board is not taking new people yet: its owner has to finish setting it up.';
+        else { const made = await githubPeople.join(user); if (made.full) problem = FULL; else joined = made.joined; }
+      }
+      if (!problem) {
         const member = users.member(user);
         try {
           await scope.run({ member, user }, async () => {
@@ -1278,6 +1465,8 @@ async function githubSignIn(req, res, url, secure) {
         keep = true;
         // Removed while this was going on: the removal may have cleared their data before the token was saved, so clear it again.
         if (!(await githubPeople.has(user.id))) { keep = false; await forgetData(user.id); problem = notAdded; }
+        // Blocked while they were joining: the note was written before their place on the list, which goes again with what was just saved.
+        else if (joined && (await githubPeople.gate(user.id)).blocked) { keep = false; await githubPeople.remove(user.id); await forgetData(user.id); problem = 'This account cannot use this board.'; }
       }
     }
     if (problem) status = 403;
@@ -1312,6 +1501,26 @@ async function googleSignIn(req, res, url, secure) {
 // The forms are posted by this board's own pages. A browser says where a form post comes from; one that says nothing,
 // or names another page, is refused, so no other site can sign a visitor in to an account of its choosing.
 const fromThisBoard = (req) => (req.headers.origin ? req.headers.origin.replace(/^https?:\/\//, '') === req.headers.host : req.headers['sec-fetch-site'] === 'same-origin');
+const OWNER_PINNED = users.ownerPinned; // OWNER_GITHUB_ID is set: who the owner is cannot change hands with a username
+if (SIGNUP_DEFAULT === 'open' && !OWNER_PINNED && users.methods.has('github')) console.warn('! GITHUB_SIGNUP=open is ignored: set OWNER_GITHUB_ID (gh api user --jq .id) first, so that nobody who takes over your username can become the owner. Until then only people you add can sign in.');
+// Members' replies being written on this instance, all together: kept under a ceiling so the owner's own chat always has room here.
+const INSTANCE_MEMBER_CHATS = Math.max(1, Number(process.env.MEMBER_RUNNING_CHATS_PER_INSTANCE) || 8);
+let memberChatsHere = 0;
+async function startMemberChat(id) {
+  if (memberChatsHere >= INSTANCE_MEMBER_CHATS) throw Object.assign(new Error('This board is answering as many chats as it can right now. Try again in a minute.'), { http: 429, retryAfter: 60 });
+  memberChatsHere += 1; // taken before anything is awaited, so two arriving together cannot both have the last place
+  let place = null;
+  try {
+    place = await limits.startChat(id);
+    await limits.message(id);
+  } catch (e) {
+    memberChatsHere -= 1; await place?.end();
+    if (e?.http === 429) throw e;
+    throw Object.assign(new Error('The board could not check its limits just now, so it did not send this. Try again in a moment.'), { http: 503 });
+  }
+  let done = false;
+  return { end: async () => { if (done) return; done = true; memberChatsHere -= 1; await place.end(); } };
+}
 async function passwordPages(req, res, url, secure, page) {
   const key = `${req.method} ${url.pathname}`;
   const signedIn = async (user) => {
@@ -1365,8 +1574,14 @@ export async function handler(req, res) {
     try { return json(res, 200, await relay.handle(url.pathname, { host: req.headers.host, path: url.pathname, headers: req.headers, raw: await readText(req, 1e6), address: clientAddress(req, true) })); }
     catch (e) { return json(res, e instanceof RelayError ? e.status : 500, { error: e instanceof RelayError ? e.message : 'The hosted board could not do that.' }); }
   }
+  // Anything that changes something must come from this board's own pages: the browser says so itself. The computer's
+  // signed calls above are the one exception.
+  if (req.method !== 'GET' && req.method !== 'HEAD' && !fromThisBoard(req)) return json(res, 403, { error: 'Requests from other sites are refused.' });
   if (key === 'GET /oauth/openrouter') return openrouterLanding(url, res);
   if (req.method === 'GET' && APP_FILES.has(url.pathname) && await serveBuilt(url.pathname, res)) return;
+  // Public, and the same for everyone: what the board keeps about a person who signs in.
+  if (key === 'GET /privacy') return privacy(res, { hosted: !!HOSTED, github: users.methods.has('github'), others: users.methods.has('google') || users.methods.has('password'), contact: process.env.PRIVACY_CONTACT, idleHours: IDLE_S / 3600, maxDays: MAX_S / 86400, chats: MEMBER_CHATS, storageMb: LIMITS.storageMb, chatKb: CHAT_BYTES / 1000, sweepMinutes: Math.ceil(SWEEP_MS / 60000), signInMinutes: SIGNIN_WINDOW_S / 60 });
+  void sweepGone();
   const who = { member: null, user: null, signedIn: false };
   if (KEY || isRemote(req, PORT)) {
     const secure = !!HOSTED || req.headers['x-forwarded-proto'] === 'https';
@@ -1401,7 +1616,8 @@ export async function handler(req, res) {
       const session = await sessions.check(token, { touch: !req.headers['x-gh-background'] });
       if (!session) {
         const ways = [page.password && 'your email', page.google && 'Google', page.github && 'GitHub'].filter(Boolean);
-        return locked(req, res, url, ways.length ? `Sign in with ${ways.length > 2 ? `${ways.slice(0, -1).join(', ')} or ${ways.at(-1)}` : ways.join(' or ')}, or enter the access key.` : undefined, page);
+        if (!url.pathname.startsWith('/api/')) await refreshShown(); // what the page says about joining
+        return locked(req, res, url, ways.length ? `Sign in with ${ways.length > 2 ? `${ways.slice(0, -1).join(', ')} or ${ways.at(-1)}` : ways.join(' or ')}, or enter the access key.` : undefined, signInPage());
       }
       if (session !== true) {
         let user = session;
@@ -1414,11 +1630,21 @@ export async function handler(req, res) {
           user = { id: record.id, login: record.email };
           owner = record.owner === true;
         } else if (users.isBlocked(user)) { await sessions.signOut(token); return locked(req, res, url, 'This account cannot use this board.', page); }
-        // Signed in with GitHub and not the owner: only while on the owner's list. Asked of the stored list on every request,
-        // by id, so a removal ends their access at once; if the store cannot answer, the catch below refuses.
-        else if (!owner && !isGoogleUser(user) && !(await githubPeople.has(user.id))) {
+        // Counted before anything more is read for them, so a flood costs little. Never the owner. A count that cannot be kept refuses.
+        if (owner !== true) {
+          try { await limits.request(user.id); }
+          catch (e) { return limited(res, url, e); }
+        }
+        // Signed in with GitHub and not the owner: only while on the stored list. Asked of it on every request,
+        // by id, so a removal or a block ends their access at once; if the store cannot answer, the catch below refuses.
+        if (!owner && isGithubId(user.id) && !(await githubPeople.has(user.id))) {
           await sessions.signOut(token);
-          return locked(req, res, url, `${user.login} is no longer on this board. Ask the owner of this board to add the GitHub username ${user.login}.`, { ...page, focus: 'sso' });
+          let gate = { mode: 'invited', blocked: false };
+          try { gate = await githubPeople.gate(user.id); await refreshShown(); } catch { /* the plain words below */ }
+          const why = gate.blocked ? 'This account cannot use this board.'
+            : gate.mode === 'open' && OWNER_PINNED ? `${user.login} is no longer on this board. Sign in with GitHub to join again.`
+            : `${user.login} is no longer on this board. Ask the owner of this board to add the GitHub username ${user.login}.`;
+          return locked(req, res, url, why, { ...signInPage(), focus: 'sso' });
         }
         who.user = user;
         // Everyone but the owner gets a member's own context: without one a request would run as the owner.
@@ -1428,7 +1654,23 @@ export async function handler(req, res) {
       who.signedIn = true;
     } catch (e) { return json(res, 500, { error: redact(e.message || e) }); }
   }
+  // The platform's short-lived gateway credential comes with each request. It is the owner's bill, so it is taken only
+  // from a request already known to be the owner's, and kept with that request alone: nothing a member or a stranger sends is looked at.
+  if (HOSTED && !who.member && (who.signedIn || !KEY)) {
+    const oidc = req.headers['x-vercel-oidc-token'];
+    if (oidc) who.offered = new Map([[GATEWAY_KEY_ENV, String(oidc)]]);
+  }
   return scope.run(who, () => serve(req, res, url, key));
+}
+
+/** The answer to a member over a limit (429, with when to try again), or when the count could not be kept (503). */
+function limited(res, url, e) {
+  const over = e?.http === 429;
+  if (over) res.setHeader('Retry-After', String(e.retryAfter || 60));
+  const text = over ? e.message : 'The board could not check its limits just now, so it did not carry this out. Try again in a moment.';
+  if (url.pathname.startsWith('/api/')) return json(res, over ? 429 : 503, { error: text });
+  res.writeHead(over ? 429 : 503, { 'Content-Type': 'text/plain; charset=utf-8', 'Cache-Control': 'no-store' });
+  res.end(text);
 }
 
 async function serve(req, res, url, key) {
@@ -1436,8 +1678,6 @@ async function serve(req, res, url, key) {
   // Closed unless listed, so a new route is not open to members by accident.
   if (member && url.pathname.startsWith('/api/') && !MEMBER_ROUTES.has(key)) return json(res, 403, { error: 'Only the owner of this board can do that.' });
   if (HOSTED) {
-    const oidc = req.headers['x-vercel-oidc-token'];
-    if (oidc) offerKey(GATEWAY_KEY_ENV, String(oidc));
     if (localOnlyRoute(key) && !(member && key.startsWith('POST /api/settings/'))) return json(res, 403, { error: 'Not available on the hosted board. Do this on the board running on your computer, or set it in the Vercel environment variables.' });
   }
   try {
@@ -1452,27 +1692,43 @@ async function serve(req, res, url, key) {
     }
     if (key === 'GET /api/download') {
       const d = downloads.get(q(url, 'id'));
-      if (!d) return json(res, 404, { error: 'expired' });
+      if (!d || d.owner !== chatOwner()) return json(res, 404, { error: 'expired' }); // someone else's is answered as one that is not there
       res.writeHead(200, { 'Content-Type': 'application/octet-stream', 'Content-Disposition': `attachment; filename="${d.name}"` });
       return res.end(d.buf);
     }
     if (key === 'POST /api/approve') {
-      const { id, ok: approved } = await readBody(req);
+      const { id, ok: approved } = await readBody(req, member ? LIMITS.body : undefined);
+      // Only the person whose reply is waiting can answer it: anyone else's id is one this server does not know.
+      const waiting = pending.get(id)?.owner === chatOwner() ? pending.get(id) : null;
       // Hosted, a request can reach another server instance than the chat that is waiting: say so instead of "ok".
-      if (HOSTED && !pending.has(id)) return json(res, 409, { error: 'This approval could not be delivered. Stop the reply and send your message again.' });
-      pending.get(id)?.(!!approved);
+      if (HOSTED && !waiting) return json(res, 409, { error: 'This approval could not be delivered. Stop the reply and send your message again.' });
+      waiting?.(!!approved);
       conversations.approved(chatOwner(), id, !!approved);
       return json(res, 200, { ok: true });
     }
-    if (key === 'POST /api/chat') return await chat(req, res);
+    if (key === 'POST /api/chat') {
+      if (!member) return await chat(req, res);
+      // A member's chat: a place among their running chats and one more message this hour, both counted where every server sees them.
+      const place = await startMemberChat(member.id);
+      try { return await chat(req, res); }
+      finally {
+        await place.end();
+        // Removed, blocked or gone while the reply was being written: what it saved meanwhile goes too.
+        try { if (!(await stillHere(member))) await forgetData(member.id); } catch { /* the next sweep or removal takes it */ }
+      }
+    }
     if (routes[key]) {
       const saves = !!vault && (savesState(key) || (!!member && /^POST \/api\/settings\/claude(\/remove)?$/.test(key)));
       if (saves) vault.needDb();
-      const body = req.method === 'POST' ? await readBody(req) : undefined;
+      const body = req.method === 'POST' ? await readBody(req, member ? LIMITS.body : undefined) : undefined;
       if (member) checkMemberBody(key, body);
       if (HOSTED && /^POST \/api\/providers\/(save|add)$/.test(key)) checkHostedProvider(body);
       const out = await routes[key](url, body, req);
-      if (saves) await saveStored();
+      if (saves && !req.endSession) {
+        await saveStored();
+        // The same for anything else of theirs that was saved: a removal that came in between must not be undone by it.
+        if (member && !(await stillHere(member))) { await forgetData(member.id); return json(res, 401, { error: 'You are no longer on this board.' }); }
+      } else if (member && !vault && req.method === 'POST' && !req.endSession && !(await stillHere(member))) { await forgetData(member.id); return json(res, 401, { error: 'You are no longer on this board.' }); }
       if (req.endSession) res.setHeader('Set-Cookie', sessionCookie('', !!HOSTED || req.headers['x-forwarded-proto'] === 'https'));
       return json(res, 200, out);
     }
@@ -1480,7 +1736,8 @@ async function serve(req, res, url, key) {
     json(res, 404, { error: 'not found' });
   } catch (e) {
     if (vault && req.method === 'POST') remember(null); // memory may be ahead of the database: reload next time
-    if (!res.headersSent) json(res, [400, 409, 429].includes(e?.http) ? e.http : 500, { error: redact(e.message || e) });
+    if (e?.http === 429 && e.retryAfter && !res.headersSent) res.setHeader('Retry-After', String(e.retryAfter));
+    if (!res.headersSent) json(res, [400, 409, 413, 429, 503].includes(e?.http) ? e.http : 500, { error: redact(e.message || e) });
     else res.end();
   }
 }

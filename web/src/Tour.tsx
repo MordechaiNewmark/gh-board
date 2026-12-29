@@ -9,7 +9,20 @@ export const tourDone = () => { try { return localStorage.getItem(KEY) === "1"; 
 type Step = { target?: string; title: string; body: string; action?: string };
 /* "a|b" means: point at a, or at b when a is not on screen. "menu" is the phone's button that opens the sidebar, where the
    sidebar's own controls are; "modes" is the Chat / Board switch, for controls that only exist in Board mode ("board" is its phone counterpart, in the bottom bar). */
-const steps = (hosted: boolean): Step[] => [
+type Member = { name: string; running: number; github: boolean };
+const NUMBER = ["", "one", "two", "three", "four"];
+const steps = (hosted: boolean, member?: Member): Step[] => member ? memberSteps(member) : ownerSteps(hosted);
+/* For someone who joined a shared board: GitHub is connected by signing in, the first thing to do is add an AI key, and there is no delivery loop to run. */
+const memberSteps = (m: Member): Step[] => [
+  { title: "Welcome to gh-board", body: `A board over your GitHub issues, and a chat that turns plans into issues. This is a shared board: you have a space of your own here, and nobody else who uses it sees your repositories, keys or chats.${m.github ? ` You signed in with GitHub${m.name ? ` as ${m.name}` : ""}, so your repositories are already connected.` : ""}` },
+  { target: "aikey|account|menu", title: "1. Add an AI key", body: "The chat answers with an AI account of your own: an API key from Anthropic, OpenAI or Google Gemini. What you send in a chat goes to that provider and is charged to your account there.", action: "Add a key in Settings, under Account and models or Providers. Each has a link to where you get one." },
+  { target: "repo", title: "2. Choose a repository", body: "Every chat is about one repository, shown beside its title. A chat keeps its repository once you send the first message.", action: "Click the repository name and choose one. Typing a full owner/name opens any repository you can reach." },
+  { target: "composer|chat", title: "3. Plan in the chat", body: "Describe what you want. The chat reads the code and proposes issues. Nothing is written to GitHub until you approve it. With Auto-approve on, under the message box, it still asks before deleting, closing, or creating many issues at once.", action: "Type a request here, for example: “audit this repo and propose issues”." },
+  { target: "boardtype|modes|board", title: "4. The board", body: "Board, at the top of the sidebar, shows the issues of the repository you are chatting about as columns you can drag between. Hierarchy and Code are views of the same repository.", action: "Switch to Board to see them." },
+  { target: "sessions|menu", title: "Work on several things at once", body: `New chat starts another chat in the current repository; choose another repository in it before you send. Chats are saved under Recents, and ${NUMBER[m.running] ?? m.running} of yours can be answered at the same time.`, action: "Click New chat to start one." },
+  { target: "account|menu", title: "Settings, privacy and leaving", body: "Your keys and GitHub accounts live in Settings, in the menu under your name. Settings, Sign-in session has Delete my account, which removes everything this board holds about you. Walkthrough, in the same menu, brings this back." },
+];
+const ownerSteps = (hosted: boolean): Step[] => [
   { title: "Welcome to gh-board", body: "A board over your GitHub issues, and a chat that turns plans into issues. Agents build from those issues and open pull requests; you decide what gets merged. This takes a minute, and you can try each control as we go." },
   { target: "account|menu", title: "1. Connect GitHub", body: "Your boards and the chat need a GitHub account. Accounts, Settings and this walkthrough are in the menu under your name, at the bottom of the sidebar.", action: "Open the menu and choose GitHub accounts, then close that window to carry on." },
   { target: "repo", title: "2. Choose a repository", body: "Every chat is about one repository, shown beside its title. A chat keeps its repository once you send the first message, which also clones it into your folder.", action: "Click the repository name and choose one. Typing a full owner/name opens any repository." },
@@ -56,14 +69,14 @@ function place(box: Box, card: { w: number; h: number }): { left: number; top: n
   return { left: clampX(box.x + box.w / 2 - card.w / 2), top: clampY(vh / 2 - card.h / 2) };
 }
 
-export function Tour({ open, hosted, onClose }: { open: boolean; hosted: boolean; onClose: () => void }) {
+export function Tour({ open, hosted, member, onClose }: { open: boolean; hosted: boolean; member?: Member; onClose: () => void }) {
   const [at, setAt] = useState(0);
   const [box, setBox] = useState<Box | null>(null);
   const [hidden, setHidden] = useState(false);
   const [size, setSize] = useState({ w: CARD_W, h: 200 });
   const card = useRef<HTMLDivElement>(null);
   const next = useRef<HTMLButtonElement>(null);
-  const all = steps(hosted);
+  const all = steps(hosted, member);
   const last = at >= all.length - 1;
   const step = all[Math.min(at, all.length - 1)];
 

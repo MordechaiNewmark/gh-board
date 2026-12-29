@@ -28,6 +28,7 @@ import { FolderSetup } from "./settings/FolderSection";
 import { ComputerDialog } from "./settings/ConnectorSection";
 import { AgentsBar } from "./loop/AgentsBar";
 import { Tour, tourDone } from "./Tour";
+import { claimBrowser, forgetPerson } from "./lib/person";
 import { Thread } from "./chat/thread";
 import { ToolCard } from "./chat/ToolCard";
 import { ChatIndicator, ToolGroup } from "./chat/ToolGroup";
@@ -164,6 +165,8 @@ export default function App() {
 
   const boot = useCallback(async () => {
     const a = await api<Auth>("/api/auth/status").catch((e) => ({ connected: false, error: errMsg(e) }) as Auth);
+    // Someone else used this browser before: what it remembered about them goes, and the page starts again without it.
+    if (a.signedIn && claimBrowser(a.member ? `u:${a.uid ?? a.me ?? ""}` : "owner")) { window.location.reload(); return; }
     setAuth(a); setBooted(true);
     // The saved chats do not need GitHub: without this, Recents stayed on "Loading" for someone with no account connected.
     if (!a.connected) { setRepos([]); setAuthOpen(true); void refreshConversations(); return; }
@@ -308,7 +311,7 @@ export default function App() {
   const chatRepo = activeChat?.repo ?? "";
   const inboxCount = loop.data?.inbox.length ?? 0;
   const commitTitle = () => { const t = titleDraft; setTitleDraft(null); if (savedChat && t !== null) void renameChat(savedChat, t, toast); };
-  const signOut = () => { void api("/api/session/logout", {}).then(() => window.location.assign("/")).catch((e) => toast(errMsg(e), "error")); };
+  const signOut = () => { void api("/api/session/logout", {}).then(() => { forgetPerson(); window.location.assign("/"); }).catch((e) => toast(errMsg(e), "error")); };
 
   const body = () => {
     if (!booted) return view === "tree" ? <HierarchySkeleton /> : <BoardSkeleton columns={[]} />;
@@ -573,7 +576,7 @@ export default function App() {
           onAttach={(n) => { setTarget(null); askChat(`Attach the file(s) to #${n}`); }}
         />
       )}
-      <Tour open={tour && booted} hosted={!!auth.hosted || !!auth.member} onClose={() => setTour(false)} />
+      <Tour open={tour && booted} hosted={!!auth.hosted || !!auth.member} member={auth.member ? { name: auth.me ?? "", running: auth.runningChats ?? 2, github: auth.connected } : undefined} onClose={() => setTour(false)} />
       <Toaster toasts={toasts} onDismiss={dismiss} />
     </>
   );

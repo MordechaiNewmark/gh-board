@@ -1,4 +1,5 @@
-// The pages shown before anyone is signed in: sign in, choose a password, link expired. Rendered here with no script
+// The pages shown before anyone is signed in: sign in, choose a password, link expired, and what the board stores
+// (/privacy). Rendered here with no script
 // (the Content-Security-Policy allows none), and every secret is typed into a form and sent in the request body, so it
 // needs no URL encoding and stays out of addresses and history. Nothing here holds a key.
 export const readForm = (req) => new Promise((resolve) => {
@@ -51,6 +52,18 @@ input[aria-invalid=true]{border-color:var(--bad)}
 .primary.gh svg{width:20px;height:20px}
 .foot{text-align:center;font-size:13px;color:var(--muted);margin-top:8px;text-wrap:balance}
 .foot a{color:inherit;text-underline-offset:3px}
+.foot+.foot{margin-top:0}
+main.doc{max-width:40rem;gap:0}
+.doc .brand{justify-content:flex-start}
+.doc h1{text-align:left;margin:20px 0 8px}
+.doc h2{font-size:16px;line-height:1.4;font-weight:600;margin:28px 0 6px}
+.doc p,.doc li{color:var(--fg);overflow-wrap:anywhere}
+.doc p{margin:0 0 10px}
+.doc .lead{text-align:left;margin-bottom:4px}
+.doc ul{margin:0 0 10px;padding-left:20px}
+.doc li{margin:4px 0}
+.doc a{color:inherit;text-underline-offset:3px}
+.doc .back{margin-top:28px;padding-top:16px;border-top:1px solid var(--line);font-size:14px;color:var(--muted)}
 details{margin-top:4px;border-top:1px solid var(--line);padding-top:4px}
 summary{display:flex;align-items:center;justify-content:center;gap:6px;min-height:44px;font-size:13px;color:var(--muted);cursor:pointer;border-radius:10px;list-style:none;-webkit-tap-highlight-color:transparent}
 summary::-webkit-details-marker{display:none}
@@ -69,12 +82,12 @@ const GITHUB = '<svg viewBox="0 0 16 16" aria-hidden="true"><path fill="currentC
 const WARN = '<svg viewBox="0 0 16 16" aria-hidden="true"><path fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" d="M8 4.75v3.5M8 11v.01"/><circle cx="8" cy="8" r="6.75" fill="none" stroke="currentColor" stroke-width="1.5"/></svg>';
 
 const alert = (id, text) => `<p class="alert" id="${id}" role="alert">${WARN}<span>${esc(text)}</span></p>`;
-const page = (res, status, title, body) => {
+const page = (res, status, title, body, kind = '') => {
   res.writeHead(status, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' });
   res.end(`<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><title>${esc(title)}</title>
 <link rel="manifest" href="/manifest.webmanifest"><link rel="apple-touch-icon" href="/apple-touch-icon.png"><meta name="mobile-web-app-capable" content="yes"><meta name="apple-mobile-web-app-capable" content="yes"><meta name="apple-mobile-web-app-title" content="gh-board">
 <style>${CSS}</style></head>
-<body><main><p class="brand">${MARK}gh-board</p>${body}</main></body></html>`);
+<body><main${kind ? ` class="${kind}"` : ''}><p class="brand">${MARK}gh-board</p>${body}</main></body></html>`);
 };
 
 const FIRST = 'Locked. Enter your access key.';
@@ -82,8 +95,10 @@ const FIRST = 'Locked. Enter your access key.';
  * The sign-in page. `message` is shown as a problem next to the form it is about: the access key form when `focus` is
  * "key", the email form when `focus` is "password" or an email came with it, else (always when `focus` is "sso") above the Google and GitHub buttons.
  * The words of a plain first visit (the default, or "Sign in with ..., or enter the access key.") are not a problem and are not shown as one.
+ * `open`: anyone with a GitHub account can join, so the page says what GitHub will ask for and what is kept, and links to /privacy.
+ * `encrypted`: what people store is encrypted (the hosted board); on a board on someone's computer it is kept in files there.
  */
-export function locked(req, res, url, message = FIRST, { github = false, google = false, password = false, email = '', focus = '', status = 401 } = {}) {
+export function locked(req, res, url, message = FIRST, { github = false, google = false, password = false, open = false, encrypted = false, email = '', focus = '', status = 401 } = {}) {
   if (url.pathname.startsWith('/api/')) { res.writeHead(401, { 'Content-Type': 'text/plain' }); return res.end(message); }
   const problem = !message || message === FIRST || /^Sign in with .+, or enter the access key\.$/.test(message) ? '' : String(message);
   const sso = google || github, only = !sso && !password; // only: the access key is the one way in
@@ -96,8 +111,12 @@ export function locked(req, res, url, message = FIRST, { github = false, google 
 <button class="btn ${button}" type="submit">${only ? 'Sign in' : 'Sign in with the access key'}</button></form>`;
   if (only) return page(res, status, 'gh-board sign in', `<h1>Sign in</h1><p class="lead">Enter the access key of this board.</p>${keyForm('primary')}`);
   // GitHub sign-in is closed: the owner adds people. Google lets anyone in unless the owner listed who may.
-  const foot = alone ? 'Only people added by the owner of this board can sign in.'
-    : [google && 'New here? Continue with Google to get your own space.', github && 'GitHub sign-in is for people the owner of this board has added.', password && (sso ? 'Email accounts and new passwords come from the owner too.' : 'No account, or forgot your password? Ask the owner of this board.')].filter(Boolean).join(' ');
+  const joining = github && open;
+  const foot = alone ? (joining ? 'Anyone with a GitHub account can join.' : 'Only people added by the owner of this board can sign in.')
+    : [google && 'New here? Continue with Google to get your own space.', github && (joining ? 'Anyone with a GitHub account can join with GitHub.' : 'GitHub sign-in is for people the owner of this board has added.'), password && (sso ? (joining ? 'Email accounts and new passwords come from the owner.' : 'Email accounts and new passwords come from the owner too.') : 'No account, or forgot your password? Ask the owner of this board.')].filter(Boolean).join(' ');
+  // Said before the button is pressed: what GitHub is about to ask for and why, and what is kept here.
+  const told = joining ? `<p class="foot">GitHub will ask you to give this board read and write access to your repositories, private ones included, and to see which organizations you are in. The board uses it to show your issues and code and to make the changes you ask for.</p>
+<p class="foot">Your keys and chats are ${encrypted ? 'stored encrypted' : 'kept on the computer that runs this board'}, apart from everyone else's. <a href="/privacy">What this board stores</a></p>` : '';
   page(res, status, 'gh-board sign in', `<h1>Sign in</h1>
 ${at === 'top' ? alert('sso-problem', problem) : ''}${sso ? `<div class="stack">${google ? `<a class="btn sso" href="/auth/google">${GOOGLE}Continue with Google</a>` : ''}${github ? `<a class="btn ${alone ? 'primary gh' : 'sso'}" href="/auth/github">${GITHUB}Continue with GitHub</a>` : ''}</div>` : ''}
 ${sso && password ? '<p class="or" role="separator">or</p>' : ''}
@@ -105,7 +124,7 @@ ${password ? `<form method="post" action="/auth/password">${at === 'password' ? 
 <div class="field"><label for="email">Email</label><input id="email" type="email" name="email" autocomplete="username" autocapitalize="off" spellcheck="false" inputmode="email" maxlength="254" required value="${esc(email)}"${!sso && !at && !email ? ' autofocus' : ''}${bad('password', 'password-problem')}></div>
 <div class="field"><label for="password">Password</label><input id="password" type="password" name="password" autocomplete="current-password" maxlength="200" required${at === 'password' ? ' autofocus' : ''}${bad('password', 'password-problem')}></div>
 <button class="btn primary" type="submit">Sign in</button></form>` : ''}
-<p class="foot">${foot}</p>
+<p class="foot">${foot}</p>${told}
 <details${at === 'key' ? ' open' : ''}><summary>Use an access key instead</summary>${keyForm('quiet')}</details>`);
 }
 
@@ -125,4 +144,73 @@ export function setPassword(res, { token = '', email = '', message = '', status,
 <div class="field"><label for="password">New password</label><input id="password" type="password" name="password" autocomplete="new-password" minlength="12" maxlength="200" required autofocus aria-describedby="password-rule${message ? ' password-problem' : ''}"${message ? ' aria-invalid="true"' : ''}><p class="hint" id="password-rule">At least 12 characters. A few words in a row work well.</p></div>
 <div class="field"><label for="confirm">Repeat the password</label><input id="confirm" type="password" name="confirm" autocomplete="new-password" minlength="12" maxlength="200" required${bad}></div>
 <button class="btn primary" type="submit">Save and sign in</button></form>`);
+}
+
+const link = (href, text = href) => `<a href="${esc(href)}" rel="noopener noreferrer">${esc(text)}</a>`;
+/** PRIVACY_CONTACT as it is shown: an email address or an https address becomes a link, anything else stays words. */
+const contactLine = (v) => {
+  const c = String(v ?? '').replace(/[\0-\x1f\x7f]/g, ' ').trim().slice(0, 300);
+  if (!c) return '';
+  if (/^[^\s@<>"']+@[^\s@<>"']+\.[^\s@<>"']+$/.test(c)) return link(`mailto:${c}`, c);
+  if (/^https:\/\/[^\s<>"']+$/.test(c)) return link(c);
+  return esc(c);
+};
+
+/**
+ * /privacy: what the board keeps about a person who signs in, in ordinary words. Public, and the same for everyone: it
+ * names nobody. Every sentence says what the code does; the numbers come from the code's own settings.
+ * @param {{ hosted: boolean, contact?: string, idleHours: number, maxDays: number, chats: number, storageMb: number,
+ *   chatKb: number, sweepMinutes: number, signInMinutes: number, github: boolean }} o
+ */
+export function privacy(res, { hosted, contact = '', idleHours, maxDays, chats, storageMb, chatKb, sweepMinutes, signInMinutes, github, others = false }) {
+  const who = contactLine(contact);
+  page(res, 200, 'gh-board: what this board stores', `<h1>What this board stores</h1>
+<p class="lead">This board is run by one person, its owner. This page says what it keeps about you when you sign in, who can reach it, and how you delete it. It is about people who are not the owner.</p>
+
+<h2>What is stored</h2>
+<ul>
+<li>Who you are: ${github ? 'your GitHub account number, your username, the address of your profile picture, the date you were added or joined, and whether you joined by yourself' : 'the email you sign in with and, if the owner added you by email, the date'}.${github && others ? ' If you sign in with an email or with Google instead: that email or Google account number and, if the owner added you by email, the date and a one-way code of your password.' : ''}</li>
+<li>Your GitHub access: the token GitHub gives the board when you sign in with GitHub, and the token of any other GitHub account you connect. With it the board acts on your repositories as you.</li>
+<li>The AI keys you add (Anthropic, OpenAI, Google Gemini) and the models you choose.</li>
+<li>Your chats: what you wrote, the answers, the changes the assistant proposed, the names of files you attached, and which repository each chat is about.</li>
+${hosted ? '<li>If you connect your computer: its name, the folder and the list of repositories it reports, and the key it proves itself with. What the board asks your computer to do, and its answers, wait there for a few minutes at most.</li>\n' : ''}<li>Your sign-in: one record for each browser you are signed in on, with your account number and username and the times it was made and last used.</li>
+<li>Counts: how many requests and chat messages you sent in the current minute and hour.${github ? ` When someone signs in with GitHub, the board also counts sign-ins from that network address for ${signInMinutes} minutes. It keeps a one-way code made from the address, not the address.` : ''}</li>
+</ul>
+<p>Files you attach to a chat, and files the assistant makes for you to download, are held in the server's memory and are not saved with the chat: a download for one hour, an attachment until newer chats push it out or the server stops.</p>
+<p>Your repositories, issues and code stay on GitHub. The board reads them when you look at them and does not keep a copy.</p>
+
+<h2>Where</h2>
+${hosted
+    ? `<p>In the database of this deployment: one Redis database that the owner connected to it. Your tokens, keys, chats, your entry in the list of people and the details of a connected computer are encrypted before they are written there. Sign-in records, counts and the names of the entries are not encrypted: they hold your account number and username, and never a token, a key or a chat.</p>
+<p>A running server also keeps working copies in its memory and its temporary folder: your tokens and keys, and the assistant's working record of a conversation, which includes the text of files you attached. They are gone when that server stops.</p>`
+    : `<p>On the computer that runs this board, in a folder of your own beside the owner's data. These are ordinary files and are not encrypted. The folder also holds the assistant's working record of your conversations with Claude, which includes the text of files you attached.</p>`}
+
+<h2>For how long</h2>
+<p>Until you delete it. Nothing is removed only because time has passed, except:</p>
+<ul>
+<li>A sign-in ends after ${idleHours} hours without use, and ${maxDays} days after you signed in.</li>
+<li>A count expires when the minute or hour it counts is over${github ? `, a count of sign-ins after ${signInMinutes} minutes` : ''}.</li>
+<li>The board keeps your newest ${chats} chats, and at most ${storageMb} MB of them. Beyond that the oldest chats are deleted. A very long chat keeps its newest ${chatKb} KB.</li>
+</ul>
+<p>The owner can remove you or block you. Either deletes what you stored here. A block keeps your GitHub account number and username, so that you cannot join again.</p>
+
+<h2>Who can reach it</h2>
+<p>You, when you are signed in. Other people who use this board cannot: each person's data is kept apart and every request is checked against the person who is signed in.</p>
+<p>The owner runs the server and holds the encryption key, so the owner is technically able to read everything stored here, your keys and chats included. The board gives the owner no page that shows them: in the app the owner sees your username, your picture, the date you joined, and can remove or block you.</p>
+<p>${hosted ? 'The companies that host the server and the database handle the data as well, and keep their own logs of requests.' : 'Anyone who can use that computer with the owner\'s rights can read the files.'}</p>
+
+<h2>What leaves the board</h2>
+<ul>
+<li>To the AI provider whose key you added: what you write in a chat, the text and pictures you attach, and what the assistant reads from your repositories and issues to answer. It goes under your own key and account there, and that provider's terms apply. Without a key of your own the chat does not answer.</li>
+<li>To GitHub: everything the board shows or changes there is done with your GitHub access, as you.</li>
+<li>Your browser loads profile pictures and images in issues straight from GitHub.</li>
+</ul>
+<p>The board has no analytics, no advertising and sends no email. It sets one cookie that keeps you signed in, and a short one while you sign in. Your browser also remembers a few choices, such as the last chat you had open.</p>
+
+<h2>How to delete it</h2>
+<ul>
+<li>Everything at once: Settings, Sign-in session, Delete my account. It deletes your saved keys, your GitHub connection, your chats${hosted ? ', the connection to your computer' : ''} and your place in the list of people, ends your sign-in on every browser, ${github ? 'asks GitHub to cancel the access you gave this board, ' : ''}and signs you out. Two things are left: the records of the sign-ins it ended, which hold your account number and username and expire within ${idleHours} hours, and a number kept under your account number, which is what keeps those sign-ins ended. The counts expire by themselves.${hosted ? ` Other running copies of the server drop their working copies the next time they are used, within about ${sweepMinutes} minutes, or when they stop.` : ''}</li>
+<li>One thing: delete a chat from the list of chats, remove a key in Settings, or disconnect a GitHub account under GitHub accounts.</li>
+${github ? `<li>At GitHub: you can cancel this board's access yourself at any time, at ${link('https://github.com/settings/applications', 'github.com/settings/applications')}.</li>\n` : ''}</ul>
+${who ? `<h2>Questions</h2>\n<p>${who}</p>\n` : ''}<p class="back"><a href="/">Back to the board</a></p>`, 'doc');
 }

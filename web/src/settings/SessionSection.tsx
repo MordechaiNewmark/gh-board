@@ -3,14 +3,16 @@ import { Loader2Icon } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { api, errMsg } from "@/lib/api";
+import { forgetPerson } from "@/lib/person";
 import { PaneHead, Problem, SubHead } from "./bits";
 import { MIN_PASSWORD } from "./UsersSection";
 
 type Session = { signedIn: boolean; idleHours: number; maxDays: number };
 
 /* Settings > Sign-in session. Renders nothing where no sign-in is needed (the board on this computer). */
-export function SessionSection({ open, passwordEmail }: { open: boolean; passwordEmail?: string }) {
+export function SessionSection({ open, passwordEmail, member }: { open: boolean; passwordEmail?: string; member?: boolean }) {
   const [s, setS] = useState<Session | null>(null);
   const [busy, setBusy] = useState("");
   const [error, setError] = useState("");
@@ -25,7 +27,7 @@ export function SessionSection({ open, passwordEmail }: { open: boolean; passwor
   const out = async (name: "logout" | "logout-all") => {
     if (busy) return;
     setBusy(name); setError("");
-    try { await api(`/api/session/${name}`, {}); window.location.assign("/"); }
+    try { await api(`/api/session/${name}`, {}); forgetPerson(); window.location.assign("/"); }
     catch (e) { setError(errMsg(e)); setBusy(""); }
   };
 
@@ -39,6 +41,7 @@ export function SessionSection({ open, passwordEmail }: { open: boolean; passwor
       </div>
       {error && <Problem text={error} />}
       {passwordEmail && <ChangePassword open={open} email={passwordEmail} />}
+      {member && <DeleteAccount open={open} />}
     </section>
   );
 }
@@ -74,5 +77,74 @@ function ChangePassword({ open, email }: { open: boolean; email: string }) {
       {error && <Problem text={error} />}
       {done && <p role="status" className="text-[13px] text-success">Password changed. Your other sessions were signed out.</p>}
     </form>
+  );
+}
+
+type Account = { member: boolean; name?: string; kind?: "github" | "google" | "password"; rejoin?: boolean; hosted?: boolean };
+
+/* For a member: delete everything the board holds about them, after they type their own name. The owner has no such button. */
+function DeleteAccount({ open }: { open: boolean }) {
+  const [account, setAccount] = useState<Account | null>(null);
+  const [asking, setAsking] = useState(false);
+  const [typed, setTyped] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const id = useId();
+  useEffect(() => {
+    if (!open) { setAsking(false); setTyped(""); setError(""); return; }
+    let live = true;
+    api<Account>("/api/account").then((r) => { if (live) setAccount(r); }).catch(() => {});
+    return () => { live = false; };
+  }, [open]);
+  if (!account?.member || !account.name) return null;
+  const name = account.name;
+  const match = typed.trim().toLowerCase() === name.toLowerCase();
+  const remove = async (e: FormEvent) => {
+    e.preventDefault();
+    if (busy || !match) return;
+    setBusy(true); setError("");
+    try { await api("/api/account/delete", { confirm: typed.trim() }); forgetPerson(); window.location.assign("/"); }
+    catch (err) { setError(`${errMsg(err)} Nothing you still see here was kept from you: try again to finish.`); setBusy(false); }
+  };
+  const after = account.kind === "github"
+    ? account.rejoin ? "You can join again later by signing in with GitHub. You would start empty." : "To come back you would have to ask the owner of this board to add you again."
+    : account.kind === "google" ? "You can sign in again later with Google. You would start empty." : "To come back you would have to ask the owner of this board for a new link.";
+  return (
+    <div className="flex flex-col gap-2 border-t pt-4">
+      <SubHead>Delete my account</SubHead>
+      <p className="text-[13px] leading-relaxed text-muted-foreground">Deletes everything this board holds about you and signs you out. Your repositories and issues on GitHub are not touched. <a className="underline underline-offset-2" href="/privacy" target="_blank" rel="noopener">What this board stores</a></p>
+      <div><Button type="button" variant="outline" className="text-destructive hover:text-destructive" onClick={() => { setTyped(""); setError(""); setAsking(true); }}>Delete my account…</Button></div>
+      <Dialog open={asking} onOpenChange={(o) => { if (!o && !busy) setAsking(false); }}>
+        <DialogContent className="gap-4 sm:max-w-md">
+          <form className="flex flex-col gap-4" onSubmit={remove}>
+            <DialogHeader className="min-w-0">
+              <DialogTitle>Delete your account?</DialogTitle>
+              <DialogDescription asChild>
+                <div className="flex flex-col gap-2 text-[13px] leading-relaxed text-muted-foreground">
+                  <p>This deletes, for good:</p>
+                  <ul className="list-disc pl-5">
+                    <li>your saved AI keys</li>
+                    <li>your GitHub connection here{account.kind === "github" ? ". The board also asks GitHub to cancel the access you gave it" : ""}</li>
+                    <li>all your chats</li>
+                    {account.hosted && <li>the connection to your computer</li>}
+                    <li>your sign-in on every device, and your place on this board</li>
+                  </ul>
+                  <p>It cannot be undone. {after}</p>
+                </div>
+              </DialogDescription>
+            </DialogHeader>
+            <div className="flex flex-col gap-1.5">
+              <Label htmlFor={`${id}-confirm`} className="text-[13px] [overflow-wrap:anywhere]">Type <b className="font-semibold">{name}</b> to confirm</Label>
+              <Input id={`${id}-confirm`} autoComplete="off" autoCapitalize="none" autoCorrect="off" spellCheck={false} maxLength={320} value={typed} onChange={(e) => setTyped(e.target.value)} />
+            </div>
+            {error && <Problem text={error} />}
+            <DialogFooter>
+              <Button type="button" variant="ghost" disabled={busy} onClick={() => setAsking(false)}>Cancel</Button>
+              <Button type="submit" variant="destructive" disabled={busy || !match}>{busy && <Loader2Icon className="animate-spin" />}Delete my account</Button>
+            </DialogFooter>
+          </form>
+        </DialogContent>
+      </Dialog>
+    </div>
   );
 }

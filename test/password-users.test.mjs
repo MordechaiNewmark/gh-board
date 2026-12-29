@@ -1,5 +1,6 @@
 // Email and password users on a real server on your own computer: the owner adds people with a one-time link, they are
 // members and reach nothing of the owner's, and turning off, removing or a new password ends the right sessions.
+import { bare } from './browser.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';
@@ -36,7 +37,7 @@ let from = 0;
 const address = () => `10.1.${Math.floor(++from / 250)}.${from % 250 + 1}`;
 /** A form posted by the board's own page (a browser says so in Origin), or as `headers` say. */
 async function post(path, fields, { headers = { origin: BASE }, session = '', ip = address() } = {}) {
-  const res = await fetch(BASE + path, { method: 'POST', redirect: 'manual', headers: { ...headers, cookie: session, 'x-forwarded-for': ip }, body: new URLSearchParams(fields) });
+  const res = await bare(BASE + path, { method: 'POST', redirect: 'manual', headers: { ...headers, cookie: session, 'x-forwarded-for': ip }, body: new URLSearchParams(fields) }); // exactly these headers: this is where the refusals are tested
   return { status: res.status, text: await res.text(), session: cookie(res), location: res.headers.get('location'), setCookie: res.headers.getSetCookie().join('\n') };
 }
 const signIn = (email, password, o) => post('/auth/password', { email, password }, o);

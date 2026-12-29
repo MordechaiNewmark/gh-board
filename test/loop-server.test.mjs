@@ -1,6 +1,7 @@
 // The loop over HTTP: a real server process (writes enabled, planner chat mode) talking only to the mock GitHub,
 // with the stub CLI in place of Claude Code. Covers the human actions (merge / request changes / close), the
 // planner tool set, and that the runner cannot be started without a confirmation.
+import './browser.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';

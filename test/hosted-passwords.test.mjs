@@ -144,7 +144,9 @@ test('removing someone deletes their entries and nobody else\'s', async () => {
 
   for (const id of ['owner', '', '*', `${carol.id}`.replace('p-', 'u:p-'), `${bob.id}:x`, 2, 'g-1', null]) assert.equal((await send('/api/users/remove', { cookie: owner, body: { id } })).status, 400, String(id));
   assert.deepEqual((await send('/api/users/remove', { cookie: owner, body: { id: bob.id } })).json, { ok: true });
-  assert.deepEqual(keysWith(bob.id), [`gh-board:epoch:${bob.id}`], 'only the mark that ended their sessions stays');
+  // Beside it, only the count of their requests in the last minute, which holds a number and expires by itself.
+  assert.deepEqual(keysWith(bob.id).filter((k) => !k.startsWith('gh-board:rl:')), [`gh-board:epoch:${bob.id}`], 'only the mark that ended their sessions stays');
+  for (const k of keysWith(bob.id).filter((k) => k.startsWith('gh-board:rl:'))) assert.ok(db.raw().get(k).x > 0 && /^\d+$/.test(String(db.raw().get(k).v)), `${k} is a number that expires`);
   assert.ok(![...fields().keys()].some((k) => k.includes(bob.id)));
   assert.deepEqual(others().filter((k) => k !== `gh-board:epoch:${bob.id}`), before, 'everything else is where it was');
   assert.deepEqual([...fields().keys()].filter((k) => k.includes(carol.id)).sort(), carolFields);

@@ -1,5 +1,6 @@
 // Over HTTP: chats that are saved, the folder repositories are cloned into, and a hosted board reading a paired computer.
 // Two real servers run on fakes: a local one, and the hosted one in front of an in-memory database.
+import './browser.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';

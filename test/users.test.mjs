@@ -2,6 +2,7 @@
 // API. "alice" owns the board; "bob" signs in as a member, once she has added him, and must reach nothing of hers.
 // Nobody else comes in: "dave" was never added, "erin" is added and removed, "carol-work" is blocked.
 // LOGIN_METHODS is not set, so GitHub is the one way in beside the access key, though Google's settings are there.
+import './browser.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';
@@ -43,7 +44,7 @@ writeFileSync(join(data, '.gh-token'), TOK.alice);
 const child = spawn(process.execPath, ['server.mjs'], {
   cwd: ROOT, stdio: 'ignore',
   env: { ...process.env, PORT: String(PORT), HOST: '127.0.0.1', ACCESS_KEY: KEY, ALLOWED_HOSTS: '', READ_ONLY: '', CHAT_MODE: '', HOSTED: '', VERCEL: '', GH_BOARD_DATA_DIR: data,
-    GITHUB_API_URL: gh, GITHUB_OAUTH_URL: gh, GITHUB_CLIENT_ID: 'client-id', GITHUB_CLIENT_SECRET: 'oauth-secret', OWNER_GITHUB_LOGIN: 'Alice', BLOCKED_GITHUB_LOGINS: 'Carol-Work',
+    GITHUB_API_URL: gh, GITHUB_OAUTH_URL: gh, GITHUB_CLIENT_ID: 'client-id', GITHUB_CLIENT_SECRET: 'oauth-secret', GITHUB_SIGNINS_PER_ADDRESS: '1000', OWNER_GITHUB_LOGIN: 'Alice', BLOCKED_GITHUB_LOGINS: 'Carol-Work',
     LOGIN_METHODS: '', GOOGLE_CLIENT_ID: 'google-client-id', GOOGLE_CLIENT_SECRET: 'google-secret', OWNER_GOOGLE_SUB: '', ALLOWED_GOOGLE_ACCOUNTS: '', BLOCKED_GOOGLE_ACCOUNTS: '',
     ANTHROPIC_BASE_URL: mock.base, GITHUB_TOKEN: '', GH_TOKEN: '', CLAUDE_CODE_OAUTH_TOKEN: '', ANTHROPIC_API_KEY: '', CLAUDE_MODEL: '', PROVIDERS_FILE: join(data, 'providers.json'),
     OPENAI_API_KEY: OWNER_LLM_KEY, OPENAI_BASE_URL: `${llm.origin}/v1`, GEMINI_API_KEY: '', GOOGLE_API_KEY: '' },
@@ -136,7 +137,7 @@ test('someone the owner has not added is refused by name: no session, nothing ma
 
 test('the owner adds people by username: resolved by GitHub to an id, personal accounts only', async () => {
   const empty = (await read(owner, '/api/users')).json.github;
-  assert.deepEqual(empty, { ready: true, missing: [], owner: 'alice', available: true, reason: '', people: [] });
+  assert.deepEqual(empty, { ready: true, missing: [], owner: 'alice', available: true, reason: '', people: [], blocked: [], signup: { mode: 'invited', source: 'default', default: 'invited', cap: 200, pinned: false } });
   for (const [login, why] of [['', /Enter a GitHub username/], ['bob smith', /Enter a GitHub username/], ['../bob', /Enter a GitHub username/], [{ a: 1 }, /Enter a GitHub username/], ['nobody-here', /GitHub has no user named nobody-here/],
     ['acme', /acme is an organization/], ['Alice', /That is you/], ['carol-work', /BLOCKED_GITHUB_LOGINS/]]) {
     const r = await read(owner, '/api/users/github/add', { login });

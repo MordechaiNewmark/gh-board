@@ -31,7 +31,7 @@ const data = mkdtempSync(join(tmpdir(), 'ghb-hu-'));
 const KEY = 'hosted-test-access-key-0123456789';
 for (const k of Object.keys(process.env)) if (/_API_KEY$/.test(k)) delete process.env[k];
 Object.assign(process.env, { HOSTED: '1', ACCESS_KEY: KEY, GH_BOARD_DATA_DIR: data, GITHUB_TOKEN: TOK.alice, GH_TOKEN: '', GITHUB_API_URL: gh, GITHUB_OAUTH_URL: gh, ANTHROPIC_BASE_URL: mock.base, CLAUDE_CODE_OAUTH_TOKEN: '', READ_ONLY: '', CHAT_MODE: '',
-  LOGIN_METHODS: '', GITHUB_CLIENT_ID: 'client-id', GITHUB_CLIENT_SECRET: 'oauth-secret', OWNER_GITHUB_LOGIN: 'alice', BLOCKED_GITHUB_LOGINS: '', GOOGLE_CLIENT_ID: 'google-client-id', GOOGLE_CLIENT_SECRET: 'google-secret', OWNER_GOOGLE_SUB: '',
+  LOGIN_METHODS: '', GITHUB_CLIENT_ID: 'client-id', GITHUB_CLIENT_SECRET: 'oauth-secret', GITHUB_SIGNINS_PER_ADDRESS: '1000', OWNER_GITHUB_LOGIN: 'alice', BLOCKED_GITHUB_LOGINS: '', GOOGLE_CLIENT_ID: 'google-client-id', GOOGLE_CLIENT_SECRET: 'google-secret', OWNER_GOOGLE_SUB: '',
   KV_REST_API_URL: db.url, KV_REST_API_TOKEN: db.token });
 // The same key and database as the board, to read what it sealed and to write as another server instance would.
 const vault = createVault(KEY, { KV_REST_API_URL: db.url, KV_REST_API_TOKEN: db.token });
@@ -59,7 +59,7 @@ async function signIn(code) {
 }
 const keys = (text) => [...db.raw().keys()].filter((k) => k.includes(text)).sort();
 const list = () => db.raw().get('gh-board:gh:users')?.v || new Map();
-const stored = (user) => { const row = db.raw().get(user ? `gh-board:state:u:${user}` : 'gh-board:state'); return row ? vault.open(row.v) : null; };
+const stored = (user) => { const row = db.raw().get(user ? `gh-board:state:u:${user}` : 'gh-board:state'); return row ? vault.openState(row.v, user) : null; };
 
 const owner = cookieOf(await send('/signin', { form: { key: KEY } }), 'ghbs');
 assert.ok(owner);
@@ -121,7 +121,7 @@ test('while the database is down nobody is let in, and a member does not turn in
       assert.ok(r.status >= 500, `${path} ${r.status}`);
     }
     const tried = await signIn('bob');
-    assert.deepEqual([tried.session, tried.status], ['', 401]);
+    assert.deepEqual([tried.session, tried.status], ['', 503]);
     assert.ok(!/has not been added/.test(tried.text), 'not knowing is not the same as not being on the list');
     const add = await send('/api/users/github/add', { cookie: owner, body: { login: 'dave' } });
     assert.ok(add.status >= 500);

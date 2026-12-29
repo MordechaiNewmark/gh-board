@@ -87,6 +87,9 @@ export function fileUsers(file, now = Date.now, damaged = DAMAGED) {
     fields: async (names) => { const { fields } = read(); return names.map((n) => fields.get(n) ?? null); },
     all: async () => read().fields,
     put: async (name, value) => change((d) => { d.fields.set(name, String(value)); return { changed: true }; }),
+    /** Write a field only if it is not there yet: true when this call made it. */
+    putNew: async (name, value) => change((d) => { if (d.fields.has(name)) return { value: false }; d.fields.set(name, String(value)); return { changed: true, value: true }; }),
+    size: async () => read().fields.size,
     drop: async (names) => change((d) => ({ changed: names.filter((n) => d.fields.delete(n)).length > 0 })),
     linkSet: async (k, v, ttl) => change((d) => { d.links.set(k, { v: String(v), x: now() + ttl * 1000 }); return { changed: true }; }),
     linkGet: async (k) => link(read(), k),
@@ -111,6 +114,8 @@ export function redisUsers(command, name = 'pw') {
       return m;
     },
     put: async (name, value) => { await command(['HSET', H, name, String(value)]); },
+    putNew: async (name, value) => Number(await command(['HSETNX', H, name, String(value)])) === 1, // of two servers at once, one makes it
+    size: async () => Number(await command(['HLEN', H])) || 0,
     drop: async (names) => { if (names.length) await command(['HDEL', H, ...names]); },
     linkSet: async (k, v, ttl) => { await command(['SET', L(k), String(v), 'EX', String(ttl)]); },
     linkGet: async (k) => command(['GET', L(k)]),

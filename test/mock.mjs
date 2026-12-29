@@ -38,6 +38,7 @@ export async function startMock({ listLoopRepos = false } = {}) {
   const revoked = new Set();
   const renamed = new Map(); // id -> the username it has now
   const log = []; // { login, token, method, path }
+  const grants = []; // tokens whose whole grant an OAuth app gave up (DELETE /applications/<client id>/grant)
   const revocations = []; // tokens an OAuth app took back (DELETE /applications/<client id>/token)
   let lookupsDown = false;
   const server = http.createServer((req, res) => {
@@ -58,6 +59,11 @@ export async function startMock({ listLoopRepos = false } = {}) {
       if (/^\/applications\/[^/]+\/token$/.test(url.pathname) && req.method === 'DELETE') {
         if (!/^Basic /.test(req.headers.authorization || '')) return send(401, { message: 'Bad credentials' });
         revocations.push(json.access_token);
+        res.writeHead(204); return res.end();
+      }
+      if (/^\/applications\/[^/]+\/grant$/.test(url.pathname) && req.method === 'DELETE') {
+        if (!/^Basic /.test(req.headers.authorization || '')) return send(401, { message: 'Bad credentials' });
+        grants.push(json.access_token);
         res.writeHead(204); return res.end();
       }
       const named = /^\/users\/([^/]+)$/.exec(url.pathname);
@@ -100,7 +106,7 @@ export async function startMock({ listLoopRepos = false } = {}) {
   await new Promise((r) => server.listen(0, '127.0.0.1', r));
   const base = `http://127.0.0.1:${server.address().port}`;
   return {
-    base, log, worlds, revocations, revoke: (t) => revoked.add(t), restore: (t) => revoked.delete(t),
+    base, log, worlds, revocations, grants, revoke: (t) => revoked.add(t), restore: (t) => revoked.delete(t),
     rename: (id, name) => renamed.set(id, name), // the account keeps its id; its old username is free again
     failLookups: (on) => { lookupsDown = on; },
     writes: () => log.filter((e) => e.method && e.method !== 'GET'),

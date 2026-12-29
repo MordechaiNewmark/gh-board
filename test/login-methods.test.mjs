@@ -2,6 +2,7 @@
 // that is not listed is off even with everything it needs in place: no form, its addresses answer like any unknown
 // one, the owner's side of it does nothing, and sessions made with it stop being valid. What it stored is kept, so
 // listing it again brings the people back. The access key works throughout.
+import './browser.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
@@ -26,7 +27,7 @@ async function start(methods, extra = {}) {
   await stop();
   output = '';
   const env = { ...process.env, PORT: String(PORT), HOST: '127.0.0.1', ACCESS_KEY: KEY, ALLOWED_HOSTS: '', READ_ONLY: '', CHAT_MODE: '', HOSTED: '', VERCEL: '', GH_BOARD_DATA_DIR: data,
-    GITHUB_API_URL: mock.base, GITHUB_OAUTH_URL: mock.base, GITHUB_CLIENT_ID: 'client-id', GITHUB_CLIENT_SECRET: 'oauth-secret', OWNER_GITHUB_LOGIN: 'alice', BLOCKED_GITHUB_LOGINS: '',
+    GITHUB_API_URL: mock.base, GITHUB_OAUTH_URL: mock.base, GITHUB_CLIENT_ID: 'client-id', GITHUB_CLIENT_SECRET: 'oauth-secret', GITHUB_SIGNINS_PER_ADDRESS: '1000', OWNER_GITHUB_LOGIN: 'alice', BLOCKED_GITHUB_LOGINS: '',
     GOOGLE_CLIENT_ID: 'google-client-id', GOOGLE_CLIENT_SECRET: 'google-secret', GOOGLE_OAUTH_URL: mock.base, OWNER_GOOGLE_SUB: '', ALLOWED_GOOGLE_ACCOUNTS: '', BLOCKED_GOOGLE_ACCOUNTS: '',
     ANTHROPIC_BASE_URL: mock.base, GITHUB_TOKEN: '', GH_TOKEN: '', CLAUDE_CODE_OAUTH_TOKEN: '', ANTHROPIC_API_KEY: '', CLAUDE_MODEL: '', PROVIDERS_FILE: join(data, 'providers.json'), OPENAI_API_KEY: '', GEMINI_API_KEY: '', GOOGLE_API_KEY: '', ...extra };
   delete env.LOGIN_METHODS;

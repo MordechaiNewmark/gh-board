@@ -22,7 +22,7 @@ test.after(async () => { server.closeAllConnections(); server.close(); google.cl
 
 const HOST = 'gh-board.example.vercel.app';
 const send = (path, { cookie = '', body } = {}) => new Promise((resolve, reject) => {
-  const req = http.request({ host: '127.0.0.1', port: server.address().port, path, method: body ? 'POST' : 'GET', headers: { host: HOST, 'x-forwarded-proto': 'https', cookie, ...(body && { 'content-type': 'application/json' }) } }, (res) => {
+  const req = http.request({ host: '127.0.0.1', port: server.address().port, path, method: body ? 'POST' : 'GET', headers: { host: HOST, 'x-forwarded-proto': 'https', cookie, ...(body && { 'content-type': 'application/json', 'sec-fetch-site': 'same-origin' }) } }, (res) => {
     let text = ''; res.on('data', (c) => (text += c));
     res.on('end', () => { let json = null; try { json = JSON.parse(text); } catch {} resolve({ status: res.statusCode, headers: res.headers, json, text }); });
   });

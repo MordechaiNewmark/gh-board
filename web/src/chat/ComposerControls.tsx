@@ -6,7 +6,9 @@ import { Skeleton } from "@/components/ui/skeleton";
 import type { Auth, Repo, RepoAccount } from "@/lib/api";
 import { ago } from "@/lib/loop";
 import { cn } from "@/lib/utils";
-import { useProviders, useSelection } from "@/settings/providers";
+import { Button } from "@/components/ui/button";
+import { requestSettingsSection } from "@/settings/bits";
+import { CLAUDE, useProviders, useSelection } from "@/settings/providers";
 import { ANALYSES, useAnalyze } from "./Analyze";
 import { useConversations } from "./conversations";
 import { GITHUB, parseLogin, resolveTarget } from "./login";
@@ -78,11 +80,37 @@ export function ComposerPlus() {
 }
 
 /* The empty chat, above the message box: a short greeting, and for the chosen repository a few ways to begin. */
+/* Where a key for each provider is made. */
+const KEY_PAGES = [["Anthropic", "https://platform.claude.com/settings/keys"], ["OpenAI", "https://platform.openai.com/api-keys"], ["Google Gemini", "https://aistudio.google.com/apikey"]] as const;
+
+/* A member's first screen: GitHub is connected by signing in; what is missing is an AI key of their own. Gone once any key is saved. */
+function KeyNudge() {
+  const { auth, openSettings } = useControls();
+  const { view } = useProviders();
+  if (!auth.member || !view) return null;
+  const hasKey = !!auth.claude?.tail || view.providers.some((p) => p.id !== CLAUDE && p.hasKey);
+  if (hasKey) return null;
+  const go = (section: "account" | "providers") => { requestSettingsSection(section); openSettings(); };
+  return (
+    <section data-tour="aikey" aria-label="Add an AI key" className="mb-4 flex w-full max-w-xl flex-col gap-2.5 self-center rounded-xl border bg-card p-4 text-left text-[13px] leading-relaxed">
+      {auth.connected && <p className="flex items-center gap-2 text-muted-foreground"><CheckIcon aria-hidden className="size-4 shrink-0 text-success" /><span className="min-w-0 [overflow-wrap:anywhere]">GitHub is connected{auth.login ? <> as <span className="text-foreground">@{auth.login}</span></> : null}. Your repositories are below.</span></p>}
+      <h3 className="text-[15px] font-semibold leading-snug">Add an AI key to start chatting</h3>
+      <p className="text-muted-foreground">The chat answers with an AI account of your own. Add an API key from one provider; what you send in a chat goes to that provider and is charged to your account there. The board works without one, as a board over your issues.</p>
+      <div className="flex flex-wrap gap-2">
+        <Button type="button" onClick={() => go("account")}>Add an Anthropic key</Button>
+        <Button type="button" variant="outline" onClick={() => go("providers")}>Add an OpenAI or Gemini key</Button>
+      </div>
+      <p className="text-[12.5px] text-muted-foreground">Get a key: {KEY_PAGES.map(([name, href], i) => <span key={name}>{i > 0 && ", "}<a className="font-medium text-foreground underline underline-offset-2" href={href} target="_blank" rel="noopener noreferrer">{name}</a></span>)}. Your key is stored for you alone. <a className="underline underline-offset-2" href="/privacy" target="_blank" rel="noopener">What this board stores</a></p>
+    </section>
+  );
+}
+
 export function ChatWelcome() {
   const { pickRepo } = useControls();
   const { repo, disabled, run } = useAnalyze();
   return (
     <div className="mb-5 flex flex-col items-center gap-1.5 px-2 text-center">
+      <KeyNudge />
       <h2 className="fade-in slide-in-from-bottom-1 animate-in fill-mode-both text-[26px] font-medium leading-tight tracking-tight duration-200 motion-reduce:animate-none">What should we build?</h2>
       <p className="flex max-w-full flex-wrap items-center justify-center gap-x-0.5 text-sm text-muted-foreground">
         {repo && <span>Planning for</span>}
@@ -168,7 +196,7 @@ export function ComposerFooter() {
         </span>
         <ProviderPicker claudeModel={auth.claude?.model ?? ""} claudeSignIn={claude} onClaudeModel={changeClaudeModel} onOpenSettings={openSettings} onSignIn={() => openSignIn({ target: resolveTarget("", provider, view) ?? "" })} />
         <button type="button" aria-pressed={autoApprove} aria-label="Auto-approve writes" onClick={() => setAutoApprove(!autoApprove)}
-          title={autoApprove ? "Auto-approve is on: this chat writes to GitHub without asking. Click to turn it off." : "Auto-approve is off: you approve each change. Click to turn it on."}
+          title={autoApprove ? `Auto-approve is on: this chat writes to GitHub without asking.${auth.member ? " It still asks before deleting, closing, or creating many issues at once." : ""} Click to turn it off.` : `Auto-approve is off: you approve each change. Click to turn it on.${auth.member ? " With it on, the chat still asks before deleting, closing, or creating many issues at once." : ""}`}
           className={cn(QUIET, autoApprove && "bg-amber-500/15 font-medium text-amber-800 hover:bg-amber-500/25 hover:text-amber-900 dark:text-amber-200 dark:hover:text-amber-100")}>
           {autoApprove && <ZapIcon aria-hidden className="size-3.5 shrink-0 fill-current" />}
           <span className="truncate">{autoApprove ? "Auto-approve on" : "Ask before writing"}</span>

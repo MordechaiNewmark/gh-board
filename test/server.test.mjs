@@ -1,5 +1,6 @@
 // End-to-end over HTTP: a real server process on a spare port, READ_ONLY=1, talking only to the local mock.
 // It gets its own data folder, so the real .gh-accounts.json / .claude-auth.json are never touched.
+import './browser.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';

@@ -45,7 +45,7 @@ test.after(async () => { db.close(); server.close(); await mock.close(); rmSync(
 
 const HOST = 'gh-board.example.vercel.app';
 const send = (path, { headers = {}, body, form } = {}) => new Promise((resolve, reject) => {
-  const req = http.request({ host: '127.0.0.1', port: server.address().port, path, method: body || form ? 'POST' : 'GET', headers: { host: HOST, 'x-forwarded-proto': 'https', ...(form && { 'content-type': 'application/x-www-form-urlencoded' }), ...headers } }, (res) => {
+  const req = http.request({ host: '127.0.0.1', port: server.address().port, path, method: body || form ? 'POST' : 'GET', headers: { host: HOST, 'x-forwarded-proto': 'https', ...(form && { 'content-type': 'application/x-www-form-urlencoded' }), ...((body || form) && { 'sec-fetch-site': 'same-origin' }), ...headers } }, (res) => {
     let text = ''; res.on('data', (c) => (text += c));
     res.on('end', () => resolve({ status: res.statusCode, headers: res.headers, text }));
   });

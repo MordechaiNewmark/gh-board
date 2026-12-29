@@ -40,7 +40,7 @@ test.after(async () => { db.close(); server.close(); await mock.close(); rmSync(
 const HOST = 'gh-board.example.vercel.app';
 let session = ''; // the cookie of the session the first test signs in
 const send = (path, { headers = {}, body, auth = true } = {}) => new Promise((resolve, reject) => {
-  const req = http.request({ host: '127.0.0.1', port: server.address().port, path, method: body ? 'POST' : 'GET', headers: { host: HOST, 'x-forwarded-proto': 'https', ...(auth ? { cookie: session } : {}), ...headers } }, (res) => {
+  const req = http.request({ host: '127.0.0.1', port: server.address().port, path, method: body ? 'POST' : 'GET', headers: { host: HOST, 'x-forwarded-proto': 'https', ...(body && { 'sec-fetch-site': 'same-origin' }), ...(auth ? { cookie: session } : {}), ...headers } }, (res) => {
     let text = ''; res.on('data', (c) => (text += c));
     res.on('end', () => { let json = null; try { json = JSON.parse(text); } catch {} resolve({ status: res.statusCode, headers: res.headers, json, text }); });
   });

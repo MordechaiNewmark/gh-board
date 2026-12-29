@@ -4,7 +4,7 @@
 import { mkdir, readFile, rename, rm, writeFile, readdir } from 'node:fs/promises';
 import { join } from 'node:path';
 
-const MAX_BYTES = 900_000; // the hosted database refuses requests much over 1 MB
+export const MAX_BYTES = 900_000; // the hosted database refuses requests much over 1 MB
 const TITLE = 80;
 
 export const checkId = (id) => {
@@ -16,14 +16,26 @@ const metaOf = ({ id, repo, title, createdAt, updatedAt }) => ({ id, repo, title
 
 /* -------------------------------- stores -------------------------------- */
 
-/** Chats as files. Writes run one after another, each to a temporary file first. `max` drops the oldest beyond it. */
-export function fileConversations(dir, { max = Infinity } = {}) {
+/** Which chats to drop, oldest first, so that at most `max` stay and, with `maxBytes`, no more than that in all. Never `keep`. */
+const overflow = (metas, keep, max, maxBytes) => {
+  let n = metas.length; let total = metas.reduce((sum, m) => sum + (Number(m.bytes) || 0), 0);
+  const out = [];
+  for (const m of [...metas].sort((a, b) => a.updatedAt - b.updatedAt)) {
+    if (n <= max && (!maxBytes || total <= maxBytes)) break;
+    if (m.id === keep) continue;
+    out.push(m); n -= 1; total -= Number(m.bytes) || 0;
+  }
+  return out;
+};
+
+/** Chats as files. Writes run one after another, each to a temporary file first. `max` drops the oldest beyond it, and `maxBytes` the oldest beyond that size in all. */
+export function fileConversations(dir, { max = Infinity, maxBytes = 0 } = {}) {
   const INDEX = join(dir, 'index.json');
   const file = (id) => join(dir, `${checkId(id)}.json`);
   let index = null; // id -> meta
   let queue = Promise.resolve();
   const serial = (fn) => { const p = queue.then(fn); queue = p.catch(() => {}); return p; };
-  const write = async (path, value) => { await writeFile(`${path}.tmp`, JSON.stringify(value), { mode: 0o600 }); await rename(`${path}.tmp`, path); };
+  const write = async (path, value) => { const text = JSON.stringify(value); await writeFile(`${path}.tmp`, text, { mode: 0o600 }); await rename(`${path}.tmp`, path); return Buffer.byteLength(text); };
   async function load() {
     if (index) return index;
     await mkdir(dir, { recursive: true, mode: 0o700 });
@@ -41,29 +53,36 @@ export function fileConversations(dir, { max = Infinity } = {}) {
     get: async (id) => { try { return JSON.parse(await readFile(file(id), 'utf8')); } catch (e) { if (e.code === 'ENOENT' || e instanceof SyntaxError) return null; throw e; } },
     put: (r) => serial(async () => {
       await load();
-      await write(file(r.id), r);
-      index.set(r.id, metaOf(r));
-      if (index.size > max) {
-        const old = [...index.values()].sort((a, b) => a.updatedAt - b.updatedAt).slice(0, index.size - max);
-        for (const o of old) { index.delete(o.id); await rm(file(o.id), { force: true }); }
-      }
+      const bytes = await write(file(r.id), r);
+      index.set(r.id, maxBytes ? { ...metaOf(r), bytes } : metaOf(r));
+      for (const o of overflow([...index.values()], r.id, max, maxBytes)) { index.delete(o.id); await rm(file(o.id), { force: true }); }
       await saveIndex();
     }),
     del: (id) => serial(async () => { await load(); await rm(file(id), { force: true }); if (index.delete(id)) await saveIndex(); }),
   };
 }
 
-/** Chats in the hosted board's database. The index is a hash, so two servers saving different chats never clash. */
-export function vaultConversations(vault, user, { max = 1000 } = {}) {
+/**
+ * Chats in the hosted board's database. The index is a hash, so two servers saving different chats never clash.
+ * With `maxBytes` (members) each index entry carries the size of its chat, and `room` drops the oldest chats beyond
+ * `max` or beyond that size in all; it is asked once per message, so saving a reply as it grows costs two commands.
+ */
+export function vaultConversations(vault, user, { max = 1000, maxBytes = 0 } = {}) {
   const who = user ? `u:${user}` : 'owner';
   const row = (id) => `gh-board:chat:${who}:${checkId(id)}`;
   const INDEX = `gh-board:chats:${who}`;
+  // Each sealed value is bound to its own place (vault.mjs): a chat to its row, an index entry to its field. The owner's
+  // chats from before the binding still open; a member's are never accepted unbound.
+  const legacy = { legacy: !user };
+  const at = (id) => `${INDEX}#${id}`;
   const list = async () => {
     if (!vault.configured) return [];
-    const flat = (await vault.command(['HVALS', INDEX])) || [];
-    return flat.map((v) => vault.open(v)).filter(Boolean);
+    const flat = (await vault.command(['HGETALL', INDEX])) || [];
+    const pairs = Array.isArray(flat) ? flat.reduce((out, v, i) => (i % 2 ? out : [...out, [v, flat[i + 1]]]), []) : Object.entries(flat);
+    return pairs.map(([id, v]) => { const m = vault.open(v, at(id), legacy); return m && m.id === id ? m : null; }).filter(Boolean);
   };
   const del = async (id) => { vault.needDb(); await vault.command(['DEL', row(id)]); await vault.command(['HDEL', INDEX, id]); };
+  const rest = new Map(); // chat id -> bytes the person's other chats took when room was last made for it
   return {
     list, del,
     /** Every chat of this user (they were removed). The ids come from the index, so an entry that cannot be opened goes too. */
@@ -73,12 +92,34 @@ export function vaultConversations(vault, user, { max = 1000 } = {}) {
       for (let i = 0; i < ids.length; i += 50) await vault.command(['DEL', ...ids.slice(i, i + 50).map(row)]);
       await vault.command(['DEL', INDEX]);
     },
-    get: async (id) => { if (!vault.configured) return null; const v = await vault.command(['GET', row(id)]); return v ? vault.open(v) : null; },
+    get: async (id) => { if (!vault.configured) return null; const v = await vault.command(['GET', row(id)]); const r = v ? vault.open(v, row(id), legacy) : null; return r && r.id === id ? r : null; },
+    /** Before a message is saved to chat `id`: make room for it. Only where a size limit is set. */
+    ...(maxBytes > 0 && { room: async (id) => {
+      vault.needDb();
+      const metas = await list();
+      const there = metas.some((m) => m.id === id);
+      const gone = overflow(metas, id, there ? max : max - 1, maxBytes);
+      for (const o of gone) await del(o.id);
+      // What the other chats take, for `put`: it looks again only when this chat grew past what was left.
+      rest.set(id, metas.filter((m) => m.id !== id && !gone.includes(m)).reduce((n, m) => n + (m.bytes || 0), 0));
+    } }),
     put: async (r) => {
       vault.needDb();
+      if (maxBytes > 0) {
+        const sealed = vault.seal(r, row(r.id));
+        await vault.command(['SET', row(r.id), sealed]);
+        await vault.command(['HSET', INDEX, r.id, vault.seal({ ...metaOf(r), bytes: sealed.length }, at(r.id))]);
+        if (!rest.has(r.id) || rest.get(r.id) + sealed.length > maxBytes) {
+          const metas = await list();
+          const gone = overflow(metas, r.id, max, maxBytes);
+          for (const o of gone) await del(o.id);
+          rest.set(r.id, metas.filter((m) => m.id !== r.id && !gone.includes(m)).reduce((n, m) => n + (m.bytes || 0), 0));
+        }
+        return;
+      }
       const added = !(await vault.command(['EXISTS', row(r.id)]));
-      await vault.command(['SET', row(r.id), vault.seal(r)]);
-      await vault.command(['HSET', INDEX, r.id, vault.seal(metaOf(r))]);
+      await vault.command(['SET', row(r.id), vault.seal(r, row(r.id))]);
+      await vault.command(['HSET', INDEX, r.id, vault.seal(metaOf(r), at(r.id))]);
       if (added && Number(await vault.command(['HLEN', INDEX])) > max) {
         const old = (await list()).sort((a, b) => a.updatedAt - b.updatedAt)[0];
         if (old && old.id !== r.id) await del(old.id);
@@ -145,7 +186,7 @@ export function createConversations({ now = Date.now, everyMs = 3000 } = {}) {
     await live.get(key)?.end();
     let rec; let told = false;
     const problem = (e) => { if (!told) { told = true; onProblem(String(e?.message || e)); } };
-    try { rec = await store.get(id); } catch (e) { problem(e); return { event() {}, end: async () => {}, approve() {} }; }
+    try { await store.room?.(id); rec = await store.get(id); } catch (e) { problem(e); return { event() {}, end: async () => {}, approve() {} }; }
     const at = now();
     if (rec && rec.repo !== repo) rec = null; // a chat belongs to one repo; the id was reused
     rec ||= { id, repo, title: cleanTitle(message) || cleanTitle(files?.[0]?.name) || 'New chat', createdAt: at, messages: [] };

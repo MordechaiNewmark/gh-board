@@ -34,7 +34,7 @@ const child = spawn(process.execPath, ['server.mjs'], {
 test.after(() => { child.kill(); rmSync(data, { recursive: true, force: true }); });
 
 const send = (path, { headers = {}, body } = {}) => new Promise((resolve, reject) => {
-  const req = http.request({ host: '127.0.0.1', port: PORT, path, method: body ? 'POST' : 'GET', headers: { host: LOCALHOST, ...headers } }, (res) => {
+  const req = http.request({ host: '127.0.0.1', port: PORT, path, method: body ? 'POST' : 'GET', headers: { host: LOCALHOST, ...(body && { 'sec-fetch-site': 'same-origin' }), ...headers } }, (res) => {
     let text = ''; res.on('data', (c) => (text += c));
     res.on('end', () => { let json = null; try { json = JSON.parse(text); } catch {} resolve({ status: res.statusCode, headers: res.headers, json, text }); });
   });

@@ -24,6 +24,8 @@ export type ClaudeSettings = ClaudeBrief & {
 export type Auth = {
   /** Multi-user: signed in with a session; `me` is the GitHub login, or the email, of that sign-in; `member` is anyone but the owner. */
   signedIn?: boolean; me?: string; member?: boolean;
+  /** For a member: who they are to this board (told apart from whoever used this browser before), and how many of their chats may be answered at once. */
+  uid?: string; runningChats?: number;
   /** Signed in with an email and a password: `me` is that email, and the password can be changed in Settings. */
   passwordUser?: boolean;
   connected: boolean; login?: string; avatar?: string; source?: string; deviceFlow?: boolean; hosted?: boolean; database?: boolean;

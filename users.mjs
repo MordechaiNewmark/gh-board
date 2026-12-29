@@ -2,8 +2,9 @@
 // LOGIN_METHODS (github, google, password; unset means github alone). A way that is not listed is off even when its
 // credentials are set: no button, no routes, and the sessions made with it stop being valid. The access key always works.
 //
-// "Sign in with GitHub" needs GITHUB_CLIENT_ID, GITHUB_CLIENT_SECRET and OWNER_GITHUB_LOGIN together. It is closed:
-// beside the owner, only the people the owner added in Settings > Users come in (github-users.mjs). "Sign in with
+// "Sign in with GitHub" needs GITHUB_CLIENT_ID, GITHUB_CLIENT_SECRET and OWNER_GITHUB_LOGIN together. Beside the owner,
+// only the people on the stored list come in (github-users.mjs): those the owner added in Settings > Users, and, while
+// the owner has opened sign-up there (or with GITHUB_SIGNUP=open), anyone who joined by signing in. "Sign in with
 // Google" (google.mjs) and email with a password (passwords.mjs) are other ways in to the same memberships and
 // sessions; none is ever merged with another, whatever their email addresses say.
 //
@@ -12,7 +13,7 @@
 // no delivery loop, no remote access settings and none of the credentials in the environment. What a member may call is
 // the allow-list below; a route added later is closed to them until it is listed.
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
-import { mkdirSync, rmSync } from 'node:fs';
+import { mkdirSync, readdirSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { createAccounts } from './accounts.mjs';
 import { createClaudeAuth } from './claude-auth.mjs';
@@ -27,7 +28,7 @@ import { DEFAULT_PRESET } from './loop/models.mjs';
 
 export const MEMBER_ROUTES = new Set([
   'GET /', 'GET /api/download', 'POST /api/approve', 'POST /api/chat',
-  'GET /api/session', 'POST /api/session/logout', 'POST /api/session/logout-all', 'POST /api/account/password',
+  'GET /api/session', 'POST /api/session/logout', 'POST /api/session/logout-all', 'POST /api/account/password', 'GET /api/account', 'POST /api/account/delete',
   'GET /api/auth/status', 'GET /api/auth/accounts', 'POST /api/auth/token', 'POST /api/auth/logout', 'POST /api/auth/default', 'POST /api/auth/reconnect',
   'GET /api/repo/account', 'POST /api/repo/account',
   'GET /api/settings', 'GET /api/chat/tools', 'POST /api/settings/claude', 'POST /api/settings/claude/remove', 'POST /api/settings/claude/test',
@@ -79,7 +80,11 @@ export function loginMethods(env = process.env, warn = console.warn) {
   return new Set(words.filter((w) => METHODS.includes(w)));
 }
 
-export function createUsers({ env = process.env, dataDir, apiBase, readOnly = false, fetchImpl = fetch, passwordKey = () => '', warn = console.warn }) {
+/**
+ * `hosted`: what people save lives in the database, and a member's folder is only this instance's working copy.
+ * `busy(id)`: a reply is being written for them in that folder right now.
+ */
+export function createUsers({ env = process.env, dataDir, apiBase, readOnly = false, fetchImpl = fetch, passwordKey = () => '', warn = console.warn, hosted = false, busy = () => false }) {
   const methods = loginMethods(env, warn);
   const clientId = String(env.GITHUB_CLIENT_ID || '').trim();
   const secret = String(env.GITHUB_CLIENT_SECRET || '').trim();
@@ -118,6 +123,19 @@ export function createUsers({ env = process.env, dataDir, apiBase, readOnly = fa
       });
     } catch { /* nothing to do about it */ }
   }
+  /**
+   * Take back everything GitHub gave this board for the person behind a token: the grant, and with it every token of
+   * theirs for this app (the person deleted their account here, or was blocked). Best effort, like revoke.
+   */
+  async function revokeGrant(token) {
+    try {
+      const r = await fetchImpl(`${apiBase}/applications/${encodeURIComponent(clientId)}/grant`, {
+        method: 'DELETE', signal: AbortSignal.timeout(8000), body: JSON.stringify({ access_token: token }),
+        headers: { Authorization: `Basic ${Buffer.from(`${clientId}:${secret}`).toString('base64')}`, Accept: 'application/vnd.github+json', 'Content-Type': 'application/json', 'User-Agent': 'gh-board' },
+      });
+      if (!r.ok) await revoke(token); // at least this one token
+    } catch { /* nothing to do about it */ }
+  }
 
   // A GitHub id is a number, a Google one is `g-<digits>` and a password one is `p-<hex>`, so none can pass for another.
   // Nothing here makes a password user the owner, whatever their email says: the one owner record is told apart by its
@@ -140,6 +158,10 @@ export function createUsers({ env = process.env, dataDir, apiBase, readOnly = fa
     let m = members.get(user.id);
     if (m) return m;
     const dir = join(dataDir, '.users', folder(user.id));
+    // Hosted, the folder is temporary and may be left from another time, or put there by something else that ran on this
+    // machine: it is not trusted. A new context starts from an empty one and is filled from the database (`applied` below).
+    // Not while a reply of theirs is running in it.
+    if (hosted && !busy(user.id)) rmSync(dir, { recursive: true, force: true, maxRetries: 3, retryDelay: 50 });
     mkdirSync(dir, { recursive: true, mode: 0o700 });
     const accounts = createAccounts({ dir, apiBase, readOnly, envToken: '', cliToken: () => '' });
     const runner = memberRunner(accounts);
@@ -148,7 +170,7 @@ export function createUsers({ env = process.env, dataDir, apiBase, readOnly = fa
       claudeAuth: createClaudeAuth({ dir, envFile: join(dir, 'none.env'), env: env.ANTHROPIC_BASE_URL ? { ANTHROPIC_BASE_URL: env.ANTHROPIC_BASE_URL } : {} }),
       loopApi: createLoopApi({ forRepo: (repo) => accounts.forRepo(repo), getModules: (repo) => runner.modulesOf(repo) }),
       providersFile: join(dir, '.providers.json'),
-      applied: '', // hosted: the stored entry this instance holds for them
+      applied: null, // hosted: the stored entry this instance holds for them. null: none yet, so the first request restores from the database, entry or no entry
     };
     members.set(user.id, m);
     if (members.size > 500) members.delete(members.keys().next().value);
@@ -157,7 +179,7 @@ export function createUsers({ env = process.env, dataDir, apiBase, readOnly = fa
 
   /** Drop a removed person's folder (accounts, keys, chats) and what this process holds of them. Only theirs: the owner has no such folder. */
   function remove(id) {
-    if (!isPasswordUser({ id }) && !isGithubId(id)) throw new Error('That is not a valid user id.');
+    if (!isPasswordUser({ id }) && !isGoogleUser({ id }) && !isGithubId(id)) throw new Error('That is not a valid user id.');
     members.delete(id);
     rmSync(join(dataDir, '.users', folder(id)), { recursive: true, force: true, maxRetries: 3, retryDelay: 100 });
   }
@@ -168,5 +190,8 @@ export function createUsers({ env = process.env, dataDir, apiBase, readOnly = fa
   const newState = () => randomBytes(24).toString('base64url');
   const sameState = (a, b) => !!a && !!b && a.length === b.length && timingSafeEqual(Buffer.from(a), Buffer.from(b));
 
-  return { methods, enabled, missing, owner, google, authorizeUrl, exchange, revoke, isOwner, isOwnerLogin, isBlocked, member, remove, drop, newState, newVerifier, sameState, sessionSecret };
+  /** The ids of the people this process holds something of in memory or in its own folder. */
+  const held = () => { const ids = new Set(members.keys()); try { for (const n of readdirSync(join(dataDir, '.users'))) ids.add(/^[1-9]\d{0,15}$/.test(n) ? Number(n) : n); } catch { /* no folder yet */ } return [...ids]; };
+
+  return { methods, enabled, missing, owner, ownerPinned: /^[1-9]\d{0,15}$/.test(ownerId), google, authorizeUrl, exchange, revoke, revokeGrant, held, isOwner, isOwnerLogin, isBlocked, member, remove, drop, newState, newVerifier, sameState, sessionSecret };
 }

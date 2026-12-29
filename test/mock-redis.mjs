@@ -3,7 +3,7 @@ import http from 'node:http';
 
 export async function startRedis() {
   const token = 'db-token-MOCK-0123456789';
-  const rows = new Map(); let commands = 0; let skew = 0; let down = false;
+  const rows = new Map(); let commands = 0; let skew = 0; let down = false; let downFor = null; let slowFor = null; let seen = null;
   const now = () => Date.now() + skew;
   const live = (k) => { const r = rows.get(k); if (r?.x && r.x <= now()) { rows.delete(k); return undefined; } return r; };
   const val = (k) => live(k)?.v ?? null;
@@ -20,6 +20,7 @@ export async function startRedis() {
       case 'LPUSH': { const r = live(k) || { v: [], x: 0 }; r.v.unshift(...a); rows.set(k, r); return r.v.length; }
       case 'RPOP': { const r = live(k); const v = r?.v.pop() ?? null; if (r && !r.v.length) rows.delete(k); return v; }
       case 'HSET': { const r = live(k) || { v: new Map(), x: 0 }; r.v.set(a[0], a[1]); rows.set(k, r); return 1; }
+      case 'HSETNX': { const r = live(k) || { v: new Map(), x: 0 }; if (r.v.has(a[0])) return 0; r.v.set(a[0], a[1]); rows.set(k, r); return 1; }
       case 'HVALS': return [...(live(k)?.v.values() || [])];
       case 'HKEYS': return [...(live(k)?.v.keys() || [])];
       case 'HMGET': return a.map((f) => live(k)?.v.get(f) ?? null);
@@ -35,7 +36,9 @@ export async function startRedis() {
     let text = ''; for await (const c of req) text += c;
     if (req.headers.authorization !== `Bearer ${token}`) { res.writeHead(401); return res.end('{}'); }
     commands += 1;
-    if (down) { res.writeHead(500); return res.end('{}'); }
+    if (seen) seen.push(text);
+    if (down || (downFor && downFor.test(text))) { res.writeHead(500); return res.end('{}'); }
+    if (slowFor?.pattern.test(text)) await new Promise((r) => setTimeout(r, slowFor.ms));
     try { res.end(JSON.stringify({ result: run(JSON.parse(text)) })); } catch (e) { res.writeHead(500); res.end(JSON.stringify({ error: String(e.message) })); }
   });
   await new Promise((r) => server.listen(0, '127.0.0.1', r));
@@ -43,6 +46,9 @@ export async function startRedis() {
     url: `http://127.0.0.1:${server.address().port}`, token,
     commands: () => commands, advance: (ms) => { skew += ms; },
     fail: (on) => { down = on; }, // every command is refused, as when the database is unreachable
+    failFor: (pattern) => { downFor = pattern; }, // only the commands whose text matches, e.g. /gh-board:rl:/; null ends it
+    slow: (pattern, ms) => { slowFor = pattern ? { pattern, ms } : null; }, // those commands answer late, to hold a request open
+    record: (on = true) => (seen = on ? [] : null), // from now on every command is kept, as its JSON text, in the array this returns
     raw: () => rows,
     dump: () => JSON.stringify([...rows].map(([k, r]) => [k, r.v instanceof Map ? [...r.v] : r.v])),
     close: () => new Promise((r) => { server.closeAllConnections(); server.close(r); }),

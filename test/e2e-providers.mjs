@@ -6,6 +6,7 @@
 //   node test/e2e-providers.mjs [owner/name]        default repo: E2E_REPO or MordechaiNewmark/timesheet
 //
 // Not part of `npm test` because it talks to GitHub.
+import './browser.mjs';
 import { spawn } from 'node:child_process';
 import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync, readFileSync } from 'node:fs';

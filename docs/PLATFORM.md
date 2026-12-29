@@ -557,7 +557,7 @@ The sign-in page then shows **Continue with GitHub** as its one button, with the
 any of the three is missing there is no button, the key form is the main form, and **Settings > Users** names what is
 missing.
 
-**Only people the owner added can sign in.** There is no open sign-up:
+**Unless you open sign-up (below), only people the owner added can sign in:**
 
 - **The owner** is the account named in `OWNER_GITHUB_LOGIN`, always. With `OWNER_GITHUB_ID` set, only the
   account with that id counts, whatever it is called. Without it, whoever holds the username is the owner: do not give
@@ -575,6 +575,9 @@ missing.
   board (GitHub tokens, provider keys, Claude key, chats, paired computer), and only theirs. Every request of a member
   who came in with GitHub looks the id up in the stored list, so being removed, or not being there, ends access on the
   next request. If the list cannot be read (the database is down, the file is damaged), nobody but the owner gets in.
+- **Blocking someone** (Settings > Users, from the list or by username) writes a note with their numeric id first,
+  then does everything removing does, and asks GitHub to cancel the access they gave the board. Only the id, the
+  username and the date are kept, so they cannot be added or join again until the owner unblocks them.
 - `BLOCKED_GITHUB_LOGINS` (comma separated) still shuts out particular usernames, listed or not.
 - **Where the list is kept**: on your own computer in `.github-users.json` in the data folder (mode 0600); hosted, in
   the connected database, one sealed entry per person (`github-users.mjs`), read on every request, never cached, safe
@@ -587,6 +590,65 @@ hosted board the newest stored state is loaded first and the change is saved ove
 
 The sign-in uses the authorization code flow with `state` (kept in an HttpOnly cookie, compared in constant time, used
 once) and PKCE (`S256`).
+
+#### Open sign-up: anyone with a GitHub account
+
+**Settings > Users > Who can join** has two choices: **Only people I add** and **Anyone with a GitHub account**. The
+choice is stored (sealed, beside the block notes: `.github-door.json` locally, its own entry in the database when
+hosted) and read on every sign-in, so it takes effect at once on every server instance. Until the owner chooses there,
+`GITHUB_SIGNUP` decides: `open`, or `invited`, which is also what blank or any other word means (another word is named
+once in the server log). If the stored choice cannot be read, sign-up is closed.
+
+- **Open needs `OWNER_GITHUB_ID`.** Without it the owner is whoever holds a username, which is not enough once
+  strangers can come in: Settings refuses to open sign-up, `GITHUB_SIGNUP=open` is ignored with a line in the log, and
+  nobody joins.
+- **Joining.** At their first sign-in a new person is written to the same list as the people the owner adds, by
+  numeric id, marked as having joined by themselves, with the date. The write only succeeds if there is no entry yet
+  (`HSETNX`), so two sign-ins at once on two instances lose nobody and overwrite nobody. Every later request is checked
+  against that list exactly as for an added person.
+- **`MAX_MEMBERS`** (default 200) is the most people on the list. When it is reached, a new person is told the board
+  is full and nothing is stored for them; the owner can still add people by name.
+- **Closing sign-up** keeps everyone who joined and stops new people at their next attempt. Settings says so.
+- **Removing** someone while sign-up is open deletes what they stored, and they can join again, empty. To keep someone
+  out, block them. A block and a sign-in at the same moment cannot both win: the block writes its note before it takes
+  the person off the list, the sign-in writes the person and then reads the notes again, and takes itself back out.
+- **The sign-in page** says that anyone with a GitHub account can join, what GitHub will be asked for (read and write
+  access to repositories, private ones included, and organization membership) and why, and links to **`/privacy`**: a
+  public page with no script that says what the board stores, where, for how long, who can reach it and how to delete
+  it. `PRIVACY_CONTACT` (an email address or an https address) adds a contact line to it.
+- **Delete my account** (Settings > Sign-in session, members only) asks the person to type their own name, then
+  deletes their saved keys, GitHub connection, chats, paired computer, sessions and place on the list, asks GitHub to
+  cancel the access they gave the board, and signs them out.
+
+#### Limits for members
+
+They apply to every member, however they signed in, hosted or local, and never to the owner. They are counted in the
+shared database when hosted (so more server instances do not mean more allowance) and in memory locally. A refusal is
+a plain 429 with a `Retry-After` header and a sentence saying when to try again. If the counter cannot be reached the
+request is refused with a 503: an outage opens nothing, and the owner is not affected.
+
+| What | Default | Variable |
+| --- | --- | --- |
+| Requests per minute | 120 | `MEMBER_REQUESTS_PER_MINUTE` |
+| Chat messages per hour | 60 | `MEMBER_CHATS_PER_HOUR` |
+| Replies being written at once, per person | 2 | `MEMBER_RUNNING_CHATS` |
+| Members' replies being written at once, per server instance | 8 | `MEMBER_RUNNING_CHATS_PER_INSTANCE` |
+| Saved chats, total size (oldest deleted first) | 25 MB | `MEMBER_STORAGE_MB` |
+| Saved chats, number | 300 hosted, 500 local | |
+| One chat message, attachments included | 4 MB | |
+| Any other request | 256 KB | |
+| GitHub sign-ins from one address in 15 minutes | 20 | `GITHUB_SIGNINS_PER_ADDRESS` |
+| Files a chat made for download | 30 files, 20 MB per person and instance | |
+
+Hosted, a person removed through one server instance may still have working copies of their tokens on another:
+each instance asks the list about everyone it holds every `MEMBER_SWEEP_SECONDS` (default 600) and drops those who
+are gone. Their sessions are refused everywhere from the moment they are removed.
+
+A member's chat is the member's own cost: it runs on the key they saved, never on the owner's key, Claude sign-in or
+AI Gateway. What the owner pays for is the server and the database. Hosted, each request of a member costs 5 database
+commands (4 before the limits: the session, the list entry, their saved state; 1 for the count, 2 on the first request
+of each minute), and a refused one 3. With Auto-approve on, a member's chat still asks before deleting an issue or a
+label, closing, committing a file, or creating several issues at once.
 
 #### Creating the GitHub OAuth app
 
@@ -671,14 +733,26 @@ session token in an HttpOnly cookie (`session.mjs`). Only its hash is stored: in
 needs one), in `.sessions.json` locally. A session ends after 12 hours without use (automatic refreshes do not count),
 7 days after sign-in, on Sign out or Sign out everywhere (Settings), or when its key changes. A password user's sessions
 also end when they are turned off or removed, and all but the one in use when they change their password or use a new
-link. A GitHub member's sessions end when the owner removes them, and every session made with a way of signing in ends
+link. A GitHub member's sessions end when the owner removes or blocks them or they delete their account, and every session made with a way of signing in ends
 when that way is taken out of `LOGIN_METHODS`. Ten sign-in attempts from one address lock it out for 15 minutes. `?key=` links work only on the local board, for the tunnel.
 
 ## Security notes
 
 `security.mjs` sets the response headers (CSP limiting scripts to the board and images to the board and GitHub), refuses
-cross-site requests, and validates repo names, issue numbers and GitHub API paths. A saved provider key is forgotten when
+cross-site requests (and any request that changes something unless the browser says it comes from the board's own
+pages: `Origin` equal to the host, or `Sec-Fetch-Site: same-origin`; a script calling the API has to send one of them), and validates repo names, issue numbers and GitHub API paths. A saved provider key is forgotten when
 its address changes; the hosted board also refuses chosen environment variable names and non-public provider addresses.
+
+Between people on a shared board: every sealed value is bound to the place it is stored in (`vault.mjs`), so an entry
+copied to another person's place opens as nothing; the owner's entries from before that still open and are rewritten
+bound at the next save, a member's never. A member's folder on a hosted instance is emptied when their context is
+made and filled from the database. An approval and a generated file answer only to the person whose chat made them;
+anyone else gets the answer for an id that does not exist. The platform's gateway credential (`x-vercel-oidc-token`)
+is taken only from a request already known to be the owner's and lives with that request alone. Attached and
+generated files and provider conversations are kept per person with a cap each, so one person cannot push out
+another's. On sign-out, on deleting an account and when a different person signs in on the same browser, the app
+clears what the browser remembered about the last person (repository, open chat, provider and model choices) and
+keeps the theme and panel sizes. The page itself is served with `Cache-Control: no-cache`, its hashed files as immutable.
 
 **Not a security boundary: the runner.** Loop sessions may run `node`, `python`, `git`, package managers and the
 repo's own scripts as your user, with your GitHub token in their environment. A hostile issue, dependency or repository

@@ -1,6 +1,12 @@
 // Hosted board only: it has no durable disk, so the GitHub accounts and provider keys added in the UI are kept in a
 // Redis database (Upstash over its REST API, as the Vercel Marketplace provides it). The database only ever holds
 // ciphertext (AES-256-GCM, key derived from ACCESS_KEY), so changing ACCESS_KEY discards what was saved.
+//
+// A sealed value can be bound to the place it is stored in (`seal(value, place)`): the place is part of what the
+// cipher checks, so a value copied to another entry, by someone who can write to the database but has no key, opens as
+// nothing there. Bound values start with "v2."; values from before are not bound. One person's saved state and chats
+// are bound to their own entries. A member's entry is never accepted unbound; the owner's own entry and chats from
+// before still open, and are written bound the next time they are saved.
 import { createCipheriv, createDecipheriv, randomBytes, scryptSync } from 'node:crypto';
 
 const ENTRY = 'gh-board:state';
@@ -14,21 +20,31 @@ export function createVault(secret, env = process.env) {
   const configured = !!(url && token);
   const key = scryptSync(String(secret), 'gh-board vault v1', 32);
 
-  const seal = (value) => {
+  const BOUND = 'v2.';
+  /** `place`: where the value will be stored (the name of its entry). Given one, the value opens only there. */
+  const seal = (value, place) => {
     const iv = randomBytes(12);
     const cipher = createCipheriv('aes-256-gcm', key, iv);
+    if (place) cipher.setAAD(Buffer.from(`gh-board place v2\n${place}`));
     const body = Buffer.concat([cipher.update(JSON.stringify(value)), cipher.final()]);
-    return Buffer.concat([iv, cipher.getAuthTag(), body]).toString('base64url');
+    return (place ? BOUND : '') + Buffer.concat([iv, cipher.getAuthTag(), body]).toString('base64url');
   };
-  /** null when the entry was written under another key or has been altered. */
-  const open = (sealed) => {
+  /**
+   * null when the entry was written under another key, has been altered, or is not where it was sealed for.
+   * With a `place`, an unbound value from before is read only where `legacy` says so (the owner's own entries).
+   */
+  const open = (sealed, place, { legacy = false } = {}) => {
     try {
-      const raw = Buffer.from(sealed, 'base64url');
+      const bound = String(sealed).startsWith(BOUND);
+      if (bound ? !place : !!place && !legacy) return null;
+      const raw = Buffer.from(bound ? String(sealed).slice(BOUND.length) : sealed, 'base64url');
       const decipher = createDecipheriv('aes-256-gcm', key, raw.subarray(0, 12), { authTagLength: 16 });
+      if (bound) decipher.setAAD(Buffer.from(`gh-board place v2\n${place}`));
       decipher.setAuthTag(raw.subarray(12, 28));
       return JSON.parse(Buffer.concat([decipher.update(raw.subarray(28)), decipher.final()]).toString());
     } catch { return null; }
   };
+  const stateEntry = (user) => (user ? `${ENTRY}:u:${user}` : ENTRY);
 
   async function command(args) {
     let r;
@@ -42,6 +58,9 @@ export function createVault(secret, env = process.env) {
 
   return {
     configured, seal, open, needDb, command,
+    /** One person's saved state, sealed for their own entry and opened only from it. The owner's entry from before the binding still opens. */
+    sealState: (value, user) => seal(value, stateEntry(user)),
+    openState: (sealed, user) => open(sealed, stateEntry(user), { legacy: !user }),
     /** The stored entry as sealed text, or ''. */
     read: async (user) => (configured ? String((await command(['GET', user ? `${ENTRY}:u:${user}` : ENTRY])) || '') : ''),
     write: async (sealed, user) => { needDb(); await command(['SET', user ? `${ENTRY}:u:${user}` : ENTRY, sealed]); },

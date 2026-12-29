@@ -13,9 +13,13 @@ import { PaneHead, Problem, SubHead, codeBox, inlineCode } from "./bits";
 
 type User = { id: string; email: string; status: "invited" | "active" | "disabled"; createdAt: string; lastSignInAt: string | null };
 /* Someone the owner added for GitHub sign-in: known by their GitHub id, shown by the username they had when added. */
-type Person = { id: number; login: string; avatar: string; addedAt: string | null };
+type Person = { id: number; login: string; avatar: string; addedAt: string | null; self?: boolean };
+/* Someone the owner blocked: only the id and the name are kept. */
+type Blocked = { id: number; login: string; blockedAt: string | null };
+/* Who can join. source: "saved" is the choice made here, "default" comes from GITHUB_SIGNUP, "unreadable" means the saved choice could not be read (closed). pinned: OWNER_GITHUB_ID is set. */
+type Signup = { mode: "open" | "invited"; source: "saved" | "default" | "unreadable"; default: "open" | "invited"; cap: number; pinned: boolean };
 /* ready: GitHub sign-in is set up (missing: the settings it lacks). available: there is somewhere to keep the list. */
-type Github = { ready: boolean; missing: string[]; owner: string; available: boolean; reason: string; people: Person[] };
+type Github = { ready: boolean; missing: string[]; owner: string; available: boolean; reason: string; people: Person[]; blocked: Blocked[]; signup: Signup };
 /* github and password say which ways of signing in are switched on (LOGIN_METHODS); the rest is about email users. */
 type Users = { available: boolean; reason?: string; me: { email: string } | null; users: User[]; password?: boolean; github?: Github | null };
 /* A one-time link, held only in this pane: the server does not give it out a second time. */
@@ -23,6 +27,8 @@ type OneTime = { email: string; link: string; expiresAt: string; reset: boolean 
 type Ask = { title: string; text: string; action: string; run: () => Promise<void>; fail?: (text: string) => void };
 
 export const MIN_PASSWORD = 12;
+/* Sign-up is open in effect: chosen (or set by GITHUB_SIGNUP), and the owner is pinned by id. */
+const isOpen = (d: Users | null) => !!d?.github && d.github.signup.mode === "open" && d.github.signup.pinned;
 const day = (iso: string) => { const d = new Date(iso); return d.toLocaleDateString(undefined, { day: "numeric", month: "short", ...(d.getFullYear() !== new Date().getFullYear() && { year: "numeric" }) }); };
 const moment = (iso: string) => new Date(iso).toLocaleString(undefined, { weekday: "long", day: "numeric", month: "long", hour: "2-digit", minute: "2-digit" });
 const STATUS = { invited: "Invited", active: "Active", disabled: "Disabled" } as const;
@@ -34,6 +40,8 @@ export function UsersSection({ open }: { open: boolean }) {
   const [error, setError] = useState(""); // an action on email users failed
   const [ghError, setGhError] = useState(""); // an action on GitHub people failed
   const [name, setName] = useState("");
+  const [blockName, setBlockName] = useState("");
+  const [modeNote, setModeNote] = useState(""); // what changing who can join just did
   const [added, setAdded] = useState<{ login: string; already: boolean } | null>(null);
   const [addressCopied, setAddressCopied] = useState(false);
   const addedBox = useRef<HTMLDivElement>(null);
@@ -52,7 +60,7 @@ export function UsersSection({ open }: { open: boolean }) {
   }, []);
   useEffect(() => {
     // The link is gone once the pane is left: it is a way in, and must not sit on a screen someone comes back to.
-    if (!open) { setError(""); setGhError(""); setLink(null); setCopied(false); setAsk(null); setMine(null); setEmail(""); setName(""); setAdded(null); setAddressCopied(false); return; }
+    if (!open) { setError(""); setGhError(""); setLink(null); setCopied(false); setAsk(null); setMine(null); setEmail(""); setName(""); setBlockName(""); setModeNote(""); setAdded(null); setAddressCopied(false); return; }
     void load();
   }, [open, load]);
   useEffect(() => { if (link) linkBox.current?.focus(); }, [link]);
@@ -74,15 +82,41 @@ export function UsersSection({ open }: { open: boolean }) {
       setName(""); setAddressCopied(false); setAdded({ login: r.person.login, already: r.already });
     }, setGhError);
   };
+  const setMode = (mode: Signup["mode"]) => {
+    if (!gh || mode === gh.signup.mode && gh.signup.source === "saved") return;
+    const joined = gh.people.filter((p) => p.self).length;
+    void run("mode", async () => {
+      const r = await api<{ signup: Signup }>("/api/users/github/signup", { mode });
+      setData((d) => d && d.github ? { ...d, github: { ...d.github, signup: r.signup } } : d);
+      setModeNote(mode === "open" ? "Anyone with a GitHub account can join now. They get a space of their own and see nothing of yours."
+        : `Nobody new can join now. ${joined ? `The ${joined === 1 ? "person" : `${joined} people`} who already joined ${joined === 1 ? "stays" : "stay"} on the list below and can still sign in. Remove or block anyone you do not want.` : "The people on the list below can still sign in."}`);
+    }, setGhError);
+  };
+  const joinOpen = isOpen(data);
   const removePerson = (p: Person) => setAsk({
     title: `Remove ${p.login}?`, action: "Remove", fail: setGhError,
-    text: "This signs them out and deletes everything they stored on this board: their GitHub connection, provider keys and chats. They cannot sign in again unless you add them back. It cannot be undone.",
+    text: `This signs them out and deletes everything they stored on this board: their GitHub connection, provider keys and chats. It cannot be undone. ${joinOpen ? "Sign-up is open, so they can join again by signing in with GitHub, and would start empty. To keep them out, block them instead." : "They cannot sign in again unless you add them back."}`,
     run: async () => {
       await api("/api/users/github/remove", { id: p.id });
       setData((d) => d && d.github ? { ...d, github: { ...d.github, people: d.github.people.filter((x) => x.id !== p.id) } } : d);
       if (added?.login === p.login) setAdded(null);
     },
   });
+  const blockPerson = (p: { id?: number; login: string }) => setAsk({
+    title: `Block ${p.login}?`, action: "Block", fail: setGhError,
+    text: "This ends their access at once and deletes everything they stored on this board: their GitHub connection, provider keys and chats. Only their GitHub account number and username are kept, so that they cannot join again. It cannot be undone, but you can unblock them later.",
+    run: async () => {
+      const r = await api<{ person: Blocked }>("/api/users/github/block", p.id ? { id: p.id } : { login: p.login });
+      setData((d) => d && d.github ? { ...d, github: { ...d.github, people: d.github.people.filter((x) => x.id !== r.person.id), blocked: [...d.github.blocked.filter((x) => x.id !== r.person.id), r.person] } } : d);
+      setBlockName("");
+      if (added?.login === r.person.login) setAdded(null);
+    },
+  });
+  const blockByName = (e: FormEvent) => { e.preventDefault(); const login = blockName.trim().replace(/^@/, ""); if (login) blockPerson({ login }); };
+  const unblock = (b: Blocked) => run(`unblock-${b.id}`, async () => {
+    await api("/api/users/github/unblock", { id: b.id });
+    setData((d) => d && d.github ? { ...d, github: { ...d.github, blocked: d.github.blocked.filter((x) => x.id !== b.id) } } : d);
+  }, setGhError);
   const copyAddress = async () => { try { await navigator.clipboard.writeText(address); setAddressCopied(true); } catch { setGhError("Could not copy. Select the address and copy it yourself."); } };
   /* ---- email users ---- */
   const put = (u: User) => setData((d) => d && { ...d, users: d.users.map((x) => (x.id === u.id ? u : x)) });
@@ -121,10 +155,11 @@ export function UsersSection({ open }: { open: boolean }) {
   const emailOn = !!data && data.password !== false;
   const count = (gh?.people.length ?? 0) + (emailOn && data?.available ? people.length : 0);
   const miss = gh?.missing ?? [];
+  const full = !!gh && joinOpen && gh.people.length >= gh.signup.cap;
   return (
     <section className="flex flex-col gap-4">
       <PaneHead title="Users" status={count ? `${count} ${count === 1 ? "person" : "people"}` : undefined}>
-        You are the owner and have the whole board. Only people you add here can sign in. Each gets a space of their own and sees nothing of yours.
+        You are the owner and have the whole board. {joinOpen ? "Anyone with a GitHub account can join, and you can add, remove or block people here." : "Only people you add here can sign in."} Each gets a space of their own and sees nothing of yours.
       </PaneHead>
 
       {!data && !failed && <div role="status" aria-label="Loading users" className="flex flex-col gap-2"><Skeleton className="h-9 w-full" /><Skeleton className="h-11 w-full" /><Skeleton className="h-11 w-2/3" /></div>}
@@ -141,6 +176,34 @@ export function UsersSection({ open }: { open: boolean }) {
             </div>
           )}
           {gh.ready && !gh.available && <p role="status" className="rounded-lg bg-muted/70 px-3 py-2 text-[13px] leading-relaxed [overflow-wrap:anywhere]">{gh.reason || "This board has nowhere to store users."}</p>}
+
+          {gh.ready && gh.available && (
+            <div className="flex flex-col gap-2">
+              <SubHead>Who can join</SubHead>
+              <div role="radiogroup" aria-label="Who can join" className="flex flex-col border-y">
+                {([["invited", "Only people I add", "Nobody else can sign in with GitHub."], ["open", "Anyone with a GitHub account", `They join by signing in, up to ${gh.signup.cap} people. You can still add people beyond that.`]] as const).map(([mode, title, body]) => {
+                  const on = gh.signup.mode === mode;
+                  return (
+                    <button key={mode} type="button" role="radio" aria-checked={on} disabled={!!busy || (mode === "open" && !gh.signup.pinned && !on)} onClick={() => setMode(mode)}
+                      className="flex w-full items-start gap-3 border-t py-2.5 text-left outline-none transition-colors first:border-t-0 hover:bg-accent/40 focus-visible:bg-accent/60 disabled:pointer-events-none disabled:opacity-60 max-md:min-h-11">
+                      <span aria-hidden className={cn("mt-0.5 flex size-4 shrink-0 items-center justify-center rounded-full border", on ? "border-primary" : "border-input bg-background")}>
+                        {on && <span className="size-2 rounded-full bg-primary" />}
+                      </span>
+                      <span className="min-w-0 flex-1">
+                        <span className="flex flex-wrap items-center gap-x-2 text-[13.5px] font-medium">{title}{busy === "mode" && !on && <Loader2Icon aria-hidden className="size-3.5 animate-spin text-muted-foreground motion-reduce:animate-none" />}</span>
+                        <span className="mt-0.5 block text-[12.5px] leading-relaxed text-muted-foreground">{body}</span>
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+              {!gh.signup.pinned && <p className="text-[12.5px] leading-relaxed text-muted-foreground [overflow-wrap:anywhere]">To open sign-up, first set <code className={inlineCode}>OWNER_GITHUB_ID</code> to your GitHub account number in the settings of this board and restart or redeploy it. With it, nobody who takes over your username can become the owner.{gh.signup.mode === "open" && " Until then nobody new can join, whatever is chosen here."}</p>}
+              {gh.signup.source === "unreadable" && <Problem text="The saved choice could not be read, so nobody new can join. Choose again to save it." />}
+              {gh.signup.source === "default" && gh.signup.pinned && <p className="text-[12.5px] leading-relaxed text-muted-foreground">This comes from the setting <code className={inlineCode}>GITHUB_SIGNUP</code>. A choice you make here is saved and used instead.</p>}
+              {modeNote && <p role="status" className="rounded-lg bg-muted/70 px-3 py-2 text-[13px] leading-relaxed">{modeNote}</p>}
+              {full && <p role="status" className="rounded-lg bg-muted/70 px-3 py-2 text-[13px] leading-relaxed">The board is full: {gh.people.length} of {gh.signup.cap} places are taken, so nobody new can join by themselves. Remove someone, raise <code className={inlineCode}>MAX_MEMBERS</code>, or add people yourself below.</p>}
+            </div>
+          )}
 
           {gh.ready && gh.available && (
             <form className="flex flex-col gap-1.5" onSubmit={addPerson}>
@@ -184,14 +247,47 @@ export function UsersSection({ open }: { open: boolean }) {
                     <UserAvatar login={p.login} src={p.avatar || undefined} size={28} className="ring-0" />
                     <div className="min-w-0 flex-1">
                       <p className="truncate text-[13.5px]" title={p.login}>{p.login}</p>
-                      <p className="text-[12.5px] text-muted-foreground">{p.addedAt ? `Added ${day(p.addedAt)}` : "Added"}</p>
+                      <p className="text-[12.5px] text-muted-foreground">{p.self ? (p.addedAt ? `Joined by themselves ${day(p.addedAt)}` : "Joined by themselves") : p.addedAt ? `Added by you ${day(p.addedAt)}` : "Added by you"}</p>
                     </div>
-                    <Button type="button" variant="ghost" size="sm" className="shrink-0 text-muted-foreground hover:text-destructive max-md:min-h-11" disabled={!!busy} aria-label={`Remove ${p.login}`} onClick={() => removePerson(p)}><Trash2Icon />Remove</Button>
+                    <Menu label={`Actions for ${p.login}`} align="end" trigger={<MoreButton label={`More for ${p.login}`} disabled={!!busy} />}>
+                      <MenuItem icon={BanIcon} onSelect={() => blockPerson(p)}>Block</MenuItem>
+                      <MenuSeparator />
+                      <MenuItem icon={Trash2Icon} danger onSelect={() => removePerson(p)}>Remove</MenuItem>
+                    </Menu>
                   </li>
                 ))}
               </ul>
-              {!gh.people.length && <p className="py-1 text-[13px] text-muted-foreground">Nobody else yet. Add a person by their GitHub username above.</p>}
+              {!gh.people.length && <p className="py-1 text-[13px] text-muted-foreground">{joinOpen ? "Nobody else yet. People appear here when they join, or when you add them above." : "Nobody else yet. Add a person by their GitHub username above."}</p>}
               <p className="pt-1 text-[12.5px] leading-relaxed text-muted-foreground">A person is remembered by their GitHub account, not by the name: if they rename the account they keep access, and nobody who takes the old name gets in.</p>
+            </div>
+          )}
+
+          {gh.available && (gh.ready || gh.blocked.length > 0) && (
+            <div className="flex flex-col gap-2 border-t pt-4">
+              <SubHead>Blocked people</SubHead>
+              {gh.blocked.length > 0 && (
+                <ul className="flex flex-col divide-y">
+                  {gh.blocked.map((b) => (
+                    <li key={b.id} className="flex min-h-12 items-center gap-2.5 py-1.5">
+                      <div className="min-w-0 flex-1">
+                        <p className="truncate text-[13.5px] text-muted-foreground" title={b.login}>{b.login}</p>
+                        <p className="text-[12.5px] text-muted-foreground">{b.blockedAt ? `Blocked ${day(b.blockedAt)}` : "Blocked"}</p>
+                      </div>
+                      <Button type="button" variant="ghost" size="sm" className="shrink-0 max-md:min-h-11" disabled={!!busy} aria-label={`Unblock ${b.login}`} onClick={() => void unblock(b)}>{busy === `unblock-${b.id}` && <Loader2Icon className="animate-spin" />}Unblock</Button>
+                    </li>
+                  ))}
+                </ul>
+              )}
+              {gh.ready && (
+                <form className="flex flex-col gap-1.5" onSubmit={blockByName}>
+                  <Label htmlFor={`${id}-block`} className="text-[13px]">Block a person by GitHub username</Label>
+                  <div className="flex flex-wrap gap-2">
+                    <Input id={`${id}-block`} autoComplete="off" autoCapitalize="none" autoCorrect="off" spellCheck={false} maxLength={80} placeholder="octocat" aria-describedby={`${id}-block-how`} className="min-w-48 flex-1" value={blockName} onChange={(e) => setBlockName(e.target.value)} />
+                    <Button type="submit" variant="outline" disabled={!!busy || !blockName.trim()}>Block</Button>
+                  </div>
+                  <p id={`${id}-block-how`} className="text-[12.5px] leading-relaxed text-muted-foreground">A blocked person cannot sign in or join, and what they stored here is deleted. Unblocking lets them join or be added again; it brings nothing back.</p>
+                </form>
+              )}
             </div>
           )}
         </div>
