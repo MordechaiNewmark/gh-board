@@ -8,6 +8,8 @@ export const TOK = {
   bob: 'ghp_FAKEbob000000000000000000000000000003',
   dead: 'ghp_FAKEdead00000000000000000000000000004',
   carol: 'ghp_FAKEcarol000000000000000000000000005', // used by the UI screenshots only
+  dave: 'ghp_FAKEdave0000000000000000000000000006', // people for the sign-in tests: one never added, one added and removed
+  erin: 'ghp_FAKEerin0000000000000000000000000007',
 };
 export const GOOD_KEY = 'sk-ant-api03-FAKEgood0000000000000000000000abcd';
 export const BAD_KEY = 'sk-ant-api03-FAKEbad00000000000000000000000wxyz';
@@ -17,8 +19,12 @@ const WORLD = {
   alice: { 'alice/app': 'admin', 'shared/lib': 'read', 'acme/api': 'write', 'ssoorg/secret': 'write' },
   bob: { 'bob/tool': 'admin', 'shared/lib': 'admin', 'acme/api': 'write' },
   'carol-work': { 'acme/web': 'write', 'acme/infra': 'read' },
+  dave: {}, erin: {},
 };
 const PUBLIC = ['open/thing'];
+// Who GitHub says a username is (GET /users/<name>, which needs no token). Ids are what the board knows people by.
+export const IDS = { alice: 1, bob: 2, 'carol-work': 3, dave: 4, erin: 5 };
+const ORGS = { acme: 90 };
 // Repos with a delivery-loop fixture (test/loop-fixture.mjs). They are reachable but not in /user/repos unless
 // startMock({ listLoopRepos: true }), so the repo lists the older tests assert on stay as they were.
 const LOOP_ACCESS = {
@@ -28,9 +34,12 @@ const LOOP_ACCESS = {
 
 export async function startMock({ listLoopRepos = false } = {}) {
   const worlds = { 'acme/timesheet': loopWorld(), 'team/loop': loopWorld(), 'acme/nogate': loopWorld({ gate: false }), 'acme/fresh': loopWorld({ conf: false }) };
-  const who = new Map([[TOK.alice, 'alice'], [TOK.alice2, 'alice'], [TOK.bob, 'bob'], [TOK.carol, 'carol-work']]);
+  const who = new Map([[TOK.alice, 'alice'], [TOK.alice2, 'alice'], [TOK.bob, 'bob'], [TOK.carol, 'carol-work'], [TOK.dave, 'dave'], [TOK.erin, 'erin']]);
   const revoked = new Set();
+  const renamed = new Map(); // id -> the username it has now
   const log = []; // { login, token, method, path }
+  const revocations = []; // tokens an OAuth app took back (DELETE /applications/<client id>/token)
+  let lookupsDown = false;
   const server = http.createServer((req, res) => {
     const url = new URL(req.url, 'http://x');
     const send = (code, body, headers = {}) => { res.writeHead(code, { 'Content-Type': 'application/json', ...headers }); res.end(JSON.stringify(body)); };
@@ -46,11 +55,29 @@ export async function startMock({ listLoopRepos = false } = {}) {
         return send(401, { type: 'error', error: { type: 'authentication_error', message: 'invalid x-api-key' } });
       }
       // --- GitHub
+      if (/^\/applications\/[^/]+\/token$/.test(url.pathname) && req.method === 'DELETE') {
+        if (!/^Basic /.test(req.headers.authorization || '')) return send(401, { message: 'Bad credentials' });
+        revocations.push(json.access_token);
+        res.writeHead(204); return res.end();
+      }
+      const named = /^\/users\/([^/]+)$/.exec(url.pathname);
+      if (named && req.method === 'GET') {
+        log.push({ lookup: decodeURIComponent(named[1]), token: (req.headers.authorization || '').replace(/^Bearer /, ''), method: 'GET', path: url.pathname });
+        const asked = (req.headers.authorization || '').replace(/^Bearer /, '');
+        if (asked && (!who.has(asked) || revoked.has(asked))) return send(401, { message: 'Bad credentials' }); // as GitHub does, even for a public question
+        if (lookupsDown) return send(403, { message: 'API rate limit exceeded' });
+        const name = decodeURIComponent(named[1]).toLowerCase();
+        const now = (id) => renamed.get(id) || Object.keys(IDS).find((k) => IDS[k] === id);
+        const id = [...renamed].find(([, n]) => n.toLowerCase() === name)?.[0] ?? (IDS[name] && !renamed.has(IDS[name]) ? IDS[name] : 0);
+        if (id) return send(200, { login: now(id), id, type: 'User', avatar_url: `https://avatars.githubusercontent.com/u/${id}?v=4` });
+        if (ORGS[name]) return send(200, { login: name, id: ORGS[name], type: 'Organization', avatar_url: `https://avatars.githubusercontent.com/u/${ORGS[name]}?v=4` });
+        return send(404, { message: 'Not Found' });
+      }
       const token = (req.headers.authorization || '').replace(/^Bearer /, '');
       const login = who.get(token);
       log.push({ login, token, method: req.method, path: url.pathname, body: json });
       if (!login || revoked.has(token)) return send(401, { message: 'Bad credentials' });
-      if (url.pathname === '/user') return send(200, { login, avatar_url: `http://${req.headers.host}/avatar/${login}.svg` });
+      if (url.pathname === '/user') return send(200, { login: renamed.get(IDS[login]) || login, id: IDS[login], avatar_url: `http://${req.headers.host}/avatar/${login}.svg` });
       if (url.pathname === '/user/repos') {
         return send(200, Object.entries({ ...WORLD[login], ...(listLoopRepos ? LOOP_ACCESS[login] : {}) }).map(([full_name, role], i) => ({ full_name, private: full_name !== 'acme/api', has_issues: true, permissions: perms(role), pushed_at: `2026-01-0${i + 1}T00:00:00Z` })));
       }
@@ -73,7 +100,9 @@ export async function startMock({ listLoopRepos = false } = {}) {
   await new Promise((r) => server.listen(0, '127.0.0.1', r));
   const base = `http://127.0.0.1:${server.address().port}`;
   return {
-    base, log, worlds, revoke: (t) => revoked.add(t), restore: (t) => revoked.delete(t),
+    base, log, worlds, revocations, revoke: (t) => revoked.add(t), restore: (t) => revoked.delete(t),
+    rename: (id, name) => renamed.set(id, name), // the account keeps its id; its old username is free again
+    failLookups: (on) => { lookupsDown = on; },
     writes: () => log.filter((e) => e.method && e.method !== 'GET'),
     last: (path) => [...log].reverse().find((e) => e.path === path),
     close: () => new Promise((r) => { server.closeAllConnections?.(); server.close(r); }),

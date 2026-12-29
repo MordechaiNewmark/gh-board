@@ -524,28 +524,90 @@ to go back to AI Gateway.
 
 ## Multiple users (opt-in)
 
-Set all three, then restart or redeploy:
-
-- `GITHUB_CLIENT_ID` and `GITHUB_CLIENT_SECRET`: a GitHub OAuth app whose callback URL is
-  `https://<the board's address>/auth/github/callback`.
-- `OWNER_GITHUB_LOGIN`: your GitHub username.
-
-The sign-in page then offers **Sign in with GitHub** to anyone with a GitHub account; there is no invite list.
-`BLOCKED_GITHUB_LOGINS` (comma separated) shuts out particular accounts. The access key still signs in as the owner.
-
-The owner keeps the whole board. Everyone else is a member, with their own GitHub token (from the sign-in, scope
-`repo read:org`), OpenAI or Gemini keys, Anthropic API key and chats, stored under `.users/<id>` locally or in
+A board has one owner and the people the owner lets in. The owner keeps the whole board. Everyone else is a member, with
+their own GitHub token, OpenAI or Gemini keys, Anthropic API key and chats, stored under `.users/<id>` locally or in
 their own encrypted database entry when hosted. A member never gets the owner's tokens, keys, Claude sign-in or AI
 Gateway, a local checkout, the delivery loop, remote access settings, or a custom provider address. Members may only call
-the routes listed in `users.mjs`.
+the routes listed in `users.mjs`. Whoever runs the board can technically read the tokens members save on it.
 
-Know before turning it on: anyone can create an account and use your server's time and bandwidth, and whoever runs the
-board can technically read the tokens members save on it.
+### Which ways of signing in are on: `LOGIN_METHODS`
+
+`LOGIN_METHODS` is a comma-separated list of `github`, `google` and `password`. **Not set, or blank, it means `github`
+alone.** A way that is not listed is off even when its credentials are set:
+
+- the sign-in page has no button or form for it, and its `/auth/...` addresses answer like any address that does not exist;
+- its routes in Settings do nothing, and Settings does not show it;
+- sessions made with it stop being valid. What it stored (email users, a member's saved data) is kept, so listing it
+  again brings the people back; they sign in again.
+
+A word that is none of the three is ignored, with one warning in the server log. **The access key always works** and
+always signs in as the owner, whatever the list says. Sign-in pages show only where the board asks for a key (hosted,
+`ACCESS_KEY` set, or a remote tunnel request).
+
+### Sign in with GitHub
+
+Set all three, then restart or redeploy:
+
+- `GITHUB_CLIENT_ID` and `GITHUB_CLIENT_SECRET`: a GitHub OAuth app (below).
+- `OWNER_GITHUB_LOGIN`: your GitHub username.
+
+The sign-in page then shows **Continue with GitHub** as its one button, with the access key folded away below it. If
+any of the three is missing there is no button, the key form is the main form, and **Settings > Users** names what is
+missing.
+
+**Only people the owner added can sign in.** There is no open sign-up:
+
+- **The owner** is the account named in `OWNER_GITHUB_LOGIN`, always. Do not give that username up: whoever holds it
+  is the owner. If you rename your account, change the setting first.
+- **Anyone else** only once the owner has added them in **Settings > Users** by GitHub username. The board asks GitHub
+  who that is (`GET /users/<name>`, with the owner's account, or without one) and keeps the account's numeric id, its
+  username and avatar at that moment, and the date. Only personal accounts can be added, not organizations. Nothing is
+  sent to the person: the owner tells them the address of the board.
+- **Membership is the numeric id, never the name.** A person who renames their account keeps access; someone who
+  registers the old name does not get in. (Adding that name again adds the new account, as a different person.)
+- **Someone who was not added** is sent back to the sign-in page with a line naming the username they came with, asking
+  them to have the owner add it. No session is made, nothing is stored for them, and the token GitHub issued is not kept
+  (the board also asks GitHub to revoke it).
+- **Removing someone** takes them off the list first, then ends their sessions and deletes what they stored on the
+  board (GitHub tokens, provider keys, Claude key, chats, paired computer), and only theirs. Every request of a member
+  who came in with GitHub looks the id up in the stored list, so being removed, or not being there, ends access on the
+  next request. If the list cannot be read (the database is down, the file is damaged), nobody but the owner gets in.
+- `BLOCKED_GITHUB_LOGINS` (comma separated) still shuts out particular usernames, listed or not.
+- **Where the list is kept**: on your own computer in `.github-users.json` in the data folder (mode 0600); hosted, in
+  the connected database, one sealed entry per person (`github-users.mjs`), read on every request, never cached, safe
+  with several server instances. Changing `ACCESS_KEY` on the hosted board discards it with everything else saved there.
+
+A member's GitHub token comes from the sign-in (scope `repo read:org`). **When the owner signs in with GitHub**, the
+token from that sign-in is saved only if the board has no GitHub account for that username, or GitHub refuses the token
+of the one it has (expired or revoked): signing in repairs the connection. A working account is never replaced. On the
+hosted board the newest stored state is loaded first and the change is saved over that.
+
+The sign-in uses the authorization code flow with `state` (kept in an HttpOnly cookie, compared in constant time, used
+once) and PKCE (`S256`).
+
+#### Creating the GitHub OAuth app
+
+1. On GitHub open **Settings > Developer settings > OAuth Apps > New OAuth App** (github.com/settings/developers). For
+   an app owned by an organization, use the organization's settings instead.
+2. **Homepage URL**: the address of the board, e.g. `https://<board>`. **Authorization callback URL**:
+   `https://<board>/auth/github/callback` exactly (for a board on your own computer, `http://localhost:3000/auth/github/callback`
+   with the address and port you open it at). An OAuth app has one callback URL, so a hosted board and a local board
+   need an app each.
+3. Register it. Copy the **Client ID** into `GITHUB_CLIENT_ID`, choose **Generate a new client secret** and copy it
+   into `GITHUB_CLIENT_SECRET` (GitHub shows it once).
+4. Optional: tick **Enable Device Flow** if you also want the "Sign in with GitHub" button that connects GitHub
+   accounts inside the app (`GITHUB_CLIENT_ID` alone turns that on).
+
+**Some organizations must approve the app.** An organization with OAuth app access restrictions hides its repositories
+from an app it has not approved: people sign in fine, but that organization's private repositories are missing or
+unreadable. On GitHub's authorization screen the person can press **Request** (or **Grant**, as an owner) next to the
+organization, and an organization owner approves it under **Organization settings > Third-party Access > OAuth app
+policy**. An organization that enforces SAML single sign-on also asks for an active SSO session when authorizing.
 
 ### Sign in with Google
 
-Set `GOOGLE_CLIENT_ID` and `GOOGLE_CLIENT_SECRET`, with or without the GitHub settings above, then restart or redeploy.
-Like GitHub sign-in, it shows only where the board asks for a key (hosted, `ACCESS_KEY` set, or a remote tunnel request).
+Off unless `google` is listed in `LOGIN_METHODS`. Then set `GOOGLE_CLIENT_ID` and `GOOGLE_CLIENT_SECRET`, with or
+without the GitHub settings above, and restart or redeploy.
 
 - **Who can come in: anyone with a Google account**, as a member. `BLOCKED_GOOGLE_ACCOUNTS` shuts out particular people;
   `ALLOWED_GOOGLE_ACCOUNTS` lets in only those listed. Both take emails or account ids, comma separated, and also apply
@@ -566,9 +628,10 @@ not covered. Firebase refuses `127.0.0.1`, so a sign-in started there continues 
 
 ### Email and password
 
-The owner can also add people by email, with no GitHub or Google account involved (`passwords.mjs`). It needs no
-setting: it is there wherever the board asks for a key and has somewhere to keep users, which is `ACCESS_KEY` set on
-your own computer (a file, `.password-users.json`, in the data folder) or a connected database when hosted.
+Off unless `password` is listed in `LOGIN_METHODS`. Then the owner can also add people by email, with no GitHub or
+Google account involved (`passwords.mjs`). It needs no other setting: it is there wherever the board asks for a key and
+has somewhere to keep users, which is `ACCESS_KEY` set on your own computer (a file, `.password-users.json`, in the
+data folder) or a connected database when hosted. Settings > Users shows email users only while it is listed.
 
 - **Nobody signs themself up.** In Settings the owner enters an email and gets a link to pass on; the board sends no
   mail. The link works once, for 72 hours, and lets that person choose a password (12 to 200 characters, nothing else
@@ -605,7 +668,8 @@ session token in an HttpOnly cookie (`session.mjs`). Only its hash is stored: in
 needs one), in `.sessions.json` locally. A session ends after 12 hours without use (automatic refreshes do not count),
 7 days after sign-in, on Sign out or Sign out everywhere (Settings), or when its key changes. A password user's sessions
 also end when they are turned off or removed, and all but the one in use when they change their password or use a new
-link. Ten sign-in attempts from one address lock it out for 15 minutes. `?key=` links work only on the local board, for the tunnel.
+link. A GitHub member's sessions end when the owner removes them, and every session made with a way of signing in ends
+when that way is taken out of `LOGIN_METHODS`. Ten sign-in attempts from one address lock it out for 15 minutes. `?key=` links work only on the local board, for the tunnel.
 
 ## Security notes
 

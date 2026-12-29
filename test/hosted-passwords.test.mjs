@@ -14,7 +14,7 @@ const data = mkdtempSync(join(tmpdir(), 'ghb-hp-'));
 const KEY = 'hosted-test-access-key-0123456789';
 for (const k of Object.keys(process.env)) if (/_API_KEY$/.test(k)) delete process.env[k];
 Object.assign(process.env, { HOSTED: '1', ACCESS_KEY: KEY, GH_BOARD_DATA_DIR: data, GITHUB_TOKEN: TOK.alice, GH_TOKEN: '', GITHUB_API_URL: mock.base, ANTHROPIC_BASE_URL: mock.base, CLAUDE_CODE_OAUTH_TOKEN: '', READ_ONLY: '', CHAT_MODE: '',
-  GITHUB_CLIENT_ID: '', GITHUB_CLIENT_SECRET: '', OWNER_GITHUB_LOGIN: '', GOOGLE_CLIENT_ID: '', GOOGLE_CLIENT_SECRET: '', OWNER_GOOGLE_SUB: '', KV_REST_API_URL: db.url, KV_REST_API_TOKEN: db.token });
+  LOGIN_METHODS: 'password', GITHUB_CLIENT_ID: '', GITHUB_CLIENT_SECRET: '', OWNER_GITHUB_LOGIN: '', GOOGLE_CLIENT_ID: '', GOOGLE_CLIENT_SECRET: '', OWNER_GOOGLE_SUB: '', KV_REST_API_URL: db.url, KV_REST_API_TOKEN: db.token });
 const { handler } = await import('../server.mjs');
 const server = http.createServer(handler);
 await new Promise((r) => server.listen(0, '127.0.0.1', r));
@@ -48,7 +48,7 @@ async function add(email, password) {
 let bob; let carol;
 
 test('the link is an https address of this deployment, the cookie is Secure, and the database holds ciphertext only', async () => {
-  assert.deepEqual((await send('/api/users', { cookie: owner })).json, { available: true, reason: '', me: null, users: [] });
+  assert.deepEqual((await send('/api/users', { cookie: owner })).json, { available: true, reason: '', me: null, users: [], password: true, github: null });
   // A Host that is not a plain name never ends up in a link, whatever the platform let through.
   for (const host of ['gh-board.example.vercel.app/@evil.example', 'evil.example#', 'a b', 'user@evil.example']) {
     const bad = await send('/api/users/invite', { cookie: (await send('/signin', { form: { key: KEY }, host, origin: `https://${host}` })).session || owner, body: { email: 'x@example.com' }, host, origin: `https://${host}` }).catch(() => ({ status: 400 }));

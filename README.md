@@ -44,14 +44,26 @@ To host your own, import the repository into Vercel and set:
 | `GITHUB_TOKEN` | No | A default GitHub account. You can also connect one in the app. |
 | `AI_GATEWAY_API_KEY` | No | Chat through Vercel AI Gateway, which asks for a card on the Vercel team. |
 | `CLAUDE_CODE_OAUTH_TOKEN` and `VERCEL_SUPPORT_LARGE_FUNCTIONS=1` | No | Claude chat on your own subscription instead ([details](docs/PLATFORM.md#claude-on-your-subscription-opt-in)). |
-| `GOOGLE_CLIENT_ID` and `GOOGLE_CLIENT_SECRET` | No | Lets anyone sign in with Google as a member ([details](docs/PLATFORM.md#sign-in-with-google)). |
+| `GITHUB_CLIENT_ID`, `GITHUB_CLIENT_SECRET` and `OWNER_GITHUB_LOGIN` | No | Sign in with GitHub: you, and the people you add ([details](docs/PLATFORM.md#sign-in-with-github)). |
+| `LOGIN_METHODS` | No | Which ways of signing in are on: `github`, `google`, `password`, comma separated. Not set means `github` alone. |
 
 Connect an Upstash Redis database under the project's **Storage** tab: sign-in needs it, and it keeps the accounts and
-keys you add in the app.
+keys you add in the app, and the list of people who may sign in.
 
-To let particular people in without a GitHub or Google account, add them by email in Settings: you get a one-time link
-to pass on, and they choose a password ([details](docs/PLATFORM.md#email-and-password)). It needs no setting. Changing
-`ACCESS_KEY` on the hosted board discards them along with everything else saved there.
+**Who can sign in.** The access key always opens the board as the owner. With the three GitHub settings, the sign-in
+page shows **Continue with GitHub**: you (the account in `OWNER_GITHUB_LOGIN`) always, and anyone else only after you
+add their GitHub username in **Settings > Users**. Removing someone there ends their access on their next request and
+deletes what they stored. Nobody signs themself up.
+
+For the three settings, create an OAuth app on GitHub (**Settings > Developer settings > OAuth Apps > New OAuth App**)
+with the callback URL `https://<board>/auth/github/callback`, copy its Client ID, and generate a client secret. An
+organization that restricts OAuth apps has to approve the app before its repositories show up
+([step by step](docs/PLATFORM.md#creating-the-github-oauth-app)).
+
+Sign in with Google and email with a password are still in the code and switched off. `LOGIN_METHODS=github,google`
+or `github,password` turns one back on ([Google](docs/PLATFORM.md#sign-in-with-google),
+[email](docs/PLATFORM.md#email-and-password)). Changing `ACCESS_KEY` on the hosted board discards everyone added,
+along with everything else saved there.
 
 What differs from the board on your computer: no loop runner, no `claude login`; the chat reads the repo through the
 GitHub API, and can search code only on a [connected computer](docs/PLATFORM.md#connecting-a-computer-to-the-hosted-board); and a conversation can reset, or an approval fail to arrive, when Vercel switches servers.

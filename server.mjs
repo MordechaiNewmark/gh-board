@@ -23,6 +23,7 @@ import { createUsers, MEMBER_ROUTES, checkMemberBody } from './users.mjs';
 import { googleCookie, isGoogleUser } from './google.mjs';
 import { locked, setPassword, readForm } from './signin.mjs';
 import { createPasswords, fileUsers, redisUsers, isPasswordUser, checkPassword } from './passwords.mjs';
+import { createGithubUsers, isGithubId } from './github-users.mjs';
 import { createVault } from './vault.mjs';
 import { securityHeaders, allowInlineScripts, issueNumber } from './security.mjs';
 import { createSessions, fileStore, redisStore, sessionCookie, readSessionCookie, clientAddress, IDLE_S, MAX_S } from './session.mjs';
@@ -962,8 +963,19 @@ const routes = {
   'POST /api/computer/code': () => { if (!HOSTED) throw new Error('Only the hosted board pairs with a computer.'); return relay.newCode(currentMember()?.id); },
   'POST /api/computer/unpair': () => { if (!HOSTED) throw new Error('Only the hosted board pairs with a computer.'); return relay.unpair(currentMember()?.id); },
   'POST /api/computer/clone': (u, b) => { if (!HOSTED) throw new Error('Only the hosted board pairs with a computer.'); return relay.ask(currentMember()?.id, 'clone', { repo: checkRepo(b.repo) }); },
-  // Email and password users (passwords.mjs). All but the last are the owner's: none is in MEMBER_ROUTES.
-  'GET /api/users': async () => (passwords.available ? { available: true, reason: '', ...(await passwords.list()) } : { available: false, reason: passwords.reason, me: null, users: [] }),
+  // Settings > Users. The people added for GitHub sign-in (github-users.mjs), and email and password users (passwords.mjs).
+  // All but the last are the owner's: none is in MEMBER_ROUTES. `github` and `password` say which of the two are switched on.
+  'GET /api/users': async () => ({
+    ...(passwords.available ? { available: true, reason: '', ...(await passwords.list()) } : { available: false, reason: PASSWORD_ON ? passwords.reason : '', me: null, users: [] }),
+    password: PASSWORD_ON,
+    github: users.methods.has('github') ? { ready: users.enabled, missing: users.missing, owner: users.owner, available: githubPeople.available, reason: githubPeople.available ? '' : githubPeople.reason, people: githubPeople.available ? await githubPeople.list() : [] } : null,
+  }),
+  'POST /api/users/github/add': async (u, b) => {
+    githubOn();
+    if (!users.enabled) throw Object.assign(new Error(`GitHub sign-in is not set up yet, so nobody could use it. Missing: ${users.missing.join(', ')}.`), { http: 400 });
+    return githubPeople.add(b.login);
+  },
+  'POST /api/users/github/remove': async (u, b) => { githubOn(); await removeGithubUser(b.id); return { ok: true }; },
   'POST /api/users/invite': async (u, b, req) => { const link = linkMaker(req); const { user, token, expiresAt } = await passwords.invite(b.email); return { user, link: link(token), expiresAt }; },
   'POST /api/users/link': async (u, b, req) => { const link = linkMaker(req); const { token, expiresAt } = await passwords.newLink(b.id); return { link: link(token), expiresAt }; },
   // Sessions are ended on the way out and again on the way back in: if the first could not be done, none from before returns.
@@ -1106,21 +1118,35 @@ const sessions = createSessions({
 });
 // People the owner added by email (passwords.mjs). Hosted they live in the database, sealed like everything there;
 // on your own computer in a file. Without ACCESS_KEY a local board has no sign-in at all, so there is nobody to add.
+// Not listed in LOGIN_METHODS, it is unavailable: nobody signs in, no session of theirs is valid, and nobody can be added.
+const PASSWORD_ON = users.methods.has('password');
+const PASSWORD_OFF = 'Signing in with an email and a password is switched off on this board. To use it, add "password" to LOGIN_METHODS.';
+const dbCommand = async (args) => { vault.needDb(); return vault.command(args); };
+const NO_DB = 'No database is connected, so there is nowhere to keep users. In the Vercel project open Storage, add an Upstash Redis database, then redeploy.';
 const passwords = createPasswords({
   ...(vault
-    ? { store: redisUsers(async (args) => { vault.needDb(); return vault.command(args); }), seal: vault.seal, open: vault.open, available: vault.configured, reason: 'No database is connected, so there is nowhere to keep users. In the Vercel project open Storage, add an Upstash Redis database, then redeploy.' }
-    : { store: fileUsers(join(DATA_DIR, '.password-users.json')), available: !!KEY, reason: 'This board has no sign-in yet, so anyone who can open it is the owner. Set ACCESS_KEY (12+ characters) in .env and restart, then add people.' }),
+    ? { store: redisUsers(dbCommand), seal: vault.seal, open: vault.open, available: PASSWORD_ON && vault.configured, reason: PASSWORD_ON ? NO_DB : PASSWORD_OFF }
+    : { store: fileUsers(join(DATA_DIR, '.password-users.json')), available: PASSWORD_ON && !!KEY, reason: PASSWORD_ON ? 'This board has no sign-in yet, so anyone who can open it is the owner. Set ACCESS_KEY (12+ characters) in .env and restart, then add people.' : PASSWORD_OFF }),
   limiter: { tried: (name) => sessions.tried(name), forgive: (name) => sessions.forgive(name) },
 });
-/** Ends every session of one password user. Never called without an id: that would sign the whole board out. */
+// People the owner added for GitHub sign-in (github-users.mjs), kept the same way in a place of their own. A username
+// is resolved with the owner's GitHub account, or without one.
+const githubPeople = createGithubUsers({
+  ...(vault
+    ? { store: redisUsers(dbCommand, 'gh'), seal: vault.seal, open: vault.open, available: vault.configured, reason: NO_DB }
+    : { store: fileUsers(join(DATA_DIR, '.github-users.json'), Date.now, 'The saved list of people could not be read, so only the owner can sign in with GitHub. Restore .github-users.json in the data folder, or delete it to start again.') }),
+  lookup: (login) => ownerAccounts.lookupUser(login),
+  isOwner: (u) => users.isOwnerLogin(u.login), isBlocked: (u) => users.isBlocked(u),
+});
+const githubOn = () => { if (!users.methods.has('github')) throw Object.assign(new Error('Signing in with GitHub is switched off on this board. To use it, add "github" to LOGIN_METHODS.'), { http: 400 }); };
+/** Ends every session of one person the owner added. Never called without an id: that would sign the whole board out. */
 async function endSessionsOf(id) {
-  if (!isPasswordUser({ id })) throw new Error('That is not one of the people added here.');
+  if (!isPasswordUser({ id }) && !isGithubId(id)) throw new Error('That is not one of the people added here.');
   await sessions.signOutAll(id);
 }
-/** The record first, so from that moment no session or sign-in of theirs passes; then what they had saved, and only that. */
-async function removeUser(id) {
-  await passwords.remove(id); // refuses anything but a password user's id, and the owner's own login
-  await endSessionsOf(id);
+/** What one member had saved on this board, and only that: chats, GitHub accounts and keys, a paired computer. Never the owner's, who has no id here. */
+async function forgetData(id) {
+  if (!isPasswordUser({ id }) && !isGithubId(id)) throw new Error('That is not one of the people added here.');
   await conversations.forget(id);
   if (vault) {
     await vault.forget(id);
@@ -1128,6 +1154,37 @@ async function removeUser(id) {
     await relay.unpair(id);
   }
   users.remove(id);
+}
+/** The record first, so from that moment no session or sign-in of theirs passes; then what they had saved, and only that. */
+async function removeUser(id) {
+  await passwords.remove(id); // refuses anything but a password user's id, and the owner's own login
+  await endSessionsOf(id);
+  await forgetData(id);
+}
+/** The same for someone added for GitHub sign-in: off the list first, so their next request is refused whatever else happens. */
+async function removeGithubUser(given) {
+  const me = scope.getStore()?.user;
+  if (me && isGithubId(me.id) && String(me.id) === String(given)) throw Object.assign(new Error('That is you. The owner cannot be removed.'), { http: 400 });
+  const id = await githubPeople.remove(given); // refuses anything but a GitHub id, and gives it back as a number
+  await endSessionsOf(id);
+  await forgetData(id);
+}
+/**
+ * The owner signed in with GitHub: keep that token when the board has no working GitHub account of theirs
+ * (accounts.adopt), so signing in repairs a lost connection. Hosted, the newest stored state is loaded first and the
+ * change saved over that. Resolves to whether the token is now kept. Signing in never depends on it.
+ */
+async function adoptOwnerToken(user, token) {
+  if (vault && !vault.configured) return false;
+  return scope.run({ member: null, user, signedIn: true }, async () => {
+    let saved = null;
+    try {
+      if (vault) await useStored();
+      saved = await ownerAccounts.adopt(token, user.login);
+      if (saved && vault) await saveStored();
+    } catch { if (vault) remember(null); } // memory may be ahead of the database: reload next time
+    return !!saved;
+  });
 }
 /**
  * Makes the address of a one-time link. Host is safe to build on here: the handler has matched it against this board's own
@@ -1158,6 +1215,7 @@ async function saveStored() {
 }
 
 /* ---- "Sign in with GitHub" (users.mjs) and "Sign in with Google" (google.mjs) ---- */
+// Only what is listed in LOGIN_METHODS and set up: `enabled` and `available` are false for a way that is switched off.
 const signInPage = () => ({ github: users.enabled, google: users.google.enabled, password: passwords.available });
 // A page, not a redirect: the browser is still arriving from the other site, and would withhold a Strict cookie.
 function signedInPage(res, cookies) {
@@ -1169,29 +1227,49 @@ const stateCookie = (value, secure) => `${STATE_COOKIE}=${value}; HttpOnly; Same
 async function githubSignIn(req, res, url, secure) {
   const redirect = `${secure ? 'https' : 'http'}://${req.headers.host}/auth/github/callback`;
   if (url.pathname === '/auth/github') {
-    const state = users.newState();
-    res.writeHead(302, { 'Set-Cookie': stateCookie(state, secure), Location: users.authorizeUrl(state, redirect), 'Cache-Control': 'no-store' });
+    const state = users.newState(), verifier = users.newVerifier();
+    res.writeHead(302, { 'Set-Cookie': stateCookie(`${state}.${verifier}`, secure), Location: users.authorizeUrl(state, redirect, verifier), 'Cache-Control': 'no-store' });
     return res.end();
   }
-  const fail = (message) => locked(req, res, url, message, signInPage());
+  const done = stateCookie('', secure); // one answer per attempt, good or bad
+  const fail = (message, status = 401) => { res.setHeader('Set-Cookie', done); locked(req, res, url, message, { ...signInPage(), focus: 'sso', status }); };
   const given = url.searchParams.get('state') || '';
-  const kept = new RegExp(`(?:^|;\\s*)${STATE_COOKIE}=([A-Za-z0-9_-]+)`).exec(req.headers.cookie || '')?.[1] || '';
+  const [, kept = '', verifier = ''] = new RegExp(`(?:^|;\\s*)${STATE_COOKIE}=([A-Za-z0-9_-]+)\\.([A-Za-z0-9_-]+)(?:;|$)`).exec(req.headers.cookie || '') || [];
   // The state ties the answer to the browser that asked, so nobody can sign another person in as themselves.
   if (!users.sameState(given, kept)) return fail('That sign-in expired. Try again.');
+  if (url.searchParams.get('error') === 'access_denied') return fail('GitHub sign-in was cancelled.');
+  let token = '', keep = false, session = '', problem = '', status = 401;
   try {
-    const { user, token } = await users.exchange(url.searchParams.get('code') || '', redirect);
-    if (users.isBlocked(user)) return fail('This account cannot use this board.');
-    if (!users.isOwner(user)) {
-      const member = users.member(user);
-      await scope.run({ member, user }, async () => {
-        if (vault) { vault.needDb(); await useStored(); }
-        await accounts.addToken(token, 'device');
-        if (vault) await saveStored();
-      });
+    const got = await users.exchange(url.searchParams.get('code') || '', redirect, verifier);
+    token = got.token;
+    const user = got.user;
+    if (users.isBlocked(user)) problem = 'This account cannot use this board.';
+    else if (users.isOwner(user)) keep = await adoptOwnerToken(user, token);
+    else {
+      const notAdded = `${user.login} has not been added to this board. Ask the owner of this board to add the GitHub username ${user.login}.`;
+      // Asked of the stored list, by id, before anything is made for them. A store that cannot answer throws: nobody comes in.
+      if (!(await githubPeople.has(user.id))) problem = notAdded;
+      else {
+        const member = users.member(user);
+        try {
+          await scope.run({ member, user }, async () => {
+            if (vault) { vault.needDb(); await useStored(); }
+            await accounts.addToken(token, 'device');
+            if (vault) await saveStored();
+          });
+        } catch (e) { users.drop(user.id); throw e; } // what is in memory may not be what was saved: read it again next time
+        keep = true;
+        // Removed while this was going on: the removal may have cleared their data before the token was saved, so clear it again.
+        if (!(await githubPeople.has(user.id))) { keep = false; await forgetData(user.id); problem = notAdded; }
+      }
     }
-    const { token: session } = await sessions.signInUser(user);
-    signedInPage(res, [sessionCookie(session, secure), stateCookie('', secure)]);
-  } catch (e) { fail(redact(e.message || e).replace(/[<>&]/g, '')); }
+    if (problem) status = 403;
+    else session = (await sessions.signInUser(user)).token;
+  } catch (e) { problem = redact(e.message || e).replace(/[<>&]/g, ''); status = 401; }
+  // A token that is not kept is taken back at GitHub before the answer goes out: it is held nowhere, and should open nothing.
+  if (token && !keep) await users.revoke(token);
+  if (!session) return fail(problem || 'That sign-in did not work. Try again.', status);
+  signedInPage(res, [sessionCookie(session, secure), done]);
 }
 async function googleSignIn(req, res, url, secure) {
   const redirect = `${secure ? 'https' : 'http'}://${req.headers.host}/auth/google/callback`;
@@ -1284,7 +1362,7 @@ export async function handler(req, res) {
       try { return await googleSignIn(req, res, url, secure); }
       catch (e) { return json(res, 500, { error: redact(e.message || e) }); }
     }
-    if (url.pathname === '/auth/password' || url.pathname === '/auth/set-password') {
+    if (PASSWORD_ON && (url.pathname === '/auth/password' || url.pathname === '/auth/set-password')) {
       try { return await passwordPages(req, res, url, secure, page); }
       // Trouble with the store lets nobody in, and says nothing about anyone.
       catch { return locked(req, res, url, 'Signing in with a password is not working right now. Try again in a moment.', { ...page, status: 503 }); }
@@ -1319,6 +1397,12 @@ export async function handler(req, res) {
           user = { id: record.id, login: record.email };
           owner = record.owner === true;
         } else if (users.isBlocked(user)) { await sessions.signOut(token); return locked(req, res, url, 'This account cannot use this board.', page); }
+        // Signed in with GitHub and not the owner: only while on the owner's list. Asked of the stored list on every request,
+        // by id, so a removal ends their access at once; if the store cannot answer, the catch below refuses.
+        else if (!owner && !isGoogleUser(user) && !(await githubPeople.has(user.id))) {
+          await sessions.signOut(token);
+          return locked(req, res, url, `${user.login} is no longer on this board. Ask the owner of this board to add the GitHub username ${user.login}.`, { ...page, focus: 'sso' });
+        }
         who.user = user;
         // Everyone but the owner gets a member's own context: without one a request would run as the owner.
         if (owner !== true) who.member = users.member(user);

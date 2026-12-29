@@ -30,7 +30,7 @@ const COST = { N: 32768, r: 8, p: 3 }; // OWASP's scrypt setting with the least 
 
 const sha = (v) => createHash('sha256').update(String(v)).digest('hex');
 /** An error whose text is ours and whose status is not 500. */
-const say = (http, message) => Object.assign(new Error(message), { http });
+export const say = (http, message) => Object.assign(new Error(message), { http });
 
 /** Lower case and plain ASCII, or '' when it is not an address. */
 export const cleanEmail = (v) => {
@@ -60,15 +60,18 @@ const sane = (h) => pow2(h?.N) && h.N <= 2 ** 17 && Number.isInteger(h.r) && h.r
 
 const DAMAGED = 'The saved users could not be read, so nobody can sign in with a password. Restore .password-users.json in the data folder, or delete it to start again.';
 
-/** On your own computer: one file, read for every question (so nothing stale is served) and written whole to a temporary file first. */
-export function fileUsers(file, now = Date.now) {
+/**
+ * On your own computer: one file, read for every question (so nothing stale is served) and written whole to a temporary file first.
+ * The people added for GitHub sign-in (github-users.mjs) are kept the same way, in a file of their own: `damaged` is what to say when it cannot be read.
+ */
+export function fileUsers(file, now = Date.now, damaged = DAMAGED) {
   const read = () => {
     let text = null;
-    try { text = readFileSync(file, 'utf8'); } catch (e) { if (e.code !== 'ENOENT') throw new Error(DAMAGED); }
+    try { text = readFileSync(file, 'utf8'); } catch (e) { if (e.code !== 'ENOENT') throw new Error(damaged); }
     let d = { fields: {}, links: {} };
     // A file that is there but unreadable is not "no users": that would let an invitation reuse a taken address.
     if (text !== null) { try { d = JSON.parse(text); } catch { d = null; } }
-    if (!d || typeof d.fields !== 'object' || !d.fields || typeof d.links !== 'object' || !d.links) throw new Error(DAMAGED);
+    if (!d || typeof d.fields !== 'object' || !d.fields || typeof d.links !== 'object' || !d.links) throw new Error(damaged);
     return { fields: new Map(Object.entries(d.fields)), links: new Map(Object.entries(d.links)) };
   };
   const write = ({ fields, links }) => {
@@ -93,11 +96,11 @@ export function fileUsers(file, now = Date.now) {
   };
 }
 
-/** Hosted: every instance reads and changes the same hash. `command` runs one Redis command. */
-export function redisUsers(command) {
-  const H = 'gh-board:pw:users';
-  const L = (k) => `gh-board:pw:link:${k}`;
-  const LOCK = 'gh-board:pw:lock';
+/** Hosted: every instance reads and changes the same hash. `command` runs one Redis command; `name` keeps one kind of people apart from another. */
+export function redisUsers(command, name = 'pw') {
+  const H = `gh-board:${name}:users`;
+  const L = (k) => `gh-board:${name}:link:${k}`;
+  const LOCK = `gh-board:${name}:lock`;
   const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   return {
     fields: async (names) => (await command(['HMGET', H, ...names])) || names.map(() => null),

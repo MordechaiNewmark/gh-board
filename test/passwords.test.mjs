@@ -75,8 +75,11 @@ test('a password user is never the owner or blocked by the environment, and gets
   writeFileSync(join(m.dir, '.providers.json'), '{}');
   users.remove(bob.id);
   assert.deepEqual(readdirSync(join(data, '.users')).sort(), ['2', 'g-22']);
-  for (const id of [2, 'g-22', '..', 'p-..', '', undefined]) assert.throws(() => users.remove(id), /not a valid user id/);
+  for (const id of ['g-22', '..', 'p-..', '', undefined, null, 0, -2, 1.5, '2', '2/..', NaN, Infinity, [2]]) assert.throws(() => users.remove(id), /not a valid user id/);
   assert.deepEqual(readdirSync(join(data, '.users')).sort(), ['2', 'g-22']);
+  // Someone added for GitHub sign-in can be removed too (github-users.mjs), by their number and nothing that looks like it.
+  users.remove(2);
+  assert.deepEqual(readdirSync(join(data, '.users')).sort(), ['g-22']);
 });
 
 both('an invitation makes a member with a one-time link, and only hashes are kept', async ({ p, again, stored }, kind) => {

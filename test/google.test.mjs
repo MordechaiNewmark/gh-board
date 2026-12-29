@@ -27,7 +27,7 @@ const child = spawn(process.execPath, ['server.mjs'], {
   cwd: ROOT, stdio: 'ignore',
   env: { ...process.env, PORT: String(PORT), HOST: '127.0.0.1', ACCESS_KEY: KEY, ALLOWED_HOSTS: '', READ_ONLY: '', CHAT_MODE: '', HOSTED: '', VERCEL: '', GH_BOARD_DATA_DIR: data,
     GITHUB_API_URL: mock.base, GITHUB_CLIENT_ID: '', GITHUB_CLIENT_SECRET: '', OWNER_GITHUB_LOGIN: '', GITHUB_TOKEN: TOK.alice, GH_TOKEN: '',
-    GOOGLE_CLIENT_ID: CLIENT_ID, GOOGLE_CLIENT_SECRET: CLIENT_SECRET, GOOGLE_OAUTH_URL: google.base, OWNER_GOOGLE_SUB: OWNER_SUB, BLOCKED_GOOGLE_ACCOUNTS: 'Banned@example.com, 555', ALLOWED_GOOGLE_ACCOUNTS: '',
+    LOGIN_METHODS: 'google', GOOGLE_CLIENT_ID: CLIENT_ID, GOOGLE_CLIENT_SECRET: CLIENT_SECRET, GOOGLE_OAUTH_URL: google.base, OWNER_GOOGLE_SUB: OWNER_SUB, BLOCKED_GOOGLE_ACCOUNTS: 'Banned@example.com, 555', ALLOWED_GOOGLE_ACCOUNTS: '',
     ANTHROPIC_BASE_URL: mock.base, CLAUDE_CODE_OAUTH_TOKEN: '', ANTHROPIC_API_KEY: '', CLAUDE_MODEL: '', PROVIDERS_FILE: join(data, 'providers.json'), OPENAI_API_KEY: '', GEMINI_API_KEY: '', GOOGLE_API_KEY: '' },
 });
 test.after(async () => { child.kill(); google.close(); await mock.close(); rmSync(data, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }); });
@@ -152,7 +152,7 @@ test('an allow list lets in only those named, and the owner', () => {
 
 test('beside GitHub sign-in, the two stay separate people with separate sessions', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'ghb-both-'));
-  const both = { GITHUB_CLIENT_ID: 'a', GITHUB_CLIENT_SECRET: 'b', OWNER_GITHUB_LOGIN: 'alice', GOOGLE_CLIENT_ID: 'c', GOOGLE_CLIENT_SECRET: 'd' };
+  const both = { LOGIN_METHODS: 'github,google', GITHUB_CLIENT_ID: 'a', GITHUB_CLIENT_SECRET: 'b', OWNER_GITHUB_LOGIN: 'alice', GOOGLE_CLIENT_ID: 'c', GOOGLE_CLIENT_SECRET: 'd' };
   const make = (env) => createUsers({ env: { ...env }, dataDir: dir, apiBase: mock.base });
   const users = make(both);
   const [hub, goog] = [{ id: 2, login: 'bob' }, { id: 'g-2', login: 'bob' }];

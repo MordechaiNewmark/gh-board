@@ -232,6 +232,41 @@ export function createAccounts({ dir, apiBase = 'https://api.github.com', envTok
     save();
     return r;
   }
+  /**
+   * The owner signed in with GitHub, which gave the board a token of theirs. It is kept only when the board has no
+   * account for that login, or GitHub refuses the token of the one it has (expired or revoked): signing in repairs the
+   * connection. A working account is never replaced. Returns what was saved, or null.
+   */
+  async function adopt(token, login) {
+    await init();
+    const have = find(login);
+    if (have && isOk(have)) {
+      // "Needs attention" is only known once a request has failed: ask now, and leave the account alone unless GitHub says no.
+      try { await whoami(have.token); return null; } catch (e) { if (e.status !== 401) return null; mark(have.login, 'Token expired or revoked.'); }
+    }
+    let me;
+    try { me = await whoami(token); } catch { return null; }
+    if (low(me.login) !== low(login)) return null;
+    const r = upsert({ ...me, token, source: 'device' });
+    save();
+    return r;
+  }
+  /** Who a GitHub username is: { id, login, type, avatar_url }, or null when there is nobody by that name. Asked as a connected account, else as nobody. */
+  async function lookupUser(login) {
+    await init();
+    const path = `/users/${encodeURIComponent(login)}`;
+    const anonymous = () => fetchImpl(`${apiBase}${path}`, { headers: { Accept: 'application/vnd.github+json', 'X-GitHub-Api-Version': '2022-11-28', 'User-Agent': 'gh-board' } });
+    const acct = [defaultAccount(), ...all()].find((a) => a && isOk(a));
+    let res;
+    try {
+      res = acct ? await raw(acct.token, path) : await anonymous();
+      if (acct && res.status === 401) res = await anonymous(); // a dead token must not stand in the way of a public question
+    } catch (e) { throw new Error(`Could not reach GitHub: ${scrub(e.message || e)}`); }
+    if (res.status === 404) return null;
+    if (!res.ok) throw new Error(res.status === 403 || res.status === 429 ? 'GitHub is not answering lookups right now (rate limit). Connect a GitHub account, or try again in a few minutes.' : `GitHub ${res.status} while looking up that username.`);
+    const u = await res.json();
+    return { id: u?.id, login: u?.login, type: u?.type, avatar_url: u?.avatar_url };
+  }
   /** Disconnect one account. Returns the repos only it could reach, so the caller can clear their cached checkouts. */
   async function remove(login) {
     await init();
@@ -378,7 +413,7 @@ export function createAccounts({ dir, apiBase = 'https://api.github.com', envTok
   }
 
   return {
-    init, snapshot, restore, list, addToken, remove, reconnect, setDefault, check, listRepos, accountFor, forRepo, repoAccount, setRepoAccount, scrub,
+    init, snapshot, restore, list, addToken, adopt, lookupUser, remove, reconnect, setDefault, check, listRepos, accountFor, forRepo, repoAccount, setRepoAccount, scrub,
     /** Compatibility shape of the old single-account status: the default account. */
     async status() {
       const l = await list();

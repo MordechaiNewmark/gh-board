@@ -21,7 +21,7 @@ let output = '';
 const child = spawn(process.execPath, ['server.mjs'], {
   cwd: ROOT, stdio: ['ignore', 'pipe', 'pipe'],
   env: { ...process.env, PORT: String(PORT), HOST: '127.0.0.1', ACCESS_KEY: KEY, ALLOWED_HOSTS: '', READ_ONLY: '', CHAT_MODE: '', HOSTED: '', VERCEL: '', GH_BOARD_DATA_DIR: data,
-    GITHUB_API_URL: mock.base, GITHUB_CLIENT_ID: '', GITHUB_CLIENT_SECRET: '', OWNER_GITHUB_LOGIN: 'bob@example.com', BLOCKED_GITHUB_LOGINS: '', GOOGLE_CLIENT_ID: '', GOOGLE_CLIENT_SECRET: '', OWNER_GOOGLE_SUB: '',
+    LOGIN_METHODS: 'password', GITHUB_API_URL: mock.base, GITHUB_CLIENT_ID: '', GITHUB_CLIENT_SECRET: '', OWNER_GITHUB_LOGIN: 'bob@example.com', BLOCKED_GITHUB_LOGINS: '', GOOGLE_CLIENT_ID: '', GOOGLE_CLIENT_SECRET: '', OWNER_GOOGLE_SUB: '',
     ANTHROPIC_BASE_URL: mock.base, GITHUB_TOKEN: '', GH_TOKEN: '', CLAUDE_CODE_OAUTH_TOKEN: '', ANTHROPIC_API_KEY: '', CLAUDE_MODEL: '', PROVIDERS_FILE: join(data, 'providers.json'), OPENAI_API_KEY: '', GEMINI_API_KEY: '', GOOGLE_API_KEY: '' },
 });
 for (const s of [child.stdout, child.stderr]) s.on('data', (c) => { output += c; });
@@ -67,7 +67,7 @@ test('the sign-in page has the email form, and the access key still opens the bo
   assert.match(page.text, /name="key"/);
   const s = await read(owner, '/api/auth/status');
   assert.deepEqual([s.status, s.json.member, s.json.passwordUser, s.json.login], [200, undefined, undefined, 'alice']);
-  assert.deepEqual((await read(owner, '/api/users')).json, { available: true, reason: '', me: null, users: [] });
+  assert.deepEqual((await read(owner, '/api/users')).json, { available: true, reason: '', me: null, users: [], password: true, github: null });
 });
 
 test('the owner adds someone and gets a one-time link; looking at it does not use it up', async () => {

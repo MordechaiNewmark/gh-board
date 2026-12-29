@@ -10,7 +10,8 @@ export const readForm = (req) => new Promise((resolve) => {
 
 const esc = (v) => String(v ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
 
-// The app's own tokens (web/src/index.css). The two sign-in buttons use the colours Google sets for its button, light and dark.
+// The app's own tokens (web/src/index.css). Beside another way in, the Google and GitHub buttons use the colours Google sets for
+// its button, light and dark. Alone, GitHub's is the page's one filled button: black with the white mark, and the reverse in the dark.
 const CSS = `
 :root{color-scheme:light dark;--bg:#fff;--fg:#191919;--muted:#666;--line:#e4e4e4;--field:#8c8c8c;--ring:#6b6b6b;--primary:#191919;--on-primary:#fff;--hover:#f3f3f3;--bad:#c0271b;--sso:#fff;--sso-line:#747775;--sso-fg:#1f1f1f}
 @media (prefers-color-scheme:dark){:root{--bg:#1f1f1e;--fg:#ececec;--muted:#a6a6a4;--line:#363635;--field:#757573;--ring:#a3a3a3;--primary:#ececec;--on-primary:#191919;--hover:#2b2b2a;--bad:#f4776b;--sso:#131314;--sso-line:#8e918f;--sso-fg:#e3e3e3}}
@@ -46,7 +47,9 @@ input[aria-invalid=true]{border-color:var(--bad)}
 .or::before,.or::after{content:"";flex:1;height:1px;background:var(--line)}
 .alert{display:flex;gap:8px;padding:10px 12px;border-radius:10px;font-size:14px;color:var(--bad);background:color-mix(in srgb,var(--bad) 10%,transparent);overflow-wrap:anywhere}
 .alert svg{width:16px;height:16px;flex:none;margin-top:2.5px}
-.foot{text-align:center;font-size:13px;color:var(--muted);margin-top:8px}
+.primary.gh{margin-top:0}
+.primary.gh svg{width:20px;height:20px}
+.foot{text-align:center;font-size:13px;color:var(--muted);margin-top:8px;text-wrap:balance}
 .foot a{color:inherit;text-underline-offset:3px}
 details{margin-top:4px;border-top:1px solid var(--line);padding-top:4px}
 summary{display:flex;align-items:center;justify-content:center;gap:6px;min-height:44px;font-size:13px;color:var(--muted);cursor:pointer;border-radius:10px;list-style:none;-webkit-tap-highlight-color:transparent}
@@ -77,28 +80,32 @@ const page = (res, status, title, body) => {
 const FIRST = 'Locked. Enter your access key.';
 /**
  * The sign-in page. `message` is shown as a problem next to the form it is about: the access key form when `focus` is
- * "key", the email form when `focus` is "password" or an email came with it, else above the Google and GitHub buttons.
+ * "key", the email form when `focus` is "password" or an email came with it, else (always when `focus` is "sso") above the Google and GitHub buttons.
  * The words of a plain first visit (the default, or "Sign in with ..., or enter the access key.") are not a problem and are not shown as one.
  */
 export function locked(req, res, url, message = FIRST, { github = false, google = false, password = false, email = '', focus = '', status = 401 } = {}) {
   if (url.pathname.startsWith('/api/')) { res.writeHead(401, { 'Content-Type': 'text/plain' }); return res.end(message); }
   const problem = !message || message === FIRST || /^Sign in with .+, or enter the access key\.$/.test(message) ? '' : String(message);
   const sso = google || github, only = !sso && !password; // only: the access key is the one way in
-  const at = !problem ? '' : only || focus === 'key' || (!focus && /\bkey\b/i.test(problem)) ? 'key' : password && (focus === 'password' || email || /password/i.test(problem)) ? 'password' : sso ? 'top' : 'password';
+  // A message about someone's GitHub sign-in names them, and a name can hold any word: it says where it belongs (`focus`).
+  const at = !problem ? '' : only || focus === 'key' || (!focus && /\bkey\b/i.test(problem)) ? 'key' : sso && focus === 'sso' ? 'top' : password && (focus === 'password' || email || /password/i.test(problem)) ? 'password' : sso ? 'top' : 'password';
+  const alone = github && !google && !password; // GitHub is the one way in beside the key: its button is the page's main one
   const bad = (where, id) => (at === where ? ` aria-invalid="true" aria-describedby="${id}"` : '');
   const keyForm = (button) => `<form method="post" action="/signin">${at === 'key' ? alert('key-problem', problem) : ''}
 <div class="field"><label for="key">Access key</label><input id="key" type="password" name="key" autocomplete="current-password" autocapitalize="off" spellcheck="false" required${only || at === 'key' ? ' autofocus' : ''}${bad('key', 'key-problem')}></div>
 <button class="btn ${button}" type="submit">${only ? 'Sign in' : 'Sign in with the access key'}</button></form>`;
   if (only) return page(res, status, 'gh-board sign in', `<h1>Sign in</h1><p class="lead">Enter the access key of this board.</p>${keyForm('primary')}`);
-  const names = [google && 'Google', github && 'GitHub'].filter(Boolean).join(' or ');
+  // GitHub sign-in is closed: the owner adds people. Google lets anyone in unless the owner listed who may.
+  const foot = alone ? 'Only people added by the owner of this board can sign in.'
+    : [google && 'New here? Continue with Google to get your own space.', github && 'GitHub sign-in is for people the owner of this board has added.', password && (sso ? 'Email accounts and new passwords come from the owner too.' : 'No account, or forgot your password? Ask the owner of this board.')].filter(Boolean).join(' ');
   page(res, status, 'gh-board sign in', `<h1>Sign in</h1>
-${at === 'top' ? alert('sso-problem', problem) : ''}${sso ? `<div class="stack">${google ? `<a class="btn sso" href="/auth/google">${GOOGLE}Continue with Google</a>` : ''}${github ? `<a class="btn sso" href="/auth/github">${GITHUB}Continue with GitHub</a>` : ''}</div>` : ''}
+${at === 'top' ? alert('sso-problem', problem) : ''}${sso ? `<div class="stack">${google ? `<a class="btn sso" href="/auth/google">${GOOGLE}Continue with Google</a>` : ''}${github ? `<a class="btn ${alone ? 'primary gh' : 'sso'}" href="/auth/github">${GITHUB}Continue with GitHub</a>` : ''}</div>` : ''}
 ${sso && password ? '<p class="or" role="separator">or</p>' : ''}
 ${password ? `<form method="post" action="/auth/password">${at === 'password' ? alert('password-problem', problem) : ''}
 <div class="field"><label for="email">Email</label><input id="email" type="email" name="email" autocomplete="username" autocapitalize="off" spellcheck="false" inputmode="email" maxlength="254" required value="${esc(email)}"${!sso && !at && !email ? ' autofocus' : ''}${bad('password', 'password-problem')}></div>
 <div class="field"><label for="password">Password</label><input id="password" type="password" name="password" autocomplete="current-password" maxlength="200" required${at === 'password' ? ' autofocus' : ''}${bad('password', 'password-problem')}></div>
 <button class="btn primary" type="submit">Sign in</button></form>` : ''}
-<p class="foot">${sso ? `New here? Continue with ${names} to get your own space.${password ? ' Email accounts and new passwords come from the owner of this board.' : ''}` : 'No account, or forgot your password? Ask the owner of this board.'}</p>
+<p class="foot">${foot}</p>
 <details${at === 'key' ? ' open' : ''}><summary>Use an access key instead</summary>${keyForm('quiet')}</details>`);
 }
 

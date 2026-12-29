@@ -1,12 +1,17 @@
-// Multi-user: "Sign in with GitHub" for anyone, on a board that has one owner. Turned on by GITHUB_CLIENT_ID,
-// GITHUB_CLIENT_SECRET and OWNER_GITHUB_LOGIN together. "Sign in with Google" (google.mjs) is a second way in to the same
-// memberships and sessions; the two are never merged, whatever their email addresses say.
+// Multi-user: a board has one owner, and people the owner lets in. Which ways of signing in exist is set by
+// LOGIN_METHODS (github, google, password; unset means github alone). A way that is not listed is off even when its
+// credentials are set: no button, no routes, and the sessions made with it stop being valid. The access key always works.
+//
+// "Sign in with GitHub" needs GITHUB_CLIENT_ID, GITHUB_CLIENT_SECRET and OWNER_GITHUB_LOGIN together. It is closed:
+// beside the owner, only the people the owner added in Settings > Users come in (github-users.mjs). "Sign in with
+// Google" (google.mjs) and email with a password (passwords.mjs) are other ways in to the same memberships and
+// sessions; none is ever merged with another, whatever their email addresses say.
 //
 // The owner is the GitHub login named in OWNER_GITHUB_LOGIN, or the Google account id in OWNER_GOOGLE_SUB, and keeps the whole board. Everyone else is a member: their
 // own GitHub token (a Google member adds one in the app), provider keys, Claude API key and chats, and nothing of the owner's. Members get no local checkout,
 // no delivery loop, no remote access settings and none of the credentials in the environment. What a member may call is
 // the allow-list below; a route added later is closed to them until it is listed.
-import { randomBytes, timingSafeEqual } from 'node:crypto';
+import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
 import { mkdirSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { createAccounts } from './accounts.mjs';
@@ -17,6 +22,7 @@ import { apiReader } from './runner/workspace.mjs';
 import { parseRepo } from './repo-cache.mjs';
 import { createGoogle, isGoogleUser } from './google.mjs';
 import { isPasswordUser } from './passwords.mjs';
+import { isGithubId } from './github-users.mjs';
 import { DEFAULT_PRESET } from './loop/models.mjs';
 
 export const MEMBER_ROUTES = new Set([
@@ -63,42 +69,68 @@ function memberRunner(accounts) {
   };
 }
 
-export function createUsers({ env = process.env, dataDir, apiBase, readOnly = false, fetchImpl = fetch, passwordKey = () => '' }) {
+const METHODS = ['github', 'google', 'password'];
+/** The ways of signing in that are switched on. Unset or blank: GitHub alone. A word that is none of them is ignored, with one warning. */
+export function loginMethods(env = process.env, warn = console.warn) {
+  const words = String(env.LOGIN_METHODS ?? '').split(',').map((s) => s.trim().toLowerCase()).filter(Boolean);
+  if (!words.length) return new Set(['github']);
+  const unknown = [...new Set(words.filter((w) => !METHODS.includes(w)))];
+  if (unknown.length) warn(`LOGIN_METHODS: ignoring ${unknown.map((w) => `"${w.slice(0, 20)}"`).join(', ')}. It takes ${METHODS.join(', ')}.`);
+  return new Set(words.filter((w) => METHODS.includes(w)));
+}
+
+export function createUsers({ env = process.env, dataDir, apiBase, readOnly = false, fetchImpl = fetch, passwordKey = () => '', warn = console.warn }) {
+  const methods = loginMethods(env, warn);
   const clientId = String(env.GITHUB_CLIENT_ID || '').trim();
   const secret = String(env.GITHUB_CLIENT_SECRET || '').trim();
   delete env.GITHUB_CLIENT_SECRET; // no child process gets it
   const owner = String(env.OWNER_GITHUB_LOGIN || '').trim().toLowerCase();
   const blocked = new Set(String(env.BLOCKED_GITHUB_LOGINS || '').split(',').map((s) => s.trim().toLowerCase()).filter(Boolean));
   const site = String(env.GITHUB_OAUTH_URL || 'https://github.com').replace(/\/+$/, '');
-  const enabled = !!(clientId && secret && owner);
-  const google = createGoogle(env);
+  /** The settings GitHub sign-in still lacks, by name. */
+  const missing = [!clientId && 'GITHUB_CLIENT_ID', !secret && 'GITHUB_CLIENT_SECRET', !owner && 'OWNER_GITHUB_LOGIN'].filter(Boolean);
+  const enabled = methods.has('github') && !missing.length;
+  const g = createGoogle(env); // made even when off: it takes the secret out of the environment
+  const google = methods.has('google') ? g : { ...g, enabled: false, sessionSecret: '' };
   const members = new Map(); // user id -> context
 
-  const authorizeUrl = (state, redirect) => `${site}/login/oauth/authorize?${new URLSearchParams({ client_id: clientId, redirect_uri: redirect, scope: 'repo read:org', state, allow_signup: 'true' })}`;
+  // PKCE (S256): the code GitHub sends back is worth nothing without the verifier, which only the browser that started holds.
+  const newVerifier = () => randomBytes(48).toString('base64url');
+  const authorizeUrl = (state, redirect, verifier) => `${site}/login/oauth/authorize?${new URLSearchParams({ client_id: clientId, redirect_uri: redirect, scope: 'repo read:org', state, allow_signup: 'false', code_challenge: createHash('sha256').update(verifier).digest('base64url'), code_challenge_method: 'S256' })}`;
 
   /** The signed-in GitHub user and their token, for the code GitHub sent back. */
-  async function exchange(code, redirect) {
-    const r = await fetchImpl(`${site}/login/oauth/access_token`, { method: 'POST', headers: { Accept: 'application/json' }, body: new URLSearchParams({ client_id: clientId, client_secret: secret, code, redirect_uri: redirect }), signal: AbortSignal.timeout(15000) });
+  async function exchange(code, redirect, verifier) {
+    const r = await fetchImpl(`${site}/login/oauth/access_token`, { method: 'POST', headers: { Accept: 'application/json' }, body: new URLSearchParams({ client_id: clientId, client_secret: secret, code, redirect_uri: redirect, code_verifier: verifier }), signal: AbortSignal.timeout(15000) });
     const token = (await r.json().catch(() => ({}))).access_token;
     if (!token) throw new Error('GitHub did not accept that sign-in. Try again.');
     const who = await fetchImpl(`${apiBase}/user`, { headers: { Authorization: `Bearer ${token}`, Accept: 'application/vnd.github+json', 'User-Agent': 'gh-board' }, signal: AbortSignal.timeout(15000) });
     const u = who.ok ? await who.json() : null;
-    if (!Number.isInteger(u?.id) || !/^[A-Za-z0-9-]{1,39}$/.test(u?.login || '')) throw new Error('GitHub did not say who signed in. Try again.');
+    if (!isGithubId(u?.id) || !/^[A-Za-z0-9-]{1,39}$/.test(u?.login || '')) { await revoke(token); throw new Error('GitHub did not say who signed in. Try again.'); }
     return { user: { id: u.id, login: u.login }, token };
+  }
+  /** Take back a token that will not be kept (the person was refused). Best effort: unanswered, it stays unused and is held nowhere. */
+  async function revoke(token) {
+    try {
+      await fetchImpl(`${apiBase}/applications/${encodeURIComponent(clientId)}/token`, {
+        method: 'DELETE', signal: AbortSignal.timeout(8000), body: JSON.stringify({ access_token: token }),
+        headers: { Authorization: `Basic ${Buffer.from(`${clientId}:${secret}`).toString('base64')}`, Accept: 'application/vnd.github+json', 'Content-Type': 'application/json', 'User-Agent': 'gh-board' },
+      });
+    } catch { /* nothing to do about it */ }
   }
 
   // A GitHub id is a number, a Google one is `g-<digits>` and a password one is `p-<hex>`, so none can pass for another.
   // Nothing here makes a password user the owner, whatever their email says: the one owner record is told apart by its
   // stored entry, which the handler reads on every request (passwords.mjs).
-  const isOwner = (user) => (isPasswordUser(user) ? false : isGoogleUser(user) ? google.isOwner(user) : !!owner && typeof user?.login === 'string' && user.login.toLowerCase() === owner);
+  const isOwnerLogin = (login) => !!owner && typeof login === 'string' && login.toLowerCase() === owner;
+  const isOwner = (user) => (isPasswordUser(user) ? false : isGoogleUser(user) ? google.isOwner(user) : isGithubId(user?.id) && isOwnerLogin(user.login));
   // A password user is shut out by turning them off in Settings, not by a list here.
-  const isBlocked = (user) => (isPasswordUser(user) ? false : isGoogleUser(user) ? google.isBlocked(user) : !isOwner(user) && blocked.has(user.login.toLowerCase()));
+  const isBlocked = (user) => (isPasswordUser(user) ? false : isGoogleUser(user) ? google.isBlocked(user) : !isOwner(user) && blocked.has(String(user?.login).toLowerCase()));
   /** What a user's sessions depend on: '' (nobody's are valid) once their way of signing in is turned off. */
   const sessionSecret = (user) => (isPasswordUser(user) ? passwordKey() : isGoogleUser(user) ? google.sessionSecret : enabled ? `github-oauth:${secret}` : '');
   /** The name of a user's own folder: one of the three id shapes, none of which holds a dot, a slash or a capital. */
   const folder = (id) => {
     if (isGoogleUser({ id }) || isPasswordUser({ id })) return id;
-    if (!Number.isSafeInteger(id) || id < 0) throw new Error('That is not a valid user id.');
+    if (!isGithubId(id)) throw new Error('That is not a valid user id.');
     return String(id);
   };
 
@@ -122,15 +154,18 @@ export function createUsers({ env = process.env, dataDir, apiBase, readOnly = fa
     return m;
   }
 
-  /** Drop a removed password user's folder (accounts, keys, chats) and what this process holds of them. Only theirs. */
+  /** Drop a removed person's folder (accounts, keys, chats) and what this process holds of them. Only theirs: the owner has no such folder. */
   function remove(id) {
-    if (!isPasswordUser({ id })) throw new Error('That is not a valid user id.');
+    if (!isPasswordUser({ id }) && !isGithubId(id)) throw new Error('That is not a valid user id.');
     members.delete(id);
     rmSync(join(dataDir, '.users', folder(id)), { recursive: true, force: true, maxRetries: 3, retryDelay: 100 });
   }
 
+  /** Let go of what this process holds of one person, and nothing on disk: their folder is read again when they next come. */
+  const drop = (id) => { members.delete(id); };
+
   const newState = () => randomBytes(24).toString('base64url');
   const sameState = (a, b) => !!a && !!b && a.length === b.length && timingSafeEqual(Buffer.from(a), Buffer.from(b));
 
-  return { enabled, google, authorizeUrl, exchange, isOwner, isBlocked, member, remove, newState, sameState, sessionSecret };
+  return { methods, enabled, missing, owner, google, authorizeUrl, exchange, revoke, isOwner, isOwnerLogin, isBlocked, member, remove, drop, newState, newVerifier, sameState, sessionSecret };
 }

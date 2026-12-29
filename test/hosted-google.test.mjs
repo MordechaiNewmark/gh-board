@@ -13,7 +13,7 @@ const [mock, db, google] = [await startMock(), await startRedis(), await startGo
 const data = mkdtempSync(join(tmpdir(), 'ghb-hg-'));
 for (const k of Object.keys(process.env)) if (/_API_KEY$/.test(k)) delete process.env[k];
 Object.assign(process.env, { HOSTED: '1', ACCESS_KEY: 'hosted-test-access-key-0123456789', GH_BOARD_DATA_DIR: data, GITHUB_TOKEN: TOK.alice, GH_TOKEN: '', GITHUB_API_URL: mock.base, ANTHROPIC_BASE_URL: mock.base, CLAUDE_CODE_OAUTH_TOKEN: '', READ_ONLY: '', CHAT_MODE: '',
-  GITHUB_CLIENT_ID: '', GITHUB_CLIENT_SECRET: '', OWNER_GITHUB_LOGIN: '', GOOGLE_CLIENT_ID: CLIENT_ID, GOOGLE_CLIENT_SECRET: CLIENT_SECRET, GOOGLE_OAUTH_URL: google.base, OWNER_GOOGLE_SUB: '', BLOCKED_GOOGLE_ACCOUNTS: '', ALLOWED_GOOGLE_ACCOUNTS: '',
+  GITHUB_CLIENT_ID: '', GITHUB_CLIENT_SECRET: '', OWNER_GITHUB_LOGIN: '', LOGIN_METHODS: 'google', GOOGLE_CLIENT_ID: CLIENT_ID, GOOGLE_CLIENT_SECRET: CLIENT_SECRET, GOOGLE_OAUTH_URL: google.base, OWNER_GOOGLE_SUB: '', BLOCKED_GOOGLE_ACCOUNTS: '', ALLOWED_GOOGLE_ACCOUNTS: '',
   KV_REST_API_URL: db.url, KV_REST_API_TOKEN: db.token });
 const { handler } = await import('../server.mjs');
 const server = http.createServer(handler);
