@@ -10,6 +10,7 @@ import {
   CAPABILITY_NOTE, KIND_LABEL, addProvider, removeProvider, saveProvider, testProvider, useProviders,
   type Preset, type Provider, type TestResult,
 } from "./providers";
+import { PaneHead, Problem } from "./bits";
 
 /*
  * Settings > Providers. Self-contained: it loads and saves through /api/providers itself, so any Settings
@@ -33,17 +34,17 @@ function Warn({ children }: { children: ReactNode }) {
 function Field({ label, htmlFor, hint, children }: { label: string; htmlFor: string; hint?: ReactNode; children: ReactNode }) {
   return (
     <div className="flex flex-col gap-1.5">
-      <Label htmlFor={htmlFor} className="text-xs font-medium">{label}</Label>
+      <Label htmlFor={htmlFor} className="text-[13px]">{label}</Label>
       {children}
-      {hint && <div className="text-xs leading-snug text-muted-foreground">{hint}</div>}
+      {hint && <div className="text-[12.5px] leading-snug text-muted-foreground">{hint}</div>}
     </div>
   );
 }
 function Toggle({ checked, onChange, label, disabled }: { checked: boolean; onChange: (v: boolean) => void; label: string; disabled?: boolean }) {
   return (
     <Switch.Root checked={checked} onCheckedChange={onChange} disabled={disabled} aria-label={label}
-      className="relative h-5 w-9 shrink-0 rounded-full bg-input outline-none transition-colors focus-visible:ring-2 focus-visible:ring-ring/60 disabled:opacity-50 data-[state=checked]:bg-brand">
-      <Switch.Thumb className="block size-4 translate-x-0.5 rounded-full bg-white shadow transition-transform data-[state=checked]:translate-x-[18px]" />
+      className="relative h-5 w-9 shrink-0 rounded-full bg-input outline-none transition-colors focus-visible:ring-2 focus-visible:ring-ring/40 disabled:opacity-50 data-[state=checked]:bg-primary">
+      <Switch.Thumb className="block size-4 translate-x-0.5 rounded-full bg-background shadow transition-transform data-[state=checked]:translate-x-[18px]" />
     </Switch.Root>
   );
 }
@@ -57,7 +58,7 @@ function ModelList({ id, models, onChange, suggestions }: { id: string; models: 
       {models.length > 0 && (
         <ul aria-label="Models" className="flex flex-wrap gap-1">
           {models.map((m) => (
-            <li key={m} className="flex max-w-full items-center gap-0.5 rounded-md border bg-muted/60 py-0.5 pl-2 pr-0.5 font-mono text-[11.5px]">
+            <li key={m} className="flex max-w-full items-center gap-0.5 rounded-md bg-secondary py-0.5 pl-2 pr-0.5 font-mono text-[11.5px]">
               <span className="truncate">{m}</span>
               <button type="button" aria-label={`Remove ${m}`} onClick={() => onChange(models.filter((x) => x !== m))} className="flex size-4 shrink-0 items-center justify-center rounded text-muted-foreground hover:bg-accent hover:text-foreground"><XIcon className="size-3" /></button>
             </li>
@@ -65,11 +66,11 @@ function ModelList({ id, models, onChange, suggestions }: { id: string; models: 
         </ul>
       )}
       <div className="flex gap-1.5">
-        <Input id={id} {...plainProps} list={`${id}-list`} placeholder={more.length ? `Add a model id (${more.length} available from the provider)` : "Add a model id, e.g. gpt-5-mini"} className="h-8 font-mono text-[12.5px] md:text-[12.5px]"
+        <Input id={id} {...plainProps} list={`${id}-list`} placeholder={more.length ? `Add a model id (${more.length} available from the provider)` : "Add a model id, e.g. gpt-5-mini"} className="font-mono text-[12.5px] md:text-[12.5px]"
           value={draft} onChange={(e) => setDraft(e.target.value)} onBlur={add}
           onKeyDown={(e) => { if (e.key === "Enter" || e.key === ",") { e.preventDefault(); add(); } }} />
         <datalist id={`${id}-list`}>{more.slice(0, 200).map((m) => <option key={m} value={m} />)}</datalist>
-        <Button type="button" variant="outline" size="sm" onClick={add} disabled={!draft.trim()}>Add</Button>
+        <Button type="button" variant="outline" onClick={add} disabled={!draft.trim()}>Add</Button>
       </div>
     </div>
   );
@@ -80,7 +81,7 @@ function TestLine({ result, busy }: { result: TestResult | null; busy: boolean }
   if (!result) return null;
   return result.ok
     ? <p role="status" className="flex items-start gap-1.5 text-xs leading-snug text-success"><CheckCircle2Icon aria-hidden className="mt-px size-3.5 shrink-0" /><span>{result.message}</span></p>
-    : <p role="alert" className="flex items-start gap-1.5 rounded-md border border-destructive/40 bg-destructive/10 px-2.5 py-2 text-xs leading-snug text-destructive"><CircleAlertIcon aria-hidden className="mt-px size-3.5 shrink-0" /><span className="min-w-0 break-words">{result.message}</span></p>;
+    : <p role="alert" className="flex items-start gap-1.5 rounded-lg bg-destructive/10 px-2.5 py-2 text-xs leading-snug text-destructive"><CircleAlertIcon aria-hidden className="mt-px size-3.5 shrink-0" /><span className="min-w-0 break-words">{result.message}</span></p>;
 }
 
 function ProviderCard({ p, member }: { p: Provider; member?: boolean }) {
@@ -122,16 +123,16 @@ function ProviderCard({ p, member }: { p: Provider; member?: boolean }) {
   const onRemove = () => run("remove", async () => { await removeProvider(p.id); setKey(""); setBaseUrl(null); setModels(null); setResult(null); });
 
   return (
-    <li className="rounded-lg border bg-card">
-      <div className="flex items-center gap-2.5 px-3 py-2.5">
-        <button type="button" aria-expanded={open} aria-controls={`${uid}-body`} onClick={() => setOpen((o) => !o)} className="flex min-w-0 flex-1 items-center gap-2.5 rounded text-left outline-none focus-visible:ring-2 focus-visible:ring-ring/60">
+    <li className="border-t">
+      <div className="flex items-center gap-2.5 py-2.5">
+        <button type="button" aria-expanded={open} aria-controls={`${uid}-body`} onClick={() => setOpen((o) => !o)} className="flex min-w-0 flex-1 items-center gap-2.5 rounded-md text-left outline-none focus-visible:ring-2 focus-visible:ring-ring/40">
           <ChevronRightIcon aria-hidden className={cn("size-4 shrink-0 text-muted-foreground transition-transform", open && "rotate-90")} />
           <span className="min-w-0 flex-1">
             <span className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
-              <span className="truncate text-sm font-semibold">{p.label}</span>
-              <span className="rounded border px-1.5 text-[10.5px] leading-[16px] text-muted-foreground">{KIND_LABEL[p.kind]}</span>
+              <span className="truncate text-[13.5px] font-medium">{p.label}</span>
+              <span className="text-[12px] text-muted-foreground">{KIND_LABEL[p.kind]}</span>
             </span>
-            <span className="mt-0.5 flex items-center gap-1.5 text-xs text-muted-foreground">
+            <span className="mt-0.5 flex items-center gap-1.5 text-[12.5px] text-muted-foreground">
               <span aria-hidden className={cn("size-1.5 shrink-0 rounded-full", st.dot)} />
               <span className="truncate">{st.text}{p.hasKey && <> · key <span className="font-mono">{p.keyTail}</span>{envName && ` from ${envName}`}</>}{p.status === "ready" && !p.needsKey && !p.hasKey && " · no key needed"}{p.status === "ready" && ` · ${p.models.length} model${p.models.length === 1 ? "" : "s"}`}</span>
             </span>
@@ -141,14 +142,14 @@ function ProviderCard({ p, member }: { p: Provider; member?: boolean }) {
       </div>
 
       {open && (
-        <form id={`${uid}-body`} onSubmit={onSave} className="flex flex-col gap-3.5 border-t px-3 pb-3 pt-3 sm:pl-[2.6rem]">
+        <form id={`${uid}-body`} onSubmit={onSave} className="flex flex-col gap-3.5 pb-4 pt-1 sm:pl-[1.65rem]">
           <Field label={p.needsKey ? "API key" : "API key (optional)"} htmlFor={`${uid}-key`}
             hint={<>
               {p.keySource === "saved" && <>A key is saved {member ? "for you" : "on this computer"} ({p.keyTail}). It is never shown again; paste a new one to replace it.{" "}<button type="button" className="font-medium text-foreground underline underline-offset-2" onClick={onClearKey}>Remove saved key</button></>}
               {envName && <>Using <code className="rounded bg-secondary px-1 font-mono text-foreground">{envName}</code> from the environment. A key saved here takes priority.</>}
               {!p.hasKey && member && "Stored on the board's server, never sent to the browser."}
               {!p.hasKey && !member && (p.needsKey ? <>Stored only on the computer running gh-board, never sent to the browser.{p.keyEnv?.length ? <> Or set <code className="rounded bg-secondary px-1 font-mono text-foreground">{p.keyEnv[0]}</code> in <code className="font-mono">.env</code>.</> : null}</> : "Local servers such as Ollama and LM Studio do not need one.")}
-              {p.keyUrl && !p.hasKey && <>{" "}<a className="font-medium text-brand underline underline-offset-2" href={p.keyUrl} target="_blank" rel="noopener noreferrer">Get a key</a></>}
+              {p.keyUrl && !p.hasKey && <>{" "}<a className="font-medium text-foreground underline underline-offset-2" href={p.keyUrl} target="_blank" rel="noopener noreferrer">Get a key</a></>}
             </>}>
             <Input id={`${uid}-key`} name={`provider-key-${uid}`} {...secretProps} className="font-mono" placeholder={p.hasKey ? `${p.keyTail}  (paste to replace)` : "Paste the API key"} value={key} onChange={(e) => setKey(e.target.value)} />
           </Field>
@@ -163,13 +164,13 @@ function ProviderCard({ p, member }: { p: Provider; member?: boolean }) {
             <ModelList id={`${uid}-model`} models={shownModels} onChange={setModels} suggestions={suggestions} />
           </Field>
 
-          {error && <p role="alert" className="rounded-md border border-destructive/40 bg-destructive/10 px-2.5 py-2 text-xs text-destructive">{error}</p>}
+          {error && <Problem text={error} />}
           <TestLine result={result} busy={busy === "test"} />
 
           <div className="flex flex-wrap items-center gap-2">
-            <Button type="submit" size="sm" disabled={!dirty || !!busy} className="bg-brand text-brand-foreground hover:bg-brand/90">{busy === "save" && <Loader2Icon className="animate-spin" />}Save</Button>
-            <Button type="button" size="sm" variant="outline" disabled={!!busy} onClick={onTest}>{dirty ? "Save and test" : "Test connection"}</Button>
-            <Button type="button" size="sm" variant="ghost" disabled={!!busy} onClick={onRemove} className="ml-auto text-destructive hover:bg-destructive/10 hover:text-destructive"
+            <Button type="submit" disabled={!dirty || !!busy}>{busy === "save" && <Loader2Icon className="animate-spin" />}Save</Button>
+            <Button type="button" variant="outline" disabled={!!busy} onClick={onTest}>{dirty ? "Save and test" : "Test connection"}</Button>
+            <Button type="button" variant="ghost" disabled={!!busy} onClick={onRemove} className="ml-auto text-destructive hover:bg-destructive/10 hover:text-destructive"
               title={p.builtin ? `Forget the saved key and settings for ${p.label}` : `Remove ${p.label}`}>{busy === "remove" && <Loader2Icon className="animate-spin" />}{p.builtin ? "Reset" : "Remove"}</Button>
           </div>
         </form>
@@ -197,10 +198,10 @@ function AddCustom({ presets, onDone }: { presets: Preset[]; onDone: () => void 
     setBusy(false);
   };
   return (
-    <form onSubmit={submit} className="flex flex-col gap-3.5 rounded-lg border border-dashed bg-muted/30 p-3">
+    <form onSubmit={submit} className="flex flex-col gap-3.5 rounded-xl bg-muted/70 p-3.5">
       <div>
-        <p className="text-sm font-semibold">Add a custom provider</p>
-        <p className="mt-0.5 text-xs leading-snug text-muted-foreground">Any endpoint that speaks the OpenAI chat-completions API. Start from one of these, or fill it in yourself.</p>
+        <p className="text-[13.5px] font-medium">Add a custom provider</p>
+        <p className="mt-0.5 text-[12.5px] leading-snug text-muted-foreground">Any endpoint that speaks the OpenAI chat-completions API. Start from one of these, or fill it in yourself.</p>
         <div className="mt-2 flex flex-wrap gap-1.5">
           {presets.map((p) => <Button key={p.name} type="button" variant={label === p.name ? "secondary" : "outline"} size="xs" onClick={() => usePreset(p)}>{p.name}</Button>)}
         </div>
@@ -216,10 +217,10 @@ function AddCustom({ presets, onDone }: { presets: Preset[]; onDone: () => void 
       <Field label="Model ids" htmlFor={`${uid}-models`} hint="Separate several with commas. You can add more later.">
         <Input id={`${uid}-models`} name="provider-models" {...plainProps} className="font-mono text-[12.5px] md:text-[12.5px]" placeholder="llama-3.3-70b-versatile, qwen2.5-coder:14b" value={models} onChange={(e) => setModels(e.target.value)} />
       </Field>
-      {error && <p role="alert" className="rounded-md border border-destructive/40 bg-destructive/10 px-2.5 py-2 text-xs text-destructive">{error}</p>}
+      {error && <Problem text={error} />}
       <div className="flex gap-2">
-        <Button type="submit" size="sm" disabled={busy || !label.trim() || !baseUrl.trim()} className="bg-brand text-brand-foreground hover:bg-brand/90">{busy && <Loader2Icon className="animate-spin" />}Add provider</Button>
-        <Button type="button" size="sm" variant="ghost" onClick={onDone}>Cancel</Button>
+        <Button type="submit" disabled={busy || !label.trim() || !baseUrl.trim()}>{busy && <Loader2Icon className="animate-spin" />}Add provider</Button>
+        <Button type="button" variant="ghost" onClick={onDone}>Cancel</Button>
       </div>
     </form>
   );
@@ -232,25 +233,20 @@ export function ProvidersSection({ member }: { member?: boolean }) {
   const rest = view?.providers.filter((p) => p.kind !== "claude-agent-sdk") ?? [];
 
   return (
-    <section aria-labelledby="providers-heading" className="flex flex-col gap-3">
-      <div>
-        <h3 id="providers-heading" className="text-sm font-semibold">Providers</h3>
-        <p className="mt-1 text-[13px] leading-relaxed text-muted-foreground">
-          Choose which models the chat can run on, then pick one from the model menu in the message box. Every provider gets the same board tools, read-only repo access and approval step. {CAPABILITY_NOTE}
-        </p>
-      </div>
+    <section aria-label="Providers" className="flex flex-col gap-4">
+      <PaneHead title="Providers">Choose which models the chat can run on, then pick one from the model menu in the message box. Every provider gets the same board tools, read-only repo access and approval step. {CAPABILITY_NOTE}</PaneHead>
 
-      {error && <p role="alert" className="rounded-md border border-destructive/40 bg-destructive/10 px-3 py-2 text-[13px] text-destructive">Could not load providers: {error}</p>}
+      {error && <Problem text={`Could not load providers: ${error}`} />}
       {view?.fileTooOpen && <Warn>The provider settings file is readable by other users on this computer. Run <code className="font-mono">chmod 600 .providers.json</code>.</Warn>}
       {!view && loading && <p className="flex items-center gap-2 text-[13px] text-muted-foreground"><Loader2Icon aria-hidden className="size-3.5 animate-spin" />Loading providers…</p>}
 
-      <ul className="flex flex-col gap-2">
+      <ul className="flex flex-col border-b">
         {claude && (
-          <li className="flex items-center gap-2.5 rounded-lg border bg-card px-3 py-2.5">
+          <li className="flex items-center gap-2.5 border-t py-2.5">
             <span aria-hidden className="size-4 shrink-0" />
             <span className="min-w-0 flex-1">
-              <span className="flex flex-wrap items-center gap-x-2 gap-y-0.5"><span className="text-sm font-semibold">{claude.label}</span><span className="rounded border px-1.5 text-[10.5px] leading-[16px] text-muted-foreground">{KIND_LABEL[claude.kind]}</span><span className="rounded bg-brand/10 px-1.5 text-[10.5px] font-medium leading-[18px] text-brand">Default</span></span>
-              <span className="mt-0.5 block text-xs leading-snug text-muted-foreground">{claude.note}</span>
+              <span className="flex flex-wrap items-center gap-x-2 gap-y-0.5"><span className="text-[13.5px] font-medium">{claude.label}</span><span className="text-[12px] text-muted-foreground">{KIND_LABEL[claude.kind]} · Default</span></span>
+              <span className="mt-0.5 block text-[12.5px] leading-snug text-muted-foreground">{claude.note}</span>
             </span>
           </li>
         )}
@@ -259,9 +255,9 @@ export function ProvidersSection({ member }: { member?: boolean }) {
 
       {member ? null : adding
         ? <AddCustom presets={view?.presets ?? []} onDone={() => setAdding(false)} />
-        : <Button type="button" variant="outline" size="sm" className="self-start" onClick={() => setAdding(true)} disabled={!view}><PlusIcon />Add custom provider</Button>}
+        : <Button type="button" variant="outline" className="self-start" onClick={() => setAdding(true)} disabled={!view}><PlusIcon />Add custom provider</Button>}
 
-      <p className="text-xs leading-relaxed text-muted-foreground">
+      <p className="text-[12.5px] leading-relaxed text-muted-foreground">
         {member ? "Your keys are sent only to their own provider." : <>Keys are kept in <code className="rounded bg-secondary px-1 font-mono text-foreground">.providers.json</code> next to the server (owner-only, git-ignored) and are sent only to their own provider.</>} With a non-Claude provider, your prompts, issue text and the repo files the model reads go to that provider.
       </p>
     </section>

@@ -7,6 +7,7 @@ import { Textarea } from "@/components/ui/textarea";
 import { api, errMsg, q } from "@/lib/api";
 import { ago, type Media, type IssueRuns, type Review as ReviewModel } from "@/lib/loop";
 import { cn } from "@/lib/utils";
+import { Menu, MenuItem } from "@/components/issue-bits";
 import { CiChip, ConfirmDialog, Fact, Notice, StatusMark, chip, tone } from "./bits";
 
 /* Only GitHub-hosted media is loaded inline; anything else in a PR comment is shown as a link the user can choose to open. */
@@ -23,11 +24,11 @@ function Code({ text }: { text: string }) {
 }
 function Section({ icon, title, aside, children }: { icon: React.ReactNode; title: string; aside?: React.ReactNode; children: React.ReactNode }) {
   return (
-    <section className="rounded-xl border bg-card">
-      <header className="flex items-center gap-2 border-b px-4 py-2.5">
-        <span className="text-muted-foreground [&>svg]:size-4">{icon}</span>
-        <h3 className="text-[13px] font-semibold">{title}</h3>
-        <span className="ml-auto flex items-center gap-1.5 text-[12px] text-muted-foreground">{aside}</span>
+    <section className="border-t pt-3">
+      <header className="flex flex-wrap items-center gap-x-1.5 text-[12px] text-muted-foreground">
+        <span className="[&>svg]:size-3.5">{icon}</span>
+        <h3 className="font-medium">{title}</h3>
+        <span className="ml-auto flex items-center gap-1.5">{aside}</span>
       </header>
       {children}
     </section>
@@ -36,10 +37,10 @@ function Section({ icon, title, aside, children }: { icon: React.ReactNode; titl
 function MediaTile({ m }: { m: Media }) {
   const [failed, setFailed] = useState(false);
   const inline = INLINE_HOST.test(m.url) && !failed;
-  const link = <a href={m.url} target="_blank" rel="noreferrer noopener" className="flex items-center gap-1.5 truncate text-[12px] text-brand hover:underline"><ExternalLinkIcon aria-hidden className="size-3 shrink-0" /><span className="truncate">{m.alt || m.url.replace(/^https:\/\//, "")}</span></a>;
-  if (m.type === "artifact" || !inline) return <li className="flex min-h-10 flex-col justify-center rounded-lg border bg-background px-3 py-2">{link}<span className="text-[11px] text-muted-foreground">{m.type}{!INLINE_HOST.test(m.url) && m.type !== "artifact" ? " · not loaded: external host" : ""} · {m.source}</span></li>;
+  const link = <a href={m.url} target="_blank" rel="noreferrer noopener" className="flex items-center gap-1.5 truncate text-[12px] text-foreground underline-offset-2 hover:underline"><ExternalLinkIcon aria-hidden className="size-3 shrink-0" /><span className="truncate">{m.alt || m.url.replace(/^https:\/\//, "")}</span></a>;
+  if (m.type === "artifact" || !inline) return <li className="flex min-h-10 flex-col justify-center rounded-lg bg-muted/70 px-3 py-2">{link}<span className="text-[11px] text-muted-foreground">{m.type}{!INLINE_HOST.test(m.url) && m.type !== "artifact" ? " · not loaded: external host" : ""} · {m.source}</span></li>;
   return (
-    <li className="overflow-hidden rounded-lg border bg-background">
+    <li className="overflow-hidden rounded-lg bg-muted/70">
       {m.type === "video"
         ? <video src={m.url} controls preload="metadata" className="aspect-video w-full bg-black/80" onError={() => setFailed(true)} />
         : <a href={m.url} target="_blank" rel="noreferrer noopener"><img src={m.url} alt={m.alt || "Evidence attached to the pull request"} loading="lazy" referrerPolicy="no-referrer" className="aspect-video w-full object-cover" onError={() => setFailed(true)} /></a>}
@@ -94,16 +95,16 @@ export function Review({ repo, number, readOnly, onBack, onDone, onOpenIssue }: 
   return (
     <div className="flex h-full min-h-0 flex-col">
       <div className="scroll-thin min-h-0 flex-1 overflow-y-auto">
-        <div className="mx-auto flex max-w-4xl flex-col gap-3 p-3 md:p-5">
+        <div className="mx-auto flex max-w-3xl flex-col gap-4 px-3 pb-5 pt-1 md:px-5">
           <header>
-            {onBack && <button type="button" onClick={onBack} className="mb-2 flex items-center gap-1 text-[12.5px] text-muted-foreground hover:text-foreground md:hidden"><ArrowLeftIcon className="size-3.5" />Inbox</button>}
+            {onBack && <button type="button" onClick={onBack} className="mb-2 flex min-h-7 items-center gap-1 rounded-md text-[13px] text-muted-foreground hover:text-foreground @[720px]:hidden pointer-coarse:min-h-11"><ArrowLeftIcon className="size-3.5" />Inbox</button>}
             <div className="flex flex-wrap items-center gap-2">
-              <span className={cn(chip, v.cls, "px-2 text-[12px] leading-[22px]")}>{v.text}</span>
+              <span className={cn(chip, v.cls)}>{v.text}</span>
               <CiChip ci={r.gate.ci} />
               {r.patches.iteration > 0 && <span className={cn(chip, r.patches.iteration >= r.patches.of ? tone.bad : tone.warn)}><RepeatIcon aria-hidden className="size-3" />patch {r.patches.iteration}/{r.patches.of}</span>}
               {!open && <span className={cn(chip, tone.neutral)}>{r.pr.merged ? "merged" : "closed"}</span>}
             </div>
-            <h2 className="mt-2 text-[17px] font-semibold leading-snug tracking-[-0.01em] [overflow-wrap:anywhere]">{r.pr.title}</h2>
+            <h2 className="mt-1.5 text-[17px] font-semibold leading-snug tracking-[-0.01em] [overflow-wrap:anywhere]">{r.pr.title}</h2>
             <p className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-1 text-[12.5px] text-muted-foreground">
               <a href={r.pr.url} target="_blank" rel="noreferrer noopener" className="inline-flex items-center gap-1 font-medium text-foreground/80 hover:underline"><GitPullRequestIcon aria-hidden className="size-3.5" />PR #{r.pr.number}<ExternalLinkIcon aria-hidden className="size-3" /></a>
               {r.issue && <>delivers <button type="button" onClick={() => onOpenIssue(r.issue!.number)} className="font-medium text-foreground/80 hover:underline">#{r.issue.number} {r.issue.title}</button></>}
@@ -115,11 +116,11 @@ export function Review({ repo, number, readOnly, onBack, onDone, onOpenIssue }: 
           {(r.plan || runs) && (
             <Section icon={<ClipboardListIcon aria-hidden />} title="Plan, agent runs and cost"
               aside={runs ? <>{runs.runs.length} session{runs.runs.length === 1 ? "" : "s"} · <span className="tabular-nums">${runs.costUsd.toFixed(2)}</span></> : null}>
-              <div className="flex flex-col gap-3 px-4 py-3 text-[13px]">
+              <div className="flex flex-col gap-3 py-2.5 text-[13px]">
                 {r.plan && (
                   <details open={r.plan.length < 700}>
                     <summary className="cursor-pointer text-[12.5px] font-medium text-muted-foreground hover:text-foreground">The plan: task #{r.issue?.number}</summary>
-                    <pre className="mt-2 max-h-72 overflow-auto whitespace-pre-wrap break-words rounded-lg bg-muted px-3 py-2 font-sans text-[12.5px] leading-relaxed">{r.plan}</pre>
+                    <pre className="scroll-thin mt-2 max-h-72 overflow-auto whitespace-pre-wrap break-words rounded-lg bg-muted/70 px-3 py-2 font-sans text-[12.5px] leading-relaxed">{r.plan}</pre>
                   </details>
                 )}
                 {runs && runs.runs.length === 0 && <p className="text-muted-foreground">No saved agent session on this computer touched this task or PR.</p>}
@@ -136,7 +137,7 @@ export function Review({ repo, number, readOnly, onBack, onDone, onOpenIssue }: 
                     ))}
                   </ol>
                 )}
-                {runs && runs.runs.length > 0 && <p className="border-t border-dashed pt-2 text-[12px] text-muted-foreground">${runs.exactCostUsd.toFixed(2)} was spent in sessions that worked only on this task. A session is billed as a whole, so shared sessions are not split.</p>}
+                {runs && runs.runs.length > 0 && <p className="text-[12px] text-muted-foreground">${runs.exactCostUsd.toFixed(2)} was spent in sessions that worked only on this task. A session is billed as a whole, so shared sessions are not split.</p>}
               </div>
             </Section>
           )}
@@ -144,14 +145,14 @@ export function Review({ repo, number, readOnly, onBack, onDone, onOpenIssue }: 
           <Section icon={<ShieldCheckIcon aria-hidden />} title="Acceptance criteria"
             aside={r.criteria.length ? <><span className={cn(fail ? "text-destructive" : pass === r.criteria.length ? "text-success" : "")}>{pass}/{r.criteria.length} passed{fail > 0 && ` · ${fail} failed`}</span>{r.verdict.by && <span>· run by @{r.verdict.by} {ago(r.verdict.at)} ago</span>}</> : null}>
             {r.criteria.length === 0 ? (
-              <p className="px-4 py-3 text-[13px] text-muted-foreground">{r.issue ? "The linked task has no acceptance-criteria checklist, so there is nothing to check this PR against." : "This PR does not say which task it closes (no \"Closes #N\"), so there are no criteria to check."}</p>
+              <p className="py-2.5 text-[13px] text-muted-foreground">{r.issue ? "The linked task has no acceptance-criteria checklist, so there is nothing to check this PR against." : "This PR does not say which task it closes (no \"Closes #N\"), so there are no criteria to check."}</p>
             ) : (
               <ul className="divide-y">
                 {r.criteria.map((c, i) => (
-                  <li key={i} className="flex gap-3 px-4 py-2.5">
+                  <li key={i} className="flex gap-3 py-2.5">
                     <StatusMark status={c.status} className="mt-0.5" />
                     <div className="min-w-0 flex-1">
-                      <p className="text-[13px] font-medium [overflow-wrap:anywhere]"><Code text={c.criterion} /></p>
+                      <p className="text-[13px] [overflow-wrap:anywhere]"><Code text={c.criterion} /></p>
                       <p className={cn("mt-0.5 text-[12.5px] [overflow-wrap:anywhere]", c.status === "fail" ? "text-destructive" : "text-muted-foreground")}>
                         {c.evidence ? <Code text={c.evidence} /> : r.verdict.state === "unreviewed" ? "Waiting for the reviewer." : "The reviewer's comment does not report this criterion."}
                       </p>
@@ -161,11 +162,11 @@ export function Review({ repo, number, readOnly, onBack, onDone, onOpenIssue }: 
                 ))}
               </ul>
             )}
-            {r.verdict.stale && <p className="border-t px-4 py-2 text-[12px] text-amber-700 dark:text-amber-400">The latest review was made on an earlier commit ({r.verdict.commit.slice(0, 7)}); the branch has moved to {r.pr.head.sha.slice(0, 7)} since.</p>}
+            {r.verdict.stale && <p className="border-t py-2 text-[12px] text-amber-800 dark:text-amber-300">The latest review was made on an earlier commit ({r.verdict.commit.slice(0, 7)}); the branch has moved to {r.pr.head.sha.slice(0, 7)} since.</p>}
           </Section>
 
           <Section icon={<CircleAlertIcon aria-hidden />} title="Gate and CI" aside={<span className="font-mono">{r.pr.head.sha.slice(0, 7)}</span>}>
-            <div className="flex flex-col gap-2 px-4 py-3 text-[13px]">
+            <div className="flex flex-col gap-2 py-2.5 text-[13px]">
               <div className="flex gap-3">
                 <StatusMark status={r.gate.review?.status ?? "unknown"} className="mt-0.5" />
                 <p className="min-w-0 [overflow-wrap:anywhere]"><span className="font-medium">Gate, run by the reviewer in a clean checkout. </span><span className="text-muted-foreground">{r.gate.review ? <Code text={r.gate.review.text} /> : "Not reported in the review."}</span></p>
@@ -182,17 +183,17 @@ export function Review({ repo, number, readOnly, onBack, onDone, onOpenIssue }: 
 
           {r.media.length > 0 && (
             <Section icon={<ImageIcon aria-hidden />} title="Evidence attached" aside={`${r.media.length} item${r.media.length === 1 ? "" : "s"}`}>
-              <ul className="grid gap-3 p-3 sm:grid-cols-2">{r.media.map((m) => <MediaTile key={m.url} m={m} />)}</ul>
+              <ul className="grid gap-3 py-2.5 sm:grid-cols-2">{r.media.map((m) => <MediaTile key={m.url} m={m} />)}</ul>
             </Section>
           )}
 
           <Section icon={<MessageSquareWarningIcon aria-hidden />} title="Findings and patch history" aside={r.patches.rounds.length > 0 ? `${r.patches.rounds.length} round${r.patches.rounds.length === 1 ? "" : "s"}` : null}>
-            <div className="flex flex-col gap-3 px-4 py-3 text-[13px]">
+            <div className="flex flex-col gap-3 py-2.5 text-[13px]">
               {r.findings.length > 0 ? (
                 <ul className="flex flex-col gap-1.5">{r.findings.map((f, i) => <li key={i} className="flex gap-2"><span aria-hidden className="mt-[7px] size-1.5 shrink-0 rounded-full bg-orange-500" /><span className="min-w-0 [overflow-wrap:anywhere]"><Code text={f} /></span></li>)}</ul>
               ) : <p className="text-muted-foreground">{r.reviews.length ? "The latest review lists no open findings." : "No review has been posted yet."}</p>}
               {r.patches.rounds.length > 0 && (
-                <ol className="flex flex-col gap-1.5 border-t border-dashed pt-3">
+                <ol className="flex flex-col gap-1.5 border-t pt-3">
                   {r.patches.rounds.map((p, i) => (
                     <li key={i} className="flex gap-2 text-[12.5px]">
                       <span className={cn(chip, p.n >= p.of ? tone.bad : tone.warn, "self-start")}>{p.n}/{p.of}</span>
@@ -202,11 +203,11 @@ export function Review({ repo, number, readOnly, onBack, onDone, onOpenIssue }: 
                 </ol>
               )}
               {r.reviews.length > 0 && (
-                <details className="border-t border-dashed pt-2">
+                <details className="border-t pt-2">
                   <summary className="cursor-pointer text-[12.5px] text-muted-foreground hover:text-foreground">Full review text ({r.reviews.length})</summary>
                   <ol className="mt-2 flex flex-col gap-2">
                     {r.reviews.map((rv) => (
-                      <li key={rv.id} className="rounded-lg bg-muted px-3 py-2">
+                      <li key={rv.id} className="rounded-lg bg-muted/70 px-3 py-2">
                         <p className="text-[11.5px] text-muted-foreground">@{rv.by} · {ago(rv.at)} ago · {rv.state === "COMMENTED" ? "comment-form review" : rv.state.toLowerCase().replace("_", " ")}</p>
                         <pre className="mt-1 whitespace-pre-wrap break-words font-sans text-[12.5px] leading-relaxed">{rv.body}</pre>
                       </li>
@@ -218,32 +219,36 @@ export function Review({ repo, number, readOnly, onBack, onDone, onOpenIssue }: 
           </Section>
 
           <Section icon={<FileDiffIcon aria-hidden />} title="Changed files" aside={<><span className="text-success">+{r.pr.additions}</span><span className="text-destructive">−{r.pr.deletions}</span><span>· {r.pr.changed_files} file{r.pr.changed_files === 1 ? "" : "s"}</span></>}>
-            <ul className="divide-y">
+            <ul className="mt-1 divide-y">
               {r.files.map((f) => (
                 <li key={f.filename}>
                   <details className="group/file">
-                    <summary className="flex cursor-pointer list-none items-center gap-2 px-4 py-1.5 text-[12.5px] hover:bg-accent/50 [&::-webkit-details-marker]:hidden">
+                    <summary className="flex min-h-8 cursor-pointer list-none items-center gap-2 rounded-md px-1 py-1.5 text-[12.5px] hover:bg-accent/50 [&::-webkit-details-marker]:hidden">
                       <span className="min-w-0 flex-1 truncate font-mono">{f.filename}</span>
                       {f.status !== "modified" && <span className={cn(chip, tone.neutral)}>{f.status}</span>}
                       <span className="shrink-0 tabular-nums text-success">+{f.additions}</span><span className="shrink-0 tabular-nums text-destructive">−{f.deletions}</span>
                     </summary>
                     {f.patch
                       ? <DiffLines path={f.filename} patch={f.patch} notes={notes} onChange={setNotes} canNote={!readOnly} onAsk={() => setAction("changes")} />
-                      : <p className="border-t px-4 py-2 text-[12px] text-muted-foreground">No inline diff for this file.</p>}
+                      : <p className="px-1 py-2 text-[12px] text-muted-foreground">No inline diff for this file.</p>}
                   </details>
                 </li>
               ))}
             </ul>
-            <p className="border-t px-4 py-2 text-[12px] text-muted-foreground">The diff is secondary here. <a href={r.diffUrl} target="_blank" rel="noreferrer noopener" className="text-brand hover:underline">Open the full diff on GitHub</a>.</p>
+            <p className="border-t py-2 text-[12px] text-muted-foreground">The diff is secondary here. <a href={r.diffUrl} target="_blank" rel="noreferrer noopener" className="text-foreground underline underline-offset-2">Open the full diff on GitHub</a>.</p>
           </Section>
         </div>
       </div>
 
-      <footer className="flex shrink-0 flex-wrap items-center gap-2 border-t bg-card px-3 py-2.5 md:px-5">
-        <span className="mr-auto text-[12px] text-muted-foreground">{readOnly ? "Read-only mode: actions are disabled." : <>Acting as <span className="font-medium text-foreground/80">@{r.as}</span></>}</span>
-        <Button size="sm" variant="ghost" disabled={!open || readOnly} onClick={() => setAction("close")}><XCircleIcon />Close</Button>
-        <Button size="sm" variant="outline" disabled={!open || readOnly} onClick={() => { setReset(escalated); setAction("changes"); }}><MessageSquareWarningIcon />Request changes</Button>
-        <Button size="sm" disabled={!open || readOnly} onClick={() => setAction("merge")} className="bg-success text-white hover:bg-success/90 dark:text-background"><GitMergeIcon />Approve &amp; merge</Button>
+      <footer className="@container shrink-0 border-t px-3 py-2 md:px-5">
+        <div className="flex flex-wrap items-center justify-end gap-2">
+        <span className="mr-auto basis-full text-[12px] text-muted-foreground @md:basis-auto">{readOnly ? "Read-only mode: actions are disabled." : <>Acting as <span className="font-medium text-foreground/80">@{r.as}</span></>}</span>
+        <Menu label="More pull request actions" side="top" disabled={!open || readOnly}>
+          <MenuItem danger onSelect={() => setAction("close")}><XCircleIcon />Close without merging</MenuItem>
+        </Menu>
+        <Button variant="outline" disabled={!open || readOnly} onClick={() => { setReset(escalated); setAction("changes"); }}>Request changes</Button>
+        <Button disabled={!open || readOnly} onClick={() => setAction("merge")}><GitMergeIcon />Approve &amp; merge</Button>
+        </div>
       </footer>
 
       <ConfirmDialog open={action === "merge"} busy={busy} error={actErr} onClose={close} title={`Squash-merge PR #${r.pr.number}?`} description={r.pr.title}
@@ -268,7 +273,7 @@ export function Review({ repo, number, readOnly, onBack, onDone, onOpenIssue }: 
         <Textarea autoFocus value={text} onChange={(e) => setText(e.target.value)} rows={5} placeholder={notes.length ? "Anything else? (optional)" : "What has to change, as concretely as you can. The patcher works from this text."} className="text-[13px]" />
         {notes.length > 0 && (
           <ul aria-label="Line comments" className="flex max-h-32 flex-col gap-1 overflow-auto text-[12px]">
-            {notes.map((n, i) => <li key={`${n.path}:${n.side}:${n.line}:${i}`} className="rounded border bg-muted/50 px-2 py-1"><span className="font-mono">{n.path}:{n.line}</span> {n.text}</li>)}
+            {notes.map((n, i) => <li key={`${n.path}:${n.side}:${n.line}:${i}`} className="rounded-md bg-muted/70 px-2 py-1"><span className="font-mono">{n.path}:{n.line}</span> {n.text}</li>)}
           </ul>
         )}
         {escalated && (
@@ -311,7 +316,7 @@ function DiffLines({ path, patch, notes, onChange, canNote, onAsk }: { path: str
     onChange([...notes, { path, line, side, text: draft.trim() }]); setAt(""); setDraft("");
   };
   return (
-    <div className="scroll-thin max-h-96 overflow-auto border-t bg-muted/50 py-1 font-mono text-[11.5px] leading-relaxed">
+    <div className="scroll-thin mb-2 max-h-96 overflow-auto rounded-lg bg-muted/70 py-1 font-mono text-[11.5px] leading-relaxed">
       {rows.map(({ i, l, line, side }) => {
         const key = `${side}:${line}`;
         const here = mine.filter((n) => n.line === line && n.side === side);
@@ -319,12 +324,12 @@ function DiffLines({ path, patch, notes, onChange, canNote, onAsk }: { path: str
           <div key={i}>
             <div className={cn("group/line flex items-start", l.startsWith("+") ? "text-success" : l.startsWith("-") ? "text-destructive" : l.startsWith("@@") ? "text-muted-foreground" : "")}>
               {canNote && line > 0
-                ? <button type="button" aria-label={`Comment on line ${line}`} onClick={() => { setAt(at === key ? "" : key); setDraft(""); }} className="w-8 shrink-0 text-center text-muted-foreground opacity-40 hover:text-brand hover:opacity-100 group-hover/line:opacity-100 focus-visible:opacity-100">+</button>
+                ? <button type="button" aria-label={`Comment on line ${line}`} onClick={() => { setAt(at === key ? "" : key); setDraft(""); }} className="w-8 shrink-0 text-center text-muted-foreground opacity-40 hover:text-foreground hover:opacity-100 group-hover/line:opacity-100 focus-visible:opacity-100">+</button>
                 : <span className="w-8 shrink-0" />}
               <span className="min-w-0 flex-1 whitespace-pre pr-4">{l || " "}</span>
             </div>
             {here.map((n, k) => (
-              <div key={k} className="ml-8 mr-4 my-0.5 flex items-start gap-2 rounded border border-brand/40 bg-brand/10 px-2 py-1 font-sans text-[12px] text-foreground">
+              <div key={k} className="ml-8 mr-4 my-0.5 flex items-start gap-2 rounded-md bg-background px-2 py-1 font-sans text-[12px] text-foreground ring-1 ring-border">
                 <span className="min-w-0 flex-1 [overflow-wrap:anywhere]">{n.text}</span>
                 <button type="button" aria-label="Remove comment" className="text-muted-foreground hover:text-foreground" onClick={() => onChange(notes.filter((x) => x !== n))}>×</button>
               </div>
@@ -341,7 +346,7 @@ function DiffLines({ path, patch, notes, onChange, canNote, onAsk }: { path: str
       {mine.length > 0 && (
         <div className="mx-4 mt-1 flex items-center gap-2 font-sans text-[12px] text-muted-foreground">
           {notes.length} comment{notes.length === 1 ? "" : "s"} ready.
-          <button type="button" className="font-medium text-brand hover:underline" onClick={onAsk}>Send them back to the agent</button>
+          <button type="button" className="font-medium text-foreground underline underline-offset-2" onClick={onAsk}>Send them back to the agent</button>
         </div>
       )}
     </div>

@@ -28,9 +28,10 @@ export function AutoStart({ repo, readOnly, onToast }: { repo: string; readOnly?
   if (!t) return null;
   return (
     <>
-      <label className="flex items-center gap-1.5 text-[12px] text-muted-foreground" title={t.error || (t.lastStart ? `Last automatic start: ${new Date(t.lastStart).toLocaleString()}` : "Start a session when new work appears")}>
-        <input type="checkbox" checked={t.enabled} disabled={busy || readOnly} onChange={(e) => (e.target.checked ? setAsking(true) : void set(false))} className="size-3.5 accent-[var(--brand)]" />
+      <label className="flex min-h-7 items-center gap-2 text-[13px] pointer-coarse:min-h-11" title={t.error || (t.lastStart ? `Last automatic start: ${new Date(t.lastStart).toLocaleString()}` : "Start a session when new work appears")}>
+        <input type="checkbox" checked={t.enabled} disabled={busy || readOnly} onChange={(e) => (e.target.checked ? setAsking(true) : void set(false))} className="size-3.5 accent-[var(--primary)]" />
         <span className={cn(t.error && "text-destructive")}>Auto-start{t.error ? " (stopped)" : ""}</span>
+        <span className="min-w-0 truncate text-muted-foreground">{t.error || "start a session when new work appears"}</span>
       </label>
       <ConfirmDialog open={asking} busy={busy} onClose={() => setAsking(false)} title={`Start agents automatically in ${repo}?`} confirmLabel="Turn on auto-start"
         description="A session starts by itself when a task becomes ready, changes are requested, or an agent's pull request fails its checks."

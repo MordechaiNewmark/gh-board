@@ -15,14 +15,15 @@ export const STATE_TITLE: Record<LoopStateId, string> = {
   approved: "Approved", "needs-human": "Needs human", done: "Done",
 };
 
-export const chip = "inline-flex shrink-0 items-center gap-1 rounded-md border px-1.5 text-[11px] font-medium leading-[18px] tabular-nums";
+/* Plain facts are grey text. Only what needs attention (warn, bad) gets a tint. */
+export const chip = "inline-flex shrink-0 items-center gap-1 rounded-md px-1.5 text-[12px] font-medium leading-[18px] tabular-nums";
 export const tone = {
-  neutral: "border-border bg-background text-muted-foreground",
-  good: "border-success/30 bg-success/10 text-success",
-  warn: "border-amber-500/40 bg-amber-500/10 text-amber-700 dark:text-amber-400",
-  bad: "border-destructive/40 bg-destructive/10 text-destructive",
-  info: "border-sky-500/35 bg-sky-500/10 text-sky-700 dark:text-sky-400",
-  brand: "border-brand/30 bg-brand/10 text-brand",
+  neutral: "px-0 font-normal text-muted-foreground",
+  good: "px-0 font-normal text-success",
+  warn: "bg-amber-500/15 text-amber-800 dark:text-amber-300",
+  bad: "bg-destructive/10 text-destructive",
+  info: "px-0 font-normal text-muted-foreground",
+  brand: "px-0 text-foreground",
 };
 
 export function CiChip({ ci, className }: { ci: Ci; className?: string }) {
@@ -42,8 +43,8 @@ export function StatusMark({ status, className }: { status: CriterionStatus; cla
 
 export function Notice({ kind = "warn", icon, children, action, className }: { kind?: "warn" | "bad" | "info"; icon?: ReactNode; children: ReactNode; action?: ReactNode; className?: string }) {
   return (
-    <div role={kind === "bad" ? "alert" : "note"} className={cn("flex flex-wrap items-start gap-x-3 gap-y-2 rounded-lg border px-3 py-2 text-[13px]", tone[kind], "text-foreground", className)}>
-      <span className={cn("mt-0.5 shrink-0 [&>svg]:size-4", kind === "bad" ? "text-destructive" : kind === "info" ? "text-sky-600 dark:text-sky-400" : "text-amber-600 dark:text-amber-400")}>{icon ?? <BanIcon aria-hidden />}</span>
+    <div role={kind === "bad" ? "alert" : "note"} className={cn("flex flex-wrap items-start gap-x-2.5 gap-y-2 rounded-lg bg-muted/70 px-3 py-2 text-[13px] text-foreground", className)}>
+      <span className={cn("mt-0.5 shrink-0 [&>svg]:size-4", kind === "bad" ? "text-destructive" : kind === "info" ? "text-muted-foreground" : "text-amber-600 dark:text-amber-400")}>{icon ?? <BanIcon aria-hidden />}</span>
       <div className="min-w-0 flex-1 basis-48 [overflow-wrap:anywhere]">{children}</div>
       {action}
     </div>
@@ -57,16 +58,16 @@ export function ConfirmDialog({ open, title, description, children, confirmLabel
 }) {
   return (
     <Dialog open={open} onOpenChange={(o) => { if (!o && !busy) onClose(); }}>
-      <DialogContent className="max-h-[90dvh] gap-0 overflow-y-auto p-0 sm:max-w-lg max-md:flex max-md:flex-col">
-        <div className="border-b px-5 py-4">
-          <DialogTitle className="text-[15px]">{title}</DialogTitle>
-          {description && <DialogDescription className="mt-1 text-[13px]">{description}</DialogDescription>}
+      <DialogContent className="scroll-thin max-h-[90dvh] gap-0 overflow-y-auto p-0 sm:max-w-lg max-md:flex max-md:flex-col">
+        <div className="px-5 pb-1 pr-12 pt-5">
+          <DialogTitle className="[overflow-wrap:anywhere]">{title}</DialogTitle>
+          {description && <DialogDescription className="mt-1.5 [overflow-wrap:anywhere]">{description}</DialogDescription>}
         </div>
-        {children && <div className="flex flex-col gap-3 px-5 py-4 text-[13px]">{children}</div>}
-        {error && <p role="alert" className="mx-5 mb-3 rounded-md border border-destructive/40 bg-destructive/10 px-3 py-2 text-[13px] text-destructive [overflow-wrap:anywhere]">{error}</p>}
-        <div className="flex justify-end gap-2 border-t bg-muted/40 px-5 py-3 max-md:mt-auto">
-          <Button variant="outline" size="sm" disabled={busy} onClick={onClose}>Cancel</Button>
-          <Button size="sm" disabled={disabled || busy} onClick={onConfirm} className={danger ? "bg-destructive text-white hover:bg-destructive/90" : "bg-brand text-brand-foreground hover:bg-brand/90"}>
+        {children && <div className="flex flex-col gap-3 px-5 py-3 text-[13px]">{children}</div>}
+        {error && <p role="alert" className="mx-5 mb-1 rounded-lg bg-destructive/10 px-3 py-2 text-[13px] text-destructive [overflow-wrap:anywhere]">{error}</p>}
+        <div className="flex justify-end gap-2 px-5 pb-5 pt-3 max-md:mt-auto">
+          <Button variant="ghost" disabled={busy} onClick={onClose}>Cancel</Button>
+          <Button disabled={disabled || busy} onClick={onConfirm} className={danger ? "bg-destructive text-white hover:bg-destructive/90" : undefined}>
             {busy && <LoaderIcon className="animate-spin" />}{confirmLabel}
           </Button>
         </div>
@@ -76,7 +77,7 @@ export function ConfirmDialog({ open, title, description, children, confirmLabel
 }
 
 export const Fact = ({ label, children }: { label: string; children: ReactNode }) => (
-  <div className="flex items-baseline justify-between gap-4 border-b border-dashed py-1.5 last:border-b-0">
+  <div className="flex items-baseline justify-between gap-4 border-b py-1.5 last:border-b-0">
     <span className="shrink-0 text-muted-foreground">{label}</span>
     <span className="min-w-0 text-right font-medium [overflow-wrap:anywhere]">{children}</span>
   </div>
