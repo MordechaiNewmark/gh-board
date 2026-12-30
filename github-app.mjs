@@ -163,7 +163,17 @@ export function createGithubApp({ env = process.env, apiBase = 'https://api.gith
     const fresh = (uid) => { const c = cache.get(uid); return c && (!store().shared || now() - c.at < 60_000) ? c.cell : undefined; }; // hosted: another server may have renewed it
     const keep = (uid, cell) => { if (cell) cache.set(uid, { cell, at: now() }); else cache.delete(uid); return cell; };
     const valid = (c, uid) => (c && c.uid === uid && typeof c.token === 'string' && c.token ? c : null);
-    const read = async (uid) => keep(uid, valid(await store().read(uid), uid));
+    // A renewed pair the store would not take: { cell, from }, `from` being the spent refresh token it replaces. GitHub gives
+    // a pair once, so it is held here and written again at every read until the store has it, or holds something newer.
+    const unsaved = new Map();
+    const read = async (uid) => {
+      const c = valid(await store().read(uid), uid);
+      const held = unsaved.get(uid);
+      if (!held) return keep(uid, c);
+      if (c?.refresh !== held.from) { unsaved.delete(uid); return keep(uid, c); } // signed in again, renewed elsewhere, or removed
+      await store().write(uid, held.cell).then(() => unsaved.delete(uid), () => {});
+      return keep(uid, held.cell);
+    };
     const load = async (uid) => fresh(uid) ?? read(uid);
 
     async function rotate(uid, seen) {
@@ -179,10 +189,12 @@ export function createGithubApp({ env = process.env, apiBase = 'https://api.gith
             try { grant = await renew(c.refresh); } catch (e) { if (e.spent) throw ended(c.login); throw e; }
             const next = { ...c, ...grant };
             keep(uid, next);
-            // The old pair is dead from here on: the new one must be written. One more try if the store stumbles.
-            try { await store().write(uid, next); } catch { await sleep(300); await store().write(uid, next).catch(() => {}); }
+            // The old pair is dead from here on: the new one must be written. A few tries, then it is held for the next read.
+            for (const wait of [300, 900, 0]) {
+              try { await store().write(uid, next); break; } catch { if (wait) await sleep(wait); else unsaved.set(uid, { cell: next, from: c.refresh }); }
+            }
             // Removed or deleted while this was going on: what was just written goes again, and the new token with it.
-            if (!(await alive(next).catch(() => true))) { keep(uid, null); await store().drop(uid).catch(() => {}); await revoke(next.token); throw ended(next.login); }
+            if (!(await alive(next).catch(() => true))) { keep(uid, null); unsaved.delete(uid); await store().drop(uid).catch(() => {}); await revoke(next.token); throw ended(next.login); }
             return next;
           } finally { await release(); }
         }
@@ -199,6 +211,7 @@ export function createGithubApp({ env = process.env, apiBase = 'https://api.gith
         const before = await store().read(user.id).catch(() => null);
         const cell = { v: 1, uid: user.id, login: user.login, token: grant.token, refresh: grant.refresh || '', exp: grant.exp || 0, rexp: grant.rexp || 0, at: grant.at || now() };
         await store().write(user.id, cell);
+        unsaved.delete(user.id);
         keep(user.id, cell);
         return before?.uid === user.id && before.token && before.token !== cell.token ? before.token : '';
       },
@@ -217,10 +230,10 @@ export function createGithubApp({ env = process.env, apiBase = 'https://api.gith
       },
       /** The cell as stored, for taking the access back at GitHub. Never sent anywhere else. */
       peek: (uid) => read(uid).catch(() => null),
-      async forget(uid) { keep(uid, null); await store().drop(uid); },
+      async forget(uid) { keep(uid, null); unsaved.delete(uid); await store().drop(uid); },
       uncache: (uid) => { keep(uid, null); },
       /** Every secret this process holds here, so it can be struck from anything that is shown. */
-      known: () => [...cache.values()].flatMap(({ cell }) => [cell.token, cell.refresh]).filter(Boolean),
+      known: () => [...cache.values(), ...unsaved.values()].flatMap(({ cell }) => [cell.token, cell.refresh]).filter(Boolean),
     };
     byDir.set(dir, mine);
     if (byDir.size > 600) byDir.delete(byDir.keys().next().value);

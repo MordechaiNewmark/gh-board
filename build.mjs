@@ -68,7 +68,7 @@ export function createBuild({ q, checkRepo, person, member, hosted = false, read
     'GET /api/runner/estimate': (u) => runner.estimate(checkRepo(q(u, 'repo')), { kind: q(u, 'kind') || 'tick', skill: q(u, 'skill') || '', agent: q(u, 'agent') || '' }),
     'GET /api/runner/try': (u) => ({ trying: trying(checkRepo(q(u, 'repo')), num(u, 'pr')) }),
     'POST /api/runner/try': async (u, b, req) => { localOnly(req); const repo = checkRepo(b.repo); return { trying: await runner.tryStart(repo, { pr: Number(b.pr), confirm: b.confirm }) }; },
-    'POST /api/runner/try/stop': async () => ({ trying: await runner.tryStop() }),
+    'POST /api/runner/try/stop': async (u, b, req) => { localOnly(req); return { trying: await runner.tryStop() }; },
   };
   /** Let go of what is held for one person (they deleted their account or were removed). Nothing of theirs is stored by this module. */
   const forget = (id) => { path.forget(String(id)); undo.forget(String(id)); };

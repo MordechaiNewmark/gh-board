@@ -110,6 +110,30 @@ test('two servers and several requests at the moment of renewal spend the refres
   assert.equal(db.raw().has('gh-board:ghapp-lock:4'), false, 'the lock is given back');
 });
 
+test('a renewed pair the database would not take is held and written at the next chance: the access does not end', async () => {
+  const [a, b] = [instance(), instance()];
+  const got = await signIn(a, 'dave');
+  await a.cells('x').put(got.user, got.grant);
+  clock += 8 * HOUR;
+  const spent = gh.calls.spent; const before = gh.calls.refresh;
+  db.failFor(/^\W*SET\W+gh-board:ghapp:4/);
+  const token = await a.cells('x').current(4);
+  assert.ok(token !== got.token && gh.alive(token));
+  clock += 120_000;
+  assert.equal(await a.cells('x').current(4), token, 'still down, a minute later: the same working token');
+  db.failFor(null);
+  clock += 120_000;
+  assert.equal(await a.cells('x').current(4), token);
+  assert.equal(await b.cells('x').current(4), token, 'written now: the other server has it too');
+  assert.deepEqual([gh.calls.refresh - before, gh.calls.spent - spent], [1, 0]);
+  // Removed while a pair is held: it does not come back.
+  clock += 8 * HOUR; db.failFor(/^\W*SET\W+gh-board:ghapp:4/);
+  await a.cells('x').current(4); db.failFor(null);
+  await b.cells('x').forget(4); clock += 120_000;
+  await assert.rejects(a.cells('x').current(4), /has ended/);
+  assert.equal(db.raw().has('gh-board:ghapp:4'), false);
+});
+
 test('a server that still holds the old token after another renewed it takes the new one and asks again, without a second renewal', async () => {
   const [a, b] = [instance(), instance()];
   gh.install('erin', { 'erin/notes': 'admin' });
