@@ -1,7 +1,8 @@
-import { useState, type DragEvent } from "react";
+import { useEffect, useState, type DragEvent } from "react";
 import { CornerDownRightIcon, PlusIcon } from "lucide-react";
 import { Skeleton } from "@/components/ui/skeleton";
 import { AvatarStack, CommentCount, LabelChip, MilestoneTag, StateIcon, SubProgress, visibleLabels } from "@/components/issue-bits";
+import { useViewChanged } from "@/components/toasts";
 import { cn } from "@/lib/utils";
 import type { Issue } from "@/lib/api";
 
@@ -61,15 +62,29 @@ function Card({ issue, prefix, dragging, onOpen, onDragStart, onDragEnd }: {
   );
 }
 
+/* A long column draws its first cards; the rest are one press away, so a board of hundreds stays quick. */
+export const PAGE = 30;
+export const ShowMore = ({ shown, total, onMore }: { shown: number; total: number; onMore: () => void }) => (
+  <button type="button" onClick={onMore}
+    className="flex min-h-9 shrink-0 items-center justify-center rounded-lg text-[12.5px] text-muted-foreground outline-none hover:bg-accent/70 hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/40 pointer-coarse:min-h-11">
+    Show more <span className="ml-1 tabular-nums">({total - shown} of {total} not shown)</span>
+  </button>
+);
+
 export function Board({ columns, prefix, issues, filtered, onOpen, onMove, onNew }: Props) {
+  useViewChanged();
+  const [pages, setPages] = useState<Record<string, number>>({});
   const [over, setOver] = useState<string | null>(null);
   const [dragging, setDragging] = useState<{ number: number; from: string } | null>(null);
   const last = columns[columns.length - 1];
+  const shape = columns.map((c) => issues.filter((i) => i.column === c).length).join(",");
+  useEffect(() => { if (!filtered) rememberBoard(columns, issues); }, [shape, filtered]); // eslint-disable-line react-hooks/exhaustive-deps
 
   return (
     <div className={boardCls} role="list" aria-label="Board columns">
       {columns.map((col, idx) => {
         const items = issues.filter((i) => i.column === col);
+        const limit = (pages[col] ?? 1) * PAGE;
         const target = !!dragging && dragging.from !== col;
         const active = target && over === col;
         return (
@@ -97,7 +112,7 @@ export function Board({ columns, prefix, issues, filtered, onOpen, onMove, onNew
               </button>
             </header>
             <div className="scroll-thin flex min-h-0 flex-1 flex-col gap-1.5 overflow-y-auto overscroll-contain px-1.5 pb-1.5 pt-0.5">
-              {items.map((i) => (
+              {items.slice(0, limit).map((i) => (
                 <Card
                   key={i.number} issue={i} prefix={prefix} dragging={dragging?.number === i.number}
                   onOpen={() => onOpen(i.number)}
@@ -110,6 +125,7 @@ export function Board({ columns, prefix, issues, filtered, onOpen, onMove, onNew
                   onDragEnd={() => { setDragging(null); setOver(null); }}
                 />
               ))}
+              {items.length > limit && <ShowMore shown={limit} total={items.length} onMore={() => setPages((p) => ({ ...p, [col]: (p[col] ?? 1) + 1 }))} />}
               {(items.length === 0 || target) && (
                 <div className={cn(
                   "flex shrink-0 items-center justify-center rounded-lg px-3 text-center text-[12.5px] text-muted-foreground transition-colors",
@@ -128,8 +144,15 @@ export function Board({ columns, prefix, issues, filtered, onOpen, onMove, onNew
 }
 
 const SKELETON = [3, 2, 4, 1, 2];
+/* How many cards each column held last time, so the placeholders have the same shape as what is about to arrive. */
+const COUNTS = "gh-board:board-shape";
+export function rememberBoard(columns: string[], issues: Issue[]) {
+  try { localStorage.setItem(COUNTS, JSON.stringify(Object.fromEntries(columns.map((c) => [c, issues.filter((i) => i.column === c).length])))); } catch { /* private mode */ }
+}
+const remembered = (): Record<string, number> => { try { return JSON.parse(localStorage.getItem(COUNTS) || "{}") || {}; } catch { return {}; } };
 export function BoardSkeleton({ columns }: { columns: string[] }) {
   const cols = columns.length ? columns : ["Backlog", "Todo", "In progress", "Review", "Done"];
+  const was = remembered();
   return (
     <div className={boardCls} aria-busy="true" aria-label="Loading board">
       {cols.map((col, i) => (
@@ -139,7 +162,7 @@ export function BoardSkeleton({ columns }: { columns: string[] }) {
             <h2 className="text-[13px] font-medium text-muted-foreground">{col}</h2>
           </header>
           <div className="flex flex-col gap-1.5 overflow-hidden px-1.5 pb-1.5 pt-0.5">
-            {Array.from({ length: SKELETON[i % SKELETON.length] }, (_, k) => (
+            {Array.from({ length: Math.min(6, was[col] ?? SKELETON[i % SKELETON.length]) }, (_, k) => (
               <div key={k} className="rounded-lg bg-card px-3 py-3 shadow-card">
                 <Skeleton className="h-3.5 w-full" />
                 <Skeleton className="mt-1.5 h-3.5 w-2/3" />

@@ -132,9 +132,9 @@ test('board model: every task lands in its column with PR, CI, patch round, size
 test('inbox: escalations first, then approved PRs to merge, failing CI, stale claims', () => {
   const m = buildLoop({ ...norm(loopWorld()), modules: ['api', 'web', 'reports'] });
   assert.deepEqual(m.inbox.map((i) => [i.kind, i.issue, i.pr]), [['needs-human', 12, 24], ['merge', 4, 21], ['ci-failed', 6, 23], ['stale-claim', 13, null]]);
-  assert.match(m.inbox[0].detail, /3\/3 patch rounds/);
-  assert.match(m.inbox[2].detail, /Failing: gate · patch 2\/3/);
-  assert.match(m.inbox[3].detail, /Agent claim idle 7h/);
+  assert.match(m.inbox[0].detail, /stuck after 3 of 3 tries/);
+  assert.match(m.inbox[2].detail, /Failing: gate · try 2 of 3/);
+  assert.match(m.inbox[3].detail, /took this 7h ago and has gone quiet/);
   // A PR escalated on its own shows up even when its issue label was not flipped.
   const w = loopWorld(); w.issues.find((i) => i.number === 5).labels = w.issues.find((i) => i.number === 5).labels; w.pulls.find((p) => p.number === 22).labels.push({ name: 'needs-human' });
   const m2 = buildLoop(norm(w));
@@ -189,8 +189,8 @@ test('review model: evidence first, with honest merge blockers and cautions', ()
   assert.equal(ok.files.length, 5);
   const bad = model(23, 6, 'changes-requested');
   assert.equal(bad.merge.ok, false);
-  assert.match(bad.merge.blockers.join(' '), /check is failing/);
-  assert.match(bad.merge.cautions.join(' '), /not approved.*1 acceptance criterion is marked failing/s);
+  assert.match(bad.merge.blockers.join(' '), /check on GitHub is failing/);
+  assert.match(bad.merge.cautions.join(' '), /asked for changes.*1 check from the task is marked failing/s);
   const stuck = model(24, 12, 'needs-human');
   assert.match(stuck.merge.blockers.join(' '), /conflicts with the base branch/);
   assert.equal(stuck.patches.iteration, 3);

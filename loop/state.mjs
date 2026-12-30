@@ -5,13 +5,13 @@ import { lintIssue, parseDeps, parseEpic } from './lint.mjs';
 
 /** Board columns, left to right, in the order work flows. `label` is the plugin label that puts a task there. */
 export const LOOP_STATES = [
-  { id: 'blocked', title: 'Blocked', label: 'status:blocked', hint: 'Waiting for Depends-on issues to close' },
-  { id: 'ready', title: 'Ready', label: 'status:ready', hint: 'Claimable now, best first' },
-  { id: 'claimed', title: 'Claimed', label: 'status:claimed', hint: 'An agent or a person is implementing it' },
-  { id: 'in-review', title: 'In review', label: 'status:in-review', hint: 'PR open, waiting for the independent reviewer' },
-  { id: 'changes-requested', title: 'Changes requested', label: 'status:changes-requested', hint: 'The patcher has up to 3 rounds' },
-  { id: 'approved', title: 'Approved', label: 'status:approved', hint: 'Reviewed and green: waiting for your merge' },
-  { id: 'needs-human', title: 'Needs human', label: 'needs-human', hint: 'Escalated: the loop will not touch these' },
+  { id: 'blocked', title: 'Blocked', label: 'status:blocked', hint: 'Waits for the tasks it depends on' },
+  { id: 'ready', title: 'Ready', label: 'status:ready', hint: 'An agent can start these, best first' },
+  { id: 'claimed', title: 'Being built', label: 'status:claimed', hint: 'An agent or a person is working on it' },
+  { id: 'in-review', title: 'In review', label: 'status:in-review', hint: 'Pull request open, waiting for the reviewer agent' },
+  { id: 'changes-requested', title: 'Agent is fixing it', label: 'status:changes-requested', hint: 'An agent gets up to 3 tries' },
+  { id: 'approved', title: 'Ready to merge', label: 'status:approved', hint: 'Reviewed, checks passed: waiting for your merge' },
+  { id: 'needs-human', title: 'Needs you', label: 'needs-human', hint: 'The agents stopped and will not touch these until you decide' },
   { id: 'done', title: 'Done', label: null, hint: 'Merged and closed' },
 ];
 const PRECEDENCE = ['approved', 'changes-requested', 'in-review', 'claimed', 'ready', 'blocked'];
@@ -133,24 +133,24 @@ export function buildInbox({ cards, prs, now = Date.now() }) {
     if (!c.open) continue;
     if (c.state === 'needs-human') {
       push('needs-human', 0, { issue: c.number, pr: c.pr?.number ?? null, title: c.title, at: c.updated_at,
-        detail: c.pr ? (c.pr.iteration >= c.pr.of ? `Escalated after ${c.pr.iteration}/${c.pr.of} patch rounds on PR #${c.pr.number}` : `Escalated with PR #${c.pr.number} open`) : 'Escalated before a PR was opened: read the last comment on the issue' });
+        detail: c.pr ? (c.pr.iteration >= c.pr.of ? `stuck after ${c.pr.iteration} of ${c.pr.of} tries on pull request #${c.pr.number}` : `an agent asked for you on pull request #${c.pr.number}`) : 'stopped before a pull request was opened: read the last comment on the issue' });
     } else if (c.state === 'approved' && c.pr) {
       push('merge', 1, { issue: c.number, pr: c.pr.number, title: c.title, at: c.updated_at, ci: c.pr.ci,
-        detail: c.pr.ci === 'failure' ? 'Approved, but a check is failing' : c.pr.ci === 'pending' ? 'Approved; checks are still running' : 'Approved by the reviewer and waiting for your merge' });
+        detail: c.pr.ci === 'failure' ? 'Reviewed, but a check is failing' : c.pr.ci === 'pending' ? 'Reviewed; checks are still running' : 'Reviewed and waiting for your merge' });
     }
   }
   for (const p of prs) {
     if (seenPr.has(p.number)) continue;
-    if (p.needsHuman) push('needs-human', 0, { issue: p.issue, pr: p.number, title: p.title, at: p.updated_at, detail: `PR #${p.number} is labeled needs-human` });
+    if (p.needsHuman) push('needs-human', 0, { issue: p.issue, pr: p.number, title: p.title, at: p.updated_at, detail: `pull request #${p.number} is labeled needs-human` });
     else if (p.agent && p.ci === 'failure') {
       const bad = (p.runs || []).filter((r) => r.conclusion && r.conclusion !== 'success' && r.conclusion !== 'skipped' && r.conclusion !== 'neutral').map((r) => r.name);
-      push('ci-failed', 2, { issue: p.issue, pr: p.number, title: p.title, at: p.updated_at, ci: 'failure', detail: `Failing: ${bad.slice(0, 3).join(', ') || 'a check'}${p.iteration ? ` · patch ${p.iteration}/${p.of}` : ''}` });
+      push('ci-failed', 2, { issue: p.issue, pr: p.number, title: p.title, at: p.updated_at, ci: 'failure', detail: `Failing: ${bad.slice(0, 3).join(', ') || 'a check'}${p.iteration ? ` · try ${p.iteration} of ${p.of}` : ''}` });
     }
   }
   for (const c of cards) {
     if (c.open && c.claim?.stale && c.state !== 'needs-human') {
       push('stale-claim', 3, { issue: c.number, pr: null, title: c.title, at: c.updated_at,
-        detail: c.claim.kind === 'agent' ? `Agent claim idle ${Math.round(c.claim.idleHours)}h with no PR. The next tick releases it.` : `@${c.claim.by} has held this for ${Math.round(c.claim.idleHours / 24)} days with no PR. Human claims are never auto-released.` });
+        detail: c.claim.kind === 'agent' ? `An agent took this ${Math.round(c.claim.idleHours)}h ago and has gone quiet, with no pull request. The next round hands it back.` : `@${c.claim.by} has held this for ${Math.round(c.claim.idleHours / 24)} days with no pull request. A person's task is never taken back automatically.` });
     }
   }
   return items.sort((a, b) => a.rank - b.rank || Date.parse(a.at || 0) - Date.parse(b.at || 0));

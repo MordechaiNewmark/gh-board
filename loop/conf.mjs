@@ -122,9 +122,9 @@ export async function readiness(reader) {
       ],
     },
     {
-      id: 'checks', title: 'Lint, types and tests', hint: 'The gate: one command whose errors tell an agent how to fix what it broke.',
+      id: 'checks', title: 'Lint, types and tests', hint: 'The checks command: one command whose errors tell an agent how to fix what it broke.',
       items: [
-        { label: 'Gate', ok: gate.ok, detail: gate.ok ? gate.cmd : gate.reason, action: gate.ok ? null : SETUP },
+        { label: 'Checks command', ok: gate.ok, detail: gate.ok ? gate.cmd : gate.reason, action: gate.ok ? null : SETUP },
         { label: 'Lint in the gate', ok: checks.lint, detail: checks.lint ? 'found' : 'no linter found in the gate', action: checks.lint || !gate.ok ? null : ask('File an infra task to add a linter to the gate (scripts/check.sh), with the acceptance criterion that the gate runs it and passes.') },
         { label: 'Types in the gate', ok: checks.types, detail: checks.types ? 'found' : 'no type check found in the gate', action: checks.types || !gate.ok ? null : ask('File an infra task to add a type check (or build) to the gate, with the acceptance criterion that the gate runs it and passes.') },
         { label: 'Tests in the gate', ok: checks.tests, detail: checks.tests ? 'found' : 'no test run found in the gate', action: checks.tests || !gate.ok ? null : ask('File an infra task to run the test suite from the gate, with the acceptance criterion that the gate runs it and passes.') },
@@ -138,7 +138,7 @@ export async function readiness(reader) {
       ],
     },
     {
-      id: 'prose', title: 'Prose rules', hint: 'AGENTS.md, CLAUDE.md, the agent rules file. The weakest layer: prefer a check over another rule.',
+      id: 'prose', title: 'Written rules', hint: 'AGENTS.md, CLAUDE.md, the agent rules file. The weakest layer: prefer a check over another rule.',
       items: [
         { label: 'Agent rules', ok: prose.length > 0, detail: prose.length ? prose.join(', ') : 'no CLAUDE.md, AGENTS.md or AGENT_RULES_FILE', action: prose.length ? null : ask('File a docs task to add a short agent rules file (and set AGENT_RULES_FILE) covering only what a check cannot enforce.') },
       ],

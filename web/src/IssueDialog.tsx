@@ -1,5 +1,5 @@
 import { useEffect, useState, type ReactNode } from "react";
-import { CheckIcon, CircleCheckIcon, CircleDotIcon, ExternalLinkIcon, Loader2Icon, PaperclipIcon, PlusIcon } from "lucide-react";
+import { CheckIcon, CircleCheckIcon, CircleDotIcon, ExternalLinkIcon, Loader2Icon, MessageSquareIcon, PaperclipIcon, PencilIcon, PlusIcon } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
@@ -7,7 +7,11 @@ import { Label } from "@/components/ui/label";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Textarea } from "@/components/ui/textarea";
 import { ActorChip } from "@/components/actor";
-import { Menu, MenuItem, StateIcon, UserAvatar } from "@/components/issue-bits";
+import { LabelChip, Menu, MenuItem, Prose, StateIcon, UserAvatar } from "@/components/issue-bits";
+import { StateRing } from "@/components/state-ring";
+import { ErrorText } from "@/components/toasts";
+import { errorsOf, say, sizeWord, toneText, useSnapshot } from "@/loop/plain";
+import type { Dep, LoopCard, LoopData } from "@/lib/loop";
 import { cn } from "@/lib/utils";
 import { api, errMsg, hex, q, type Issue, type Label as GhLabel, type Meta, type RepoAccount } from "@/lib/api";
 
@@ -18,7 +22,54 @@ type Props = {
   actor?: RepoAccount | null; onActorChange?: (login: string) => void;
   onClose: () => void; onSaved: (message: string) => void; onNavigate: (t: IssueTarget) => void;
   onLabelCreated: (l: GhLabel) => void; onAttach: (number: number) => void;
+  /** Where the delivery loop has this issue, when the caller already knows. Without it the dialog finds out itself. */
+  card?: LoopCard | null;
+  /** Hand a prompt to the planner chat. Without it the dialog does not offer to. */
+  onAsk?: (prompt: string) => void;
+  /** Open the review of a pull request. */
+  onReview?: (pr: number) => void;
 };
+
+/* Where the task stands, and what it waits for, said first: the answer to "why is nothing happening with this?". */
+function Standing({ card, snap, onNavigate, onReview }: { card: LoopCard; snap: LoopData | null; onNavigate: (t: IssueTarget) => void; onReview?: (pr: number) => void }) {
+  const s = say(card);
+  const errors = errorsOf(card);
+  const notes = card.open ? card.lint?.problems.filter((p) => p.level === "warn") ?? [] : [];
+  const waits = card.state === "blocked" ? card.blockedBy : [];
+  const more = card.state === "blocked" ? (waits.length ? `starts by itself when ${waits.length === 1 ? "this task is" : `these ${waits.length} tasks are`} done` : "the task it waited for is done; it moves to Ready on the next round")
+    : card.state === "ready" ? (errors.length ? "an agent cannot start until this is fixed" : "an agent picks it up the next time the loop runs")
+    : card.state === "needs-human" ? `${s.detail}. The agents will not touch it until you decide` : card.state === "approved" ? `${s.detail}. Merging is yours to do` : s.detail;
+  const dep = (d: Dep) => {
+    const c = snap?.cards.find((x) => x.number === d.number);
+    const ds = c ? say(c) : null;
+    return (
+      <li key={d.number} className="flex min-h-8 items-center gap-2 pointer-coarse:min-h-11">
+        <StateRing state={ds?.ring ?? (d.state === "closed" ? "done" : "open")} />
+        <button type="button" onClick={() => onNavigate({ number: d.number })} className="min-w-0 flex-1 truncate rounded text-left underline-offset-2 outline-none hover:underline focus-visible:ring-2 focus-visible:ring-ring/40">
+          <span className="tabular-nums text-muted-foreground">#{d.number}</span> {d.title || c?.title}
+        </button>
+        <span className={cn("shrink-0 text-[12.5px]", toneText[ds?.tone ?? ""])}>{ds ? ds.text || "Ready" : d.state === "closed" ? "Done" : d.state === "open" ? "Open" : ""}</span>
+        {c?.pr && c.state === "approved" && onReview && <button type="button" onClick={() => onReview(c.pr!.number)} className={linkCls}>Review</button>}
+      </li>
+    );
+  };
+  return (
+    <section aria-label="Where this stands" className="rounded-lg bg-muted/60 px-3 py-2.5 text-[13px]">
+      <p className="flex items-start gap-2">
+        <StateRing state={s.ring} className="mt-[3px]" />
+        <span className="min-w-0 [overflow-wrap:anywhere]"><span className={cn("font-medium", s.tone ? toneText[s.tone] : "text-foreground")}>{s.text || "Ready"}</span>{more && <span className="text-muted-foreground"> · {more}</span>}</span>
+        {card.pr && onReview && <button type="button" onClick={() => onReview(card.pr!.number)} className={cn(linkCls, "ml-auto shrink-0")}>{card.state === "approved" || card.state === "needs-human" ? "Review" : `Pull request #${card.pr.number}`}</button>}
+      </p>
+      {waits.length > 0 && <ul className="mt-1.5 border-t pt-1">{waits.map(dep)}</ul>}
+      {card.open && errors.length + notes.length > 0 && (
+        <ul className="mt-1.5 flex flex-col gap-1 border-t pt-2 text-[12.5px] text-muted-foreground">
+          {errors.map((p) => <li key={p.code + p.message} className="[overflow-wrap:anywhere]"><span className="text-destructive">Missing:</span> {p.message}</li>)}
+          {notes.map((p) => <li key={p.code + p.message} className="[overflow-wrap:anywhere]">Note: {p.message}</li>)}
+        </ul>
+      )}
+    </section>
+  );
+}
 
 const selectCls = "h-8 w-full rounded-md border border-input bg-background px-2 text-[13px] outline-none focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring/25";
 const labelCls = "text-[12px] font-medium text-muted-foreground";
@@ -38,8 +89,12 @@ function Field({ label, htmlFor, children, hint }: { label: string; htmlFor?: st
   );
 }
 
-export function IssueDialog({ repo, target, meta, actor, onActorChange, onClose, onSaved, onNavigate, onLabelCreated, onAttach }: Props) {
+export function IssueDialog({ repo, target, meta, actor, onActorChange, onClose, onSaved, onNavigate, onLabelCreated, onAttach, card, onAsk, onReview }: Props) {
   const { number } = target;
+  // An issue that exists opens to be read; "Edit" brings the form. A new one starts as the form.
+  const [editing, setEditing] = useState(!number);
+  const snap = useSnapshot(repo, !!number);
+  const loopCard = number ? card ?? snap?.cards.find((c) => c.number === number) ?? null : null;
   const isStatus = (l: string) => l.toLowerCase().startsWith(meta.prefix.toLowerCase());
   const [issue, setIssue] = useState<Issue | null>(null);
   const [loading, setLoading] = useState(!!number);
@@ -59,6 +114,11 @@ export function IssueDialog({ repo, target, meta, actor, onActorChange, onClose,
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
 
+  const fill = (it: Issue) => {
+    setTitle(it.title); setBody(it.body); setColumn(it.column);
+    setMilestone(it.milestone ? String(it.milestone.number) : ""); setWho(it.assignees); setWhoDraft("");
+    setParent(it.parent ? String(it.parent) : ""); setLabels(it.labels.filter((l) => !isStatus(l)));
+  };
   const load = async () => {
     if (!number) return;
     try {
@@ -125,12 +185,24 @@ export function IssueDialog({ repo, target, meta, actor, onActorChange, onClose,
   const shownPeople = people.filter((p) => who.includes(p) || (wq ? p.toLowerCase().includes(wq) : people.length <= 8)).slice(0, 12);
   const comments = issue?.comment_list ?? [];
   const failed = !!number && !loading && !issue;
+  const reading = !!number && !!issue && !editing;
+  const epic = loopCard?.epic ? snap?.epics.find((e) => e.number === loopCard.epic) : null;
+  const facts = issue && reading ? [
+    loopCard?.epic ? <>Part of <button type="button" className="rounded underline-offset-2 hover:underline" onClick={() => onNavigate({ number: loopCard.epic! })}>{epic ? `${epic.title.replace(/^Epic:\s*/i, "")} (#${loopCard.epic})` : `#${loopCard.epic}`}</button></> : null,
+    loopCard?.size ? sizeWord(loopCard.size) : null, loopCard?.module || null,
+  ].filter(Boolean) : [];
+  const chosen = meta.labels.filter((l) => labels.includes(l.name));
+  const askAbout = () => {
+    if (!onAsk || !issue) return;
+    const gaps = loopCard ? [...errorsOf(loopCard), ...(loopCard.lint?.problems.filter((p) => p.level === "warn") ?? [])] : [];
+    onAsk(gaps.length && loopCard?.open ? `Issue #${number} is not ready for the delivery loop. Fix it with update_issue:\n${gaps.map((p) => `- ${p.message}`).join("\n")}` : `About issue #${number} (${issue.title}): `);
+  };
 
   return (
     <Dialog open onOpenChange={(o) => !o && onClose()}>
       <DialogContent
         className="flex max-h-[min(92dvh,860px)] flex-col gap-0 overflow-hidden p-0 sm:max-w-[min(920px,calc(100%-2rem))]"
-        onKeyDown={(e) => { if (e.key === "Enter" && (e.ctrlKey || e.metaKey) && !loading && !failed) { e.preventDefault(); void save(); } }}
+        onKeyDown={(e) => { if (e.key === "Enter" && (e.ctrlKey || e.metaKey) && !loading && !failed && !reading) { e.preventDefault(); void save(); } }}
         onOpenAutoFocus={(e) => { const t = document.getElementById("i-title"); if (t) { e.preventDefault(); t.focus(); } }}
       >
         <div className="flex min-h-12 shrink-0 flex-wrap items-center gap-x-2 gap-y-0.5 px-5 pb-1 pr-12 pt-3 text-[13px] max-md:px-4 max-md:pr-14">
@@ -155,13 +227,27 @@ export function IssueDialog({ repo, target, meta, actor, onActorChange, onClose,
           </div>
         ) : failed ? (
           <div className="p-5">
-            <p role="alert" className="rounded-lg bg-destructive/10 px-3 py-2 text-[13px] text-destructive">{error || "Could not load this issue."}</p>
+            <p role="alert" className="rounded-lg bg-destructive/10 px-3 py-2 text-[13px] text-destructive"><ErrorText error={error || "Could not load this issue."} /></p>
           </div>
         ) : (
           <form className="@container flex min-h-0 flex-1 flex-col" onSubmit={(e) => { e.preventDefault(); void save(); }}>
             <div className="scroll-thin grid min-h-0 flex-1 grid-cols-1 overflow-y-auto @2xl:grid-cols-[minmax(0,1fr)_248px]">
               {/* Main column: title, description, sub-issues, activity */}
               <div className="flex min-w-0 flex-col gap-5 px-5 pb-5 pt-1 max-md:px-4">
+                {reading && issue && (
+                  <>
+                    <div className="flex items-start gap-2 pt-1.5">
+                      <h2 className="min-w-0 flex-1 text-[19px] font-semibold leading-snug tracking-[-0.01em] [overflow-wrap:anywhere]">{issue.title}</h2>
+                      <Button type="button" variant="ghost" size="sm" className="shrink-0 text-muted-foreground" onClick={() => setEditing(true)}><PencilIcon />Edit</Button>
+                    </div>
+                    {loopCard && <Standing card={loopCard} snap={snap} onNavigate={onNavigate} onReview={onReview} />}
+                    <section aria-label="Description">
+                      {issue.body.trim() ? <Prose text={issue.body} /> : <p className="text-[13.5px] text-muted-foreground">No description yet.</p>}
+                    </section>
+                    {facts.length > 0 && <p className="-mt-1 text-[12.5px] text-muted-foreground">{facts.map((f, i) => <span key={i}>{i > 0 && " · "}{f}</span>)}</p>}
+                  </>
+                )}
+                {!reading && (<>
                 <div className="flex flex-col gap-1.5">
                   <Label htmlFor="i-title" className="sr-only">Title</Label>
                   <Input id="i-title" name="issue-title" autoComplete="off" placeholder="Issue title" value={title} onChange={(e) => setTitle(e.target.value)} required
@@ -171,6 +257,7 @@ export function IssueDialog({ repo, target, meta, actor, onActorChange, onClose,
                   <Textarea id="i-body" placeholder="Add context, steps, acceptance criteria…" value={body} onChange={(e) => setBody(e.target.value)}
                     className="scroll-thin max-h-[46dvh] min-h-48 resize-y border-input font-mono text-[13px] leading-relaxed shadow-none focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring/25 md:text-[13px]" />
                 </Field>
+                </>)}
 
                 {number && issue && (
                   <>
@@ -220,6 +307,21 @@ export function IssueDialog({ repo, target, meta, actor, onActorChange, onClose,
 
               {/* Sidebar: status and metadata */}
               <aside aria-label="Issue details" className="flex flex-col gap-4 border-t px-5 pb-5 pt-4 max-md:px-4 @2xl:border-l @2xl:border-t-0 @2xl:pt-1">
+                {reading && issue && (
+                  <dl className="flex flex-col gap-3.5 text-[13px] @2xl:pt-2">
+                    <div className="flex flex-col gap-1"><dt className={labelCls}>Column</dt><dd>{issue.column}</dd></div>
+                    <div className="flex flex-col gap-1"><dt className={labelCls}>Assignees</dt>
+                      <dd className="flex flex-col gap-1">{who.length ? who.map((p) => <span key={p} className="flex items-center gap-2"><UserAvatar login={p} size={20} className="ring-0" /><span className="min-w-0 truncate">{p}</span></span>) : <span className="text-muted-foreground">Nobody</span>}</dd></div>
+                    <div className="flex flex-col gap-1"><dt className={labelCls}>Labels</dt>
+                      <dd className="flex flex-wrap items-center gap-x-2.5 gap-y-1">
+                        {chosen.map((l) => <LabelChip key={l.name} label={l} />)}
+                        <button type="button" className={linkCls} onClick={() => setEditing(true)}><PlusIcon aria-hidden className="mr-0.5 inline size-3" />Add</button>
+                      </dd></div>
+                    {issue.milestone && <div className="flex flex-col gap-1"><dt className={labelCls}>Milestone</dt><dd>{issue.milestone.title}</dd></div>}
+                    {issue.parent ? <div className="flex flex-col gap-1"><dt className={labelCls}>Parent issue</dt><dd><button type="button" className="rounded underline-offset-2 hover:underline" onClick={() => onNavigate({ number: issue.parent! })}>#{issue.parent}</button></dd></div> : null}
+                  </dl>
+                )}
+                {!reading && (<>
                 <Field label="Column" htmlFor="i-col">
                   <select id="i-col" className={selectCls} value={column} onChange={(e) => setColumn(e.target.value)}>{meta.columns.map((c) => <option key={c}>{c}</option>)}</select>
                 </Field>
@@ -286,24 +388,31 @@ export function IssueDialog({ repo, target, meta, actor, onActorChange, onClose,
                     <Input id="i-parent" type="number" min={1} placeholder="None" value={parent} onChange={(e) => setParent(e.target.value)} className="pl-6" />
                   </div>
                 </Field>
+                </>)}
               </aside>
             </div>
 
-            {error && <p role="alert" className="mx-5 mb-2 shrink-0 rounded-lg bg-destructive/10 px-3 py-2 text-[13px] text-destructive [overflow-wrap:anywhere] max-md:mx-4">{error}</p>}
+            {error && <p role="alert" className="mx-5 mb-2 shrink-0 rounded-lg bg-destructive/10 px-3 py-2 text-[13px] text-destructive [overflow-wrap:anywhere] max-md:mx-4"><ErrorText error={error} /></p>}
             <div className="flex shrink-0 flex-wrap items-center gap-2 border-t px-5 py-3 max-md:px-4">
               {number && issue && (
                 <Button type="button" variant="ghost" disabled={busy} onClick={setState}>
                   {issue.state === "open" ? <><CircleCheckIcon />Close issue</> : <><CircleDotIcon />Reopen issue</>}
                 </Button>
               )}
+              {reading ? (
+                <div className="ml-auto flex items-center gap-2">
+                  {onAsk && <Button type="button" variant="outline" onClick={askAbout}><MessageSquareIcon />Ask the planner about this</Button>}
+                </div>
+              ) : (
               <div className="ml-auto flex items-center gap-2">
-                <Button type="button" variant="ghost" onClick={onClose}>Cancel</Button>
+                <Button type="button" variant="ghost" onClick={() => { if (number && issue) { fill(issue); setError(""); setEditing(false); } else onClose(); }}>Cancel</Button>
                 <Button type="submit" disabled={busy} aria-keyshortcuts="Control+Enter">
                   {busy && <Loader2Icon className="animate-spin" />}
                   {number ? "Save changes" : "Create issue"}
                   <span aria-hidden className="hidden font-mono text-[11px] font-normal opacity-60 sm:inline">{isMac ? "⌘" : "Ctrl"} ↵</span>
                 </Button>
               </div>
+              )}
             </div>
           </form>
         )}

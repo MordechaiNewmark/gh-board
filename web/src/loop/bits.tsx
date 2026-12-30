@@ -2,6 +2,7 @@ import type { ReactNode } from "react";
 import { BanIcon, CheckIcon, CircleDashedIcon, CircleHelpIcon, HistoryIcon, LoaderIcon, XIcon } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
+import { ErrorText } from "@/components/toasts";
 import { cn } from "@/lib/utils";
 import type { Ci, CriterionStatus, LoopStateId } from "@/lib/loop";
 
@@ -11,8 +12,8 @@ export const STATE_DOT: Record<LoopStateId, string> = {
   "changes-requested": "bg-orange-500", approved: "bg-teal-500", "needs-human": "bg-destructive", done: "bg-done",
 };
 export const STATE_TITLE: Record<LoopStateId, string> = {
-  blocked: "Blocked", ready: "Ready", claimed: "Claimed", "in-review": "In review", "changes-requested": "Changes requested",
-  approved: "Approved", "needs-human": "Needs human", done: "Done",
+  blocked: "Blocked", ready: "Ready", claimed: "Being built", "in-review": "In review", "changes-requested": "Agent is fixing it",
+  approved: "Ready to merge", "needs-human": "Needs you", done: "Done",
 };
 
 /* Plain facts are grey text. Only what needs attention (warn, bad) gets a tint. */
@@ -27,10 +28,10 @@ export const tone = {
 };
 
 export function CiChip({ ci, className }: { ci: Ci; className?: string }) {
-  if (ci === "none") return <span className={cn(chip, tone.neutral, className)} title="No CI checks reported for this commit"><CircleDashedIcon aria-hidden className="size-3" />no CI</span>;
-  if (ci === "pending") return <span className={cn(chip, tone.info, className)} title="Checks are running"><LoaderIcon aria-hidden className="size-3 animate-spin motion-reduce:animate-none" />CI</span>;
-  if (ci === "failure") return <span className={cn(chip, tone.bad, className)} title="A check is failing"><XIcon aria-hidden className="size-3" />CI</span>;
-  return <span className={cn(chip, tone.good, className)} title="All checks passed"><CheckIcon aria-hidden className="size-3" />CI</span>;
+  if (ci === "none") return <span className={cn(chip, tone.neutral, className)} title="No automatic checks reported on GitHub for this commit"><CircleDashedIcon aria-hidden className="size-3" />no checks</span>;
+  if (ci === "pending") return <span className={cn(chip, tone.info, className)} title="Checks are running"><LoaderIcon aria-hidden className="size-3 animate-spin motion-reduce:animate-none" />checks running</span>;
+  if (ci === "failure") return <span className={cn(chip, tone.bad, className)} title="A check is failing"><XIcon aria-hidden className="size-3" />checks failing</span>;
+  return <span className={cn(chip, tone.good, className)} title="All checks passed"><CheckIcon aria-hidden className="size-3" />checks passed</span>;
 }
 
 export function StatusMark({ status, className }: { status: CriterionStatus; className?: string }) {
@@ -64,7 +65,7 @@ export function ConfirmDialog({ open, title, description, children, confirmLabel
           {description && <DialogDescription className="mt-1.5 [overflow-wrap:anywhere]">{description}</DialogDescription>}
         </div>
         {children && <div className="flex flex-col gap-3 px-5 py-3 text-[13px]">{children}</div>}
-        {error && <p role="alert" className="mx-5 mb-1 rounded-lg bg-destructive/10 px-3 py-2 text-[13px] text-destructive [overflow-wrap:anywhere]">{error}</p>}
+        {error && <p role="alert" className="mx-5 mb-1 rounded-lg bg-destructive/10 px-3 py-2 text-[13px] text-destructive [overflow-wrap:anywhere]"><ErrorText error={error} /></p>}
         <div className="flex justify-end gap-2 px-5 pb-5 pt-3 max-md:mt-auto">
           <Button variant="ghost" disabled={busy} onClick={onClose}>Cancel</Button>
           <Button disabled={disabled || busy} onClick={onConfirm} className={danger ? "bg-destructive text-white hover:bg-destructive/90" : undefined}>

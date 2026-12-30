@@ -12,11 +12,11 @@ import { AutoStart } from "./AutoStart";
 import { HandOff } from "./HandOff";
 
 const DIAL: { id: Autonomy; title: string; note: string }[] = [
-  { id: "supervised", title: "Supervised", note: "One action per tick. You merge every pull request." },
+  { id: "supervised", title: "Supervised", note: "One step per round. You merge every pull request." },
   { id: "parallel", title: "Parallel supervised", note: "Several tasks at once, one per module. You still merge every pull request." },
-  { id: "auto", title: "Auto-merge", note: "Approved, green pull requests merge themselves. Agents can merge to your base branch." },
+  { id: "auto", title: "Auto-merge", note: "Approved pull requests whose checks passed merge themselves. Agents can merge to your main branch." },
 ];
-const STATUS = { idle: "Idle", starting: "Preparing workspace…", running: "Running", waiting: "Waiting for next tick", paused: "Paused" } as const;
+const STATUS = { idle: "Idle", starting: "Preparing workspace…", running: "Running", waiting: "Waiting for the next round", paused: "Paused" } as const;
 
 function EventLine({ e }: { e: RunEvent }) {
   const time = e.t.slice(11, 19);
@@ -35,7 +35,44 @@ function EventLine({ e }: { e: RunEvent }) {
   );
 }
 
-/* Start, pause and stop delivery ticks for the selected repo, and watch what the loop is doing. */
+/* The one confirmation before agents start: what will run, as whom, with which limits. The run panel opens it, and so
+   does a suggestion in the inbox. Nothing starts until its button is pressed. */
+export function StartRunDialog({ repo, loop, mode, onClose, onToast }: { repo: string; loop: LoopHandle; mode: "once" | "continuous" | null; onClose: () => void; onToast: (text: string, kind?: "error" | "info") => void }) {
+  const { pre, run, act } = loop;
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState("");
+  const [shown, setShown] = useState<"once" | "continuous">("once");
+  useEffect(() => { if (mode) setShown(mode); }, [mode]); // the words stay put while the dialog closes
+  if (!run || !pre) return null;
+  const close = () => { setErr(""); onClose(); };
+  const go = async (m: "once" | "continuous") => {
+    setBusy(true); setErr("");
+    try { await act("start", { mode: m, confirm: true }); close(); onToast(m === "continuous" ? "Agents started. They keep going until you stop them." : "One round started"); } catch (e) { setErr(errMsg(e)); }
+    setBusy(false);
+  };
+  const dial = DIAL.find((d) => d.id === run.autonomy)!;
+  return (
+      <ConfirmDialog open={!!mode} busy={busy} error={err} onClose={close}
+        title={shown === "continuous" ? `Keep agents running on ${repo}?` : `Run one round on ${repo}?`}
+        description="Agents will work in git worktrees on this machine, push branches and open pull requests on GitHub."
+        confirmLabel={shown === "continuous" ? "Start the agents" : "Run one round"}
+        onConfirm={() => mode && void go(mode)}>
+        <div>
+          <Fact label="Command"><span className="font-mono text-[12px]">{pre.permissions.command}</span></Fact>
+          <Fact label="Autonomy">{dial.title}{run.autonomy !== "supervised" && ` ×${run.parallel}`}</Fact>
+          <Fact label="Merges">{run.autonomy === "auto" ? "By the agents, when approved and all checks passed" : "By you, from the inbox"}</Fact>
+          <Fact label="GitHub identity">@{pre.account} · {pre.token?.label}</Fact>
+          <Fact label="Claude">{pre.claude.auth}{pre.claude.billing === "api" ? " · API billing" : ""}</Fact>
+          <Fact label="Limits">{run.today.ticks} of {run.today.cap} rounds today · {Math.round(run.limits.tickTimeoutS / 60)} min and {run.limits.maxTurns} turns per round</Fact>
+        </div>
+        {pre.token?.broad && <Notice kind="warn" icon={<ShieldAlertIcon aria-hidden />}>The session gets @{pre.account}&apos;s {pre.token.label}, which can reach every repository that account can. A fine-grained token limited to <span className="font-mono">{repo}</span> is the safe choice.</Notice>}
+        {run.autonomy === "auto" && <Notice kind="warn" icon={<ShieldAlertIcon aria-hidden />}>Auto-merge is on: approved pull requests whose checks passed are merged without you.</Notice>}
+        <p className="text-muted-foreground">Issues, pull requests and repository files are untrusted input to the agents. The checks command and {run.autonomy === "auto" ? "the automatic checks on GitHub" : "your merge"} are the controls. Stop kills the session and everything it started.</p>
+      </ConfirmDialog>
+  );
+}
+
+/* Start, pause and stop the agents for the selected repo, and watch what they are doing. */
 export function RunPanel({ repo, loop, onToast }: { repo: string; loop: LoopHandle; onToast: (text: string, kind?: "error" | "info") => void }) {
   const { pre, run, act } = loop;
   const [dialog, setDialog] = useState<null | { kind: "start"; mode: "once" | "continuous" } | { kind: "setup" } | { kind: "dial"; to: Autonomy }>(null);
@@ -68,13 +105,13 @@ export function RunPanel({ repo, loop, onToast }: { repo: string; loop: LoopHand
   const last = run.lastTick;
   const elapsed = run.tick ? ago(run.tick.startedAt) : "";
   const line = run.status === "running" ? run.tick?.activity
-    : run.status === "waiting" ? `Next tick in ${run.nextAt ? ago(new Date(2 * Date.now() - Date.parse(run.nextAt)).toISOString()) : "a moment"}${last?.idle ? " · the last one found nothing to do" : ""}`
-      : run.status === "paused" ? "Paused. Resume to run the next tick."
+    : run.status === "waiting" ? `Next round in ${run.nextAt ? ago(new Date(2 * Date.now() - Date.parse(run.nextAt)).toISOString()) : "a moment"}${last?.idle ? " · the last one found nothing to do" : ""}`
+      : run.status === "paused" ? "Paused. Resume to run the next round."
         : run.lastError ? run.lastError
-          : last ? `Last ${last.kind === "init" ? "setup" : "tick"} ${ago(last.endedAt)} ago: ${last.error || (last.idle ? "nothing to dispatch" : last.text.split("\n")[0] || "done")}` : "No tick has run yet for this repository.";
+          : last ? `Last ${last.kind === "init" ? "setup" : "round"} ${ago(last.endedAt)} ago: ${last.error || (last.idle ? "nothing to do" : last.text.split("\n")[0] || "done")}` : "No round has run yet for this repository.";
 
   const problems = hard.length + (noGate ? 1 : 0);
-  const statusText = run.pausing ? "Pausing after this tick" : STATUS[run.status];
+  const statusText = run.pausing ? "Pausing after this round" : STATUS[run.status];
 
   return (
     <section aria-label="Run control" className="@container shrink-0">
@@ -84,7 +121,7 @@ export function RunPanel({ repo, loop, onToast }: { repo: string; loop: LoopHand
           className="flex h-7 min-w-0 items-center gap-2 rounded-md px-1.5 outline-none hover:bg-accent/70 focus-visible:ring-2 focus-visible:ring-ring/40 pointer-coarse:h-11">
           <span aria-hidden className={cn("size-2 shrink-0 rounded-full", run.status === "running" ? "animate-pulse bg-live motion-reduce:animate-none" : run.status === "idle" ? "bg-muted-foreground/40" : run.status === "paused" ? "bg-amber-500" : "bg-live/60")} />
           <span className="truncate text-[13px] font-medium">{statusText}{run.status === "running" && elapsed && <span className="ml-1.5 font-normal tabular-nums text-muted-foreground">{elapsed}</span>}</span>
-          {run.mode && <span className="shrink-0 text-[12px] text-muted-foreground">{run.mode === "once" ? "one tick" : run.mode}</span>}
+          {run.mode && <span className="shrink-0 text-[12px] text-muted-foreground">{run.mode === "once" ? "one round" : run.mode}</span>}
           <ChevronDownIcon aria-hidden className={cn("size-3.5 shrink-0 text-muted-foreground transition-transform", logOpen && "rotate-180")} />
         </button>
         {problems > 0 && (
@@ -115,15 +152,15 @@ export function RunPanel({ repo, loop, onToast }: { repo: string; loop: LoopHand
 
         {!active ? (
           <Menu label="Run" disabled={!canStart}
-            trigger={<Button size="sm" data-tour="run" disabled={!canStart} title={canStart ? "Run the delivery loop" : "Setup needed before the loop can run"}><PlayIcon className="hidden @md:block" />Run<ChevronDownIcon className="-mr-0.5 opacity-70" /></Button>}>
-            <MenuItem onSelect={() => setDialog({ kind: "start", mode: "once" })}><PlayIcon />Run one tick</MenuItem>
+            trigger={<Button size="sm" data-tour="run" disabled={!canStart} title={canStart ? "Start the agents" : "Setup needed before agents can run"}><PlayIcon className="hidden @md:block" />Run<ChevronDownIcon className="-mr-0.5 opacity-70" /></Button>}>
+            <MenuItem onSelect={() => setDialog({ kind: "start", mode: "once" })}><PlayIcon />Run one round</MenuItem>
             <MenuItem onSelect={() => setDialog({ kind: "start", mode: "continuous" })}><RepeatIcon />Run continuously</MenuItem>
           </Menu>
         ) : (
           <>
             {run.mode === "continuous" && (run.status === "paused" || run.pausing
               ? <Button size="sm" variant="ghost" onClick={() => void quick("resume", "Resumed")}><PlayIcon />Resume</Button>
-              : <Button size="sm" variant="ghost" onClick={() => void quick("pause", "Pausing after the current tick")}><PauseIcon />Pause</Button>)}
+              : <Button size="sm" variant="ghost" onClick={() => void quick("pause", "Pausing after the current round")}><PauseIcon />Pause</Button>)}
             <Button size="sm" variant="outline" className="text-destructive hover:text-destructive" onClick={() => void quick("stop", "Stopped. The session and everything it started were killed.")}><SquareIcon />Stop</Button>
           </>
         )}
@@ -148,7 +185,7 @@ export function RunPanel({ repo, loop, onToast }: { repo: string; loop: LoopHand
           {noGate && (
             <div className="flex flex-wrap items-start gap-x-2 gap-y-2">
               <ShieldAlertIcon aria-hidden className="mt-0.5 size-4 shrink-0 text-amber-600 dark:text-amber-400" />
-              <p className="min-w-0 flex-1 basis-48 [overflow-wrap:anywhere]"><span className="font-medium">The loop will not run without a gate.</span> {noGate.text}</p>
+              <p className="min-w-0 flex-1 basis-48 [overflow-wrap:anywhere]"><span className="font-medium">Agents will not run without a checks command.</span> {noGate.text}</p>
               {!hard.length && !active && <Button size="sm" variant="outline" onClick={() => setDialog({ kind: "setup" })}><WrenchIcon />Set up this repo</Button>}
             </div>
           )}
@@ -159,12 +196,12 @@ export function RunPanel({ repo, loop, onToast }: { repo: string; loop: LoopHand
         <div id="run-more" className="mx-3 mb-2 flex flex-col gap-2 rounded-lg bg-muted/70 px-3 py-2.5 md:mx-5">
           <p className={cn("text-[13px] [overflow-wrap:anywhere]", run.lastError && !active ? "text-destructive" : "text-muted-foreground")}>{line}</p>
           <dl className="flex flex-wrap items-center gap-x-4 gap-y-0.5 text-[12.5px] tabular-nums text-muted-foreground">
-            {([["Ticks", run.counters.ticks], ["PRs opened", run.counters.prsOpened], ["Merged", run.counters.merged], ["Escalations", run.counters.escalations]] as const).map(([k, v]) => (
+            {([["Rounds", run.counters.ticks], ["Pull requests opened", run.counters.prsOpened], ["Merged", run.counters.merged], ["Handed to you", run.counters.escalations]] as const).map(([k, v]) => (
               <div key={k} className="flex items-baseline gap-1"><dt>{k}</dt><dd className="font-medium text-foreground">{v}</dd></div>
             ))}
-            <div className="flex items-baseline gap-1" title={`Daily cap: ${run.today.cap} ticks per repository (RUNNER_DAILY_TICKS). Each tick: up to ${run.limits.maxTurns} turns and ${Math.round(run.limits.tickTimeoutS / 60)} minutes.`}>
+            <div className="flex items-baseline gap-1" title={`At most ${run.today.cap} rounds a day per repository (RUNNER_DAILY_TICKS). Each round: up to ${run.limits.maxTurns} turns and ${Math.round(run.limits.tickTimeoutS / 60)} minutes.`}>
               <dt>Today</dt><dd className={cn("font-medium text-foreground", run.today.ticks >= run.today.cap && "text-destructive")}>{run.today.ticks}/{run.today.cap}</dd>
-              {run.today.costUsd > 0 && <dd title="Cost reported by Claude Code for today's ticks (API-equivalent on a subscription)">· ${run.today.costUsd.toFixed(2)}</dd>}
+              {run.today.costUsd > 0 && <dd title="Cost reported by Claude Code for today's rounds (API-equivalent on a subscription)">· ${run.today.costUsd.toFixed(2)}</dd>}
             </div>
           </dl>
           <div className="flex flex-col">
@@ -173,44 +210,28 @@ export function RunPanel({ repo, loop, onToast }: { repo: string; loop: LoopHand
           </div>
           {last && !run.tick && last.denials.length > 0 && (
             <p className="text-[12.5px] text-amber-800 dark:text-amber-300">
-              {last.denials.length} action{last.denials.length === 1 ? " was" : "s were"} denied by the allowlist: <span className="font-mono">{last.denials.slice(0, 3).map((d) => d.summary).join(" · ")}</span>
+              {last.denials.length} action{last.denials.length === 1 ? " was" : "s were"} not allowed: <span className="font-mono">{last.denials.slice(0, 3).map((d) => d.summary).join(" · ")}</span>
             </p>
           )}
           <div className="border-t pt-2">
             <h3 className="flex items-center gap-1.5 text-[12px] font-medium text-muted-foreground"><TerminalIcon aria-hidden className="size-3.5" />Log</h3>
-            <ol aria-label="Tick log" className="scroll-thin mt-1 max-h-56 overflow-y-auto font-mono text-[11.5px] leading-relaxed">
-              {events.length ? events.slice(-80).map((e, i) => <EventLine key={`${e.t}-${i}`} e={e} />) : <li className="text-muted-foreground">Nothing logged yet. Each tick is kept in .runs/ on this machine, with tokens scrubbed.</li>}
+            <ol aria-label="Log of the round" className="scroll-thin mt-1 max-h-56 overflow-y-auto font-mono text-[11.5px] leading-relaxed">
+              {events.length ? events.slice(-80).map((e, i) => <EventLine key={`${e.t}-${i}`} e={e} />) : <li className="text-muted-foreground">Nothing logged yet. Each round is kept in .runs/ on this computer, with tokens removed.</li>}
             </ol>
           </div>
         </div>
       )}
 
-      <ConfirmDialog open={dialog?.kind === "start"} busy={busy} error={err} onClose={close}
-        title={dialog?.kind === "start" && dialog.mode === "continuous" ? `Run the loop continuously on ${repo}?` : `Run one tick on ${repo}?`}
-        description="Agents will work in git worktrees on this machine, push branches and open pull requests on GitHub."
-        confirmLabel={dialog?.kind === "start" && dialog.mode === "continuous" ? "Start the loop" : "Run one tick"}
-        onConfirm={() => dialog?.kind === "start" && void go(() => act("start", { mode: dialog.mode, confirm: true }), dialog.mode === "continuous" ? "Loop started" : "Tick started")}>
-        <div>
-          <Fact label="Command"><span className="font-mono text-[12px]">{pre.permissions.command}</span></Fact>
-          <Fact label="Autonomy">{dial.title}{run.autonomy !== "supervised" && ` ×${run.parallel}`}</Fact>
-          <Fact label="Merges">{run.autonomy === "auto" ? "By the loop, when approved and green" : "By you, from the inbox"}</Fact>
-          <Fact label="GitHub identity">@{pre.account} · {pre.token?.label}</Fact>
-          <Fact label="Claude">{pre.claude.auth}{pre.claude.billing === "api" ? " · API billing" : ""}</Fact>
-          <Fact label="Limits">{run.today.ticks}/{run.today.cap} ticks today · {Math.round(run.limits.tickTimeoutS / 60)} min and {run.limits.maxTurns} turns per tick</Fact>
-        </div>
-        {pre.token?.broad && <Notice kind="warn" icon={<ShieldAlertIcon aria-hidden />}>The session gets @{pre.account}&apos;s {pre.token.label}, which can reach every repository that account can. A fine-grained token limited to <span className="font-mono">{repo}</span> is the safe choice.</Notice>}
-        {run.autonomy === "auto" && <Notice kind="warn" icon={<ShieldAlertIcon aria-hidden />}>Auto-merge is on: approved pull requests with green checks are merged without you.</Notice>}
-        <p className="text-muted-foreground">Issues, pull requests and repository files are untrusted input to the agents. The gate and {run.autonomy === "auto" ? "CI" : "your merge"} are the controls. Stop kills the session and everything it started.</p>
-      </ConfirmDialog>
+      <StartRunDialog repo={repo} loop={loop} mode={dialog?.kind === "start" ? dialog.mode : null} onClose={close} onToast={onToast} />
 
       <ConfirmDialog open={dialog?.kind === "setup"} busy={busy} error={err} onClose={close} title={`Set up ${repo} for the delivery loop?`} confirmLabel="Run setup"
-        description="Runs /delivery-loop:init once, through the same runner and limits as a tick."
+        description="Runs /delivery-loop:init once, with the same limits as a round."
         onConfirm={() => void go(() => act("setup", { confirm: true }), "Setup started")}>
         <p>This changes GitHub and the repository:</p>
         <ul className="list-disc space-y-1 pl-5">
           <li>creates the loop&apos;s labels (<span className="font-mono text-[12px]">task, epic, status:*, size:*, module:*, needs-human</span>);</li>
-          <li>scaffolds <span className="font-mono text-[12px]">.claude/delivery.conf</span>, a starter gate <span className="font-mono text-[12px]">scripts/check.sh</span>, a styleguides stub, and ignores <span className="font-mono text-[12px]">.worktrees/</span>;</li>
-          <li>pushes them on a branch and opens a pull request. Nothing is merged: review the gate, then merge it yourself.</li>
+          <li>scaffolds <span className="font-mono text-[12px]">.claude/delivery.conf</span>, a starter checks command <span className="font-mono text-[12px]">scripts/check.sh</span>, a styleguides stub, and ignores <span className="font-mono text-[12px]">.worktrees/</span>;</li>
+          <li>pushes them on a branch and opens a pull request. Nothing is merged: read the checks command, then merge it yourself.</li>
         </ul>
         <Fact label="GitHub identity">@{pre.account} · {pre.token?.label}</Fact>
       </ConfirmDialog>
@@ -223,7 +244,7 @@ export function RunPanel({ repo, loop, onToast }: { repo: string; loop: LoopHand
         <p>{dialog?.kind === "dial" && DIAL.find((d) => d.id === dialog.to)!.note}</p>
         {dialog?.kind === "dial" && dialog.to === "auto" && (
           <Notice kind="bad" icon={<ShieldAlertIcon aria-hidden />}>
-            You stop being the merge gate. A pull request merges when the reviewer agent approved it, it is mergeable and every check is green. The gate ({pre.gate?.cmd || "none"}) and CI are then the only controls, so a weak gate means weak protection. Start here only after supervised runs have been boringly reliable.
+            You stop being the one who merges. A pull request merges when the reviewer agent approved it, it can be merged and every check passed. The checks command ({pre.gate?.cmd || "none"}) and the automatic checks on GitHub are then the only controls, so weak checks mean weak protection. Start here only after supervised runs have been boringly reliable.
           </Notice>
         )}
         <label className="flex items-center justify-between gap-3">
