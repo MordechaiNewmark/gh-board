@@ -35,6 +35,7 @@ import { createNotifier } from './notify.mjs';
 import { createTriggers } from './triggers.mjs';
 import { RUNNABLE_SKILLS } from './runner/command.mjs';
 import { createLoopApi } from './loop/github.mjs';
+import { createInbox, filePrefs, vaultPrefs, pickRepos, pinRepo, dismiss as dismissSuggestion } from './loop/inbox.mjs';
 import { lintIssue } from './loop/lint.mjs';
 import { planBacklog, finalBody, finalLabels, epicBodyWithTasks, isEpicDraft, lintDrafts } from './loop/backlog.mjs';
 import { plannerPrompt } from './loop/planner-prompt.mjs';
@@ -431,6 +432,24 @@ function chatStore() {
   return (ownerChats ||= fileConversations(join(DATA_DIR, '.conversations')));
 }
 const chatOwner = () => String(currentMember()?.id || 'owner');
+
+/* ---- the inbox across repositories (loop/inbox.mjs): each person's own, read with their own GitHub token ---- */
+const inbox = createInbox();
+let ownerInboxPrefs = null;
+function inboxPrefs() {
+  const m = currentMember();
+  if (HOSTED) return vaultPrefs(vault, m?.id);
+  if (m) return (m.inboxPrefs ||= filePrefs(join(m.dir, '.inbox.json')));
+  return (ownerInboxPrefs ||= filePrefs(join(DATA_DIR, '.inbox.json')));
+}
+// A run is offered only where one can be started: by the owner, on their own computer, with nothing running there.
+const canRunLoop = (repo) => { if (currentMember() || READ_ONLY || HOSTED) return false; try { return runner.status(repo).status === 'idle'; } catch { return false; } };
+async function inboxFor(u) {
+  const prefs = await inboxPrefs().get();
+  const current = q(u, 'repo') ? checkRepo(q(u, 'repo')) : '';
+  const repos = q(u, 'only') ? pickRepos({ current }) : pickRepos({ pins: prefs.pins, current, recent: (await conversations.list(chatStore()).catch(() => [])).map((c) => c.repo) });
+  return inbox.gather(chatOwner(), repos, { snapshot: (repo, o) => loopApi.snapshot(repo, o), canRun: canRunLoop, fresh: !!q(u, 'fresh'), prefs });
+}
 // The replies being written for each member right now, so they can be stopped when the person is removed, blocked or deletes their account.
 const liveChats = new Map(); // member id -> Set<AbortController>
 
@@ -1141,6 +1160,9 @@ const routes = {
   'POST /api/loop/pr/close': (u, b) => loopApi.close(checkRepo(b.repo), { number: Number(b.number), confirm: b.confirm, reason: b.reason }),
   'POST /api/loop/lint': async (u, b) => lintDrafts(Array.isArray(b.drafts) ? b.drafts : [], await loopApi.known(checkRepo(b.repo)).catch(() => ({}))),
   'GET /api/readiness': (u) => runner.readiness(checkRepo(q(u, 'repo'))),
+  'GET /api/inbox': (u) => inboxFor(u),
+  'POST /api/inbox/pin': async (u, b) => { const store = inboxPrefs(); const next = pinRepo(await store.get(), checkRepo(b.repo), b.pinned !== false); await store.put(next); return { pins: next.pins }; },
+  'POST /api/inbox/dismiss': async (u, b) => { const store = inboxPrefs(); await store.put(dismissSuggestion(await store.get(), String(b.id || ''))); return { ok: true }; },
   // Model policy panel: current per-role models from delivery.conf, the recommended preset and the exact diff. Read-only.
   'GET /api/models/policy': (u) => policyFor(checkRepo(q(u, 'repo'))),
   // Per-repo choice of preset, tier models and sensitive modules. Stored locally (.runner.json); changes nothing on GitHub.
@@ -1271,8 +1293,10 @@ async function forgetData(id) {
   if (!isMemberId(id)) throw new Error('That is not one of the people added here.');
   for (const a of liveChats.get(id) || []) a.abort(); // a reply still being written stops here
   await conversations.forget(id);
+  inbox.forget(id);
   if (vault) {
     await vault.forget(id);
+    await vaultPrefs(vault, id).clear();
     await vaultConversations(vault, id).clear();
     await relay.unpair(id);
   }
