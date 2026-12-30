@@ -777,6 +777,10 @@ token; removal revokes the token; blocking and "Delete my account" cancel the pe
 stays *installed* on the person's GitHub account until they remove it there (the board keeps no app private key, so it
 cannot uninstall): the privacy page says so and links to github.com/settings/installations.
 
+**The delivery loop** (owner, on your own computer) hands a token to an agent for a whole run. An app token lasts
+at most eight hours and stops early if it is renewed meanwhile, so keep a saved token or the GitHub CLI account for
+repositories the loop works on.
+
 **Not checked against the real GitHub**: all of the above was built from GitHub's documentation and tested against
 local stand-ins. Before telling people, the owner should run the script once, sign in, choose one repository, and
 confirm the list, a comment, and "Add or remove repositories".

@@ -118,8 +118,8 @@ test('a server that still holds the old token after another renewed it takes the
   await accA.addApp(got.user, got.grant);
   await accB.restore(accA.snapshot());
   assert.equal((await accB.listRepos()).length, 1); // b has the token in memory
-  clock += 8 * HOUR;
-  await accA.listRepos(); // a renews
+  const renewed = await a.cells('x').current(5, { used: got.token }); // a renews, a moment later: b still trusts what it holds
+  assert.ok(renewed !== got.token && !gh.alive(got.token));
   const before = { ...gh.calls };
   const issues = await (await accB.forRepo('erin/notes')).gh('/repos/erin/notes/issues');
   assert.equal(issues[0].title, 'first in erin/notes');
