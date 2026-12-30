@@ -21,7 +21,7 @@ import { say } from './passwords.mjs';
 
 const MAX_PEOPLE = 500;
 const MAX_BLOCKED = 2000;
-export const MAX_MEMBERS = 200;
+export const MAX_MEMBERS = 20; // fits a small free database with the default storage for each member; raise it with MAX_MEMBERS
 export const FULL = 'This board is full, so it is not taking new people right now. Try again another day, or ask the owner of this board to add you.';
 const SIGNUP = 'signup'; // the field of the door that holds the owner's choice; every other field is a blocked person's id
 
@@ -150,8 +150,10 @@ export function createGithubUsers({ store, seal = JSON.stringify, open = (v) => 
       if (!(await store.putNew(field, seal({ t: 'github', id: user.id, login: user.login, avatar, addedAt, by: 'self' })))) {
         const [v] = await store.fields([field]);
         const have = person(v, field);
-        if (!have) throw new Error('The list of people could not be read. Try again.');
-        return { person: have, joined: false };
+        if (have) return { person: have, joined: false };
+        // Their entry was there a moment ago and is not now: another sign-in of theirs, at the same moment, went over the cap and stepped back.
+        if (v) throw new Error('The list of people could not be read. Try again.'); // there, and not readable: not theirs to replace
+        return { full: true };
       }
       // Counted again after writing: of several people arriving at the last places together, those past the end step back.
       if ((await store.size()) > cap) { await store.drop([field]); return { full: true }; }

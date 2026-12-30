@@ -162,7 +162,7 @@ const contactLine = (v) => {
  * @param {{ hosted: boolean, contact?: string, idleHours: number, maxDays: number, chats: number, storageMb: number,
  *   chatKb: number, sweepMinutes: number, signInMinutes: number, github: boolean }} o
  */
-export function privacy(res, { hosted, contact = '', idleHours, maxDays, chats, storageMb, chatKb, sweepMinutes, signInMinutes, github, others = false }) {
+export function privacy(res, { hosted, contact = '', idleHours, maxDays, chats, storageMb, chatKb, sweepMinutes, signInMinutes, github, others = false, computerDays = 90 }) {
   const who = contactLine(contact);
   page(res, 200, 'gh-board: what this board stores', `<h1>What this board stores</h1>
 <p class="lead">This board is run by one person, its owner. This page says what it keeps about you when you sign in, who can reach it, and how you delete it. It is about people who are not the owner.</p>
@@ -173,8 +173,8 @@ export function privacy(res, { hosted, contact = '', idleHours, maxDays, chats, 
 <li>Your GitHub access: the token GitHub gives the board when you sign in with GitHub, and the token of any other GitHub account you connect. With it the board acts on your repositories as you.</li>
 <li>The AI keys you add (Anthropic, OpenAI, Google Gemini) and the models you choose.</li>
 <li>Your chats: what you wrote, the answers, the changes the assistant proposed, the names of files you attached, and which repository each chat is about.</li>
-${hosted ? '<li>If you connect your computer: its name, the folder and the list of repositories it reports, and the key it proves itself with. What the board asks your computer to do, and its answers, wait there for a few minutes at most.</li>\n' : ''}<li>Your sign-in: one record for each browser you are signed in on, with your account number and username and the times it was made and last used.</li>
-<li>Counts: how many requests and chat messages you sent in the current minute and hour.${github ? ` When someone signs in with GitHub, the board also counts sign-ins from that network address for ${signInMinutes} minutes. It keeps a one-way code made from the address, not the address.` : ''}</li>
+${hosted ? '<li>If you connect your computer: its name, the folder and the list of repositories it reports, and the key it proves itself with. They are kept until you disconnect the computer or delete your account, or until ${computerDays} days after the computer last asked the board for work. What the board asks your computer to do, and its answers, wait there for a few minutes at most.</li>\n' : ''}<li>Your sign-in: one record for each browser you are signed in on, with your account number and username and the times it was made and last used.</li>
+<li>Counts: how many requests and chat messages you sent in the current minute and hour${hosted ? ', and how often your connected computer asked' : ''}.${github ? ` When someone signs in with GitHub, the board also counts sign-ins from that network address for ${signInMinutes} minutes. It keeps a one-way code made from the address, not the address.` : ''}</li>
 </ul>
 <p>Files you attach to a chat, and files the assistant makes for you to download, are held in the server's memory and are not saved with the chat: a download for one hour, an attachment until newer chats push it out or the server stops.</p>
 <p>Your repositories, issues and code stay on GitHub. The board reads them when you look at them and does not keep a copy.</p>

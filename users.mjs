@@ -164,7 +164,7 @@ export function createUsers({ env = process.env, dataDir, apiBase, readOnly = fa
     // Not while a reply of theirs is running in it.
     if (hosted && !busy(user.id)) rmSync(dir, { recursive: true, force: true, maxRetries: 3, retryDelay: 50 });
     mkdirSync(dir, { recursive: true, mode: 0o700 });
-    const accounts = createAccounts({ dir, apiBase, readOnly, envToken: '', cliToken: () => '' });
+    const accounts = createAccounts({ dir, apiBase, readOnly, envToken: '', cliToken: () => '', maxOverrides: 200 });
     const runner = memberRunner(accounts);
     m = {
       id: user.id, login: user.login, dir, accounts, runner,

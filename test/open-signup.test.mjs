@@ -21,7 +21,7 @@ let bob, dave, erin;
 const about = (id) => [...db.raw().keys()].filter((k) => new RegExp(`:${id}(:|$)`).test(k) && !/^gh-board:(epoch|rl|session):/.test(k)).sort();
 
 test('closed unless the owner opens it: unset means only people the owner adds', async () => {
-  assert.deepEqual((await view()).signup, { mode: 'invited', source: 'default', default: 'invited', cap: 3, pinned: true });
+  assert.deepEqual((await view()).signup, { mode: 'invited', source: 'default', default: 'invited', cap: 3, storageMb: 5, pinned: true });
   const page = await send('/');
   assert.equal(page.status, 401);
   assert.ok(!/Anyone with a GitHub account/.test(page.text));
@@ -262,6 +262,27 @@ test('/privacy is public, has no script, does not name the owner, and says what 
   assert.match(p.headers['content-type'], /text\/html/);
   assert.ok(!/<script/i.test(p.text));
   assert.ok(!/alice/i.test(p.text));
-  for (const text of ['What this board stores', 'Delete my account', 'your newest 300 chats', 'at most 25 MB', 'after 12 hours without use', 'encrypted before they are written', 'github.com/settings/applications', 'href="mailto:privacy@example.com"', 'counts sign-ins from that network address for 15 minutes']) assert.ok(p.text.includes(text), text);
+  for (const text of ['What this board stores', 'Delete my account', 'your newest 300 chats', 'at most 5 MB', 'after 12 hours without use', 'encrypted before they are written', 'github.com/settings/applications', 'href="mailto:privacy@example.com"', 'counts sign-ins from that network address for 15 minutes']) assert.ok(p.text.includes(text), text);
   assert.equal((await send('/privacy', { cookie: bob })).status, 200);
+});
+
+test('a race for the last places, the same people signing in twice at once: each is in or is told the board is full, never that they were not added or that the list could not be read', async () => {
+  for (const id of [2, 3, 4, 5]) { await send('/api/users/github/unblock', { cookie: owner, body: { id } }); await send('/api/users/github/remove', { cookie: owner, body: { id } }); }
+  assert.equal((await send('/api/users/github/signup', { cookie: owner, body: { mode: 'open' } })).status, 200);
+  assert.equal((await send('/api/users/github/add', { cookie: owner, body: { login: 'bob' } })).status, 200);
+  const said = new Set();
+  try {
+    for (let round = 0; round < 5; round++) {
+      db.slow(/gh-board:gh:users/, 5 + round * 6);
+      const got = await Promise.all(['dave', 'erin', 'carol', 'dave', 'erin', 'carol'].map((n, j) => sleep(j * round * 3).then(() => signIn(n))));
+      assert.ok(hash('gh').size <= 3, `round ${round}: ${hash('gh').size} on the list`);
+      for (const r of got) {
+        if (r.session) { assert.equal(r.status, 200); continue; }
+        said.add(`${r.status} ${r.text.includes(FULL) ? 'full' : (r.text.match(/role="alert">.*?<span>([^<]*)/s)?.[1] || r.text.slice(0, 300))}`);
+      }
+      db.slow(null);
+      for (const id of [3, 4, 5]) await send('/api/users/github/remove', { cookie: owner, body: { id } });
+    }
+  } finally { db.slow(null); }
+  assert.deepEqual([...said], ['403 full']);
 });

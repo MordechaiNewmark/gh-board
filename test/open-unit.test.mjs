@@ -118,7 +118,7 @@ for (const [kind, store] of Object.entries(STORES)) {
   });
 }
 
-test('GITHUB_SIGNUP and MAX_MEMBERS: unset is closed and 200; anything else is closed, with a warning', () => {
+test('GITHUB_SIGNUP and MAX_MEMBERS: unset is closed and 20; anything else is closed, with a warning', () => {
   const warned = [];
   const warn = (m) => warned.push(m);
   assert.equal(signupDefault({}, warn), 'invited');
@@ -129,14 +129,14 @@ test('GITHUB_SIGNUP and MAX_MEMBERS: unset is closed and 200; anything else is c
   assert.equal(warned.length, 5);
   assert.match(warned[0], /GITHUB_SIGNUP: "yes" is not a choice/);
   assert.equal(memberCap({}, warn), MAX_MEMBERS);
-  assert.equal(MAX_MEMBERS, 200);
+  assert.equal(MAX_MEMBERS, 20);
   assert.equal(memberCap({ MAX_MEMBERS: '25' }, warn), 25);
-  for (const v of ['0', '-1', 'many', '1.5', '99999999']) assert.equal(memberCap({ MAX_MEMBERS: v }, warn), 200, v);
+  for (const v of ['0', '-1', 'many', '1.5', '99999999']) assert.equal(memberCap({ MAX_MEMBERS: v }, warn), 20, v);
   assert.equal(warned.length, 10);
 });
 
 test('limits: the defaults, and the variables that change them', () => {
-  assert.deepEqual(DEFAULTS, { requestsPerMinute: 120, chatsPerHour: 60, runningChats: 2, storageMb: 25, chatBody: 4_000_000, body: 256_000, signInsPerAddress: 20 });
+  assert.deepEqual(DEFAULTS, { requestsPerMinute: 120, chatsPerHour: 60, runningChats: 2, storageMb: 5, chatBody: 4_000_000, body: 256_000, signInsPerAddress: 20, computerCalls: 180 });
   const warned = [];
   assert.deepEqual(readLimits({}, (m) => warned.push(m)), DEFAULTS);
   const set = readLimits({ MEMBER_REQUESTS_PER_MINUTE: '30', MEMBER_CHATS_PER_HOUR: '5', MEMBER_RUNNING_CHATS: '1', MEMBER_STORAGE_MB: '2', GITHUB_SIGNINS_PER_ADDRESS: '3' }, (m) => warned.push(m));
@@ -209,6 +209,100 @@ test('limits, database: when it cannot count, every method throws something that
     }
   } finally { db.fail(false); }
   for (const [k, r] of db.raw()) if (k.startsWith('gh-board:rl:') && k.includes(':q')) assert.ok(r.x > 0, `${k} expires`);
+});
+
+test('limits, database: a count is made with its expiry before it is added to, so none is ever left without one, whatever fails; and the making is not repeated', async () => {
+  const vault = createVault(`limits-unit-key-0123456789-${++n}`, { KV_REST_API_URL: db.url, KV_REST_API_TOKEN: db.token });
+  const mine = () => [...db.raw()].filter(([k]) => k.startsWith('gh-board:rl:') && k.includes(':n7-'));
+  const seen = db.record();
+  const l = createLimits({ counters: redisCounters((a) => vault.command(a)) });
+  await l.request('n7-a'); await l.request('n7-a'); await l.request('n7-a');
+  const cmds = seen.map((c) => JSON.parse(c)).filter((c) => String(c[1]).includes(':n7-a'));
+  db.record(false);
+  assert.deepEqual(cmds.map((c) => c[0]), ['SET', 'INCR', 'INCR', 'INCR'], 'two commands for the first of a window, one after');
+  assert.deepEqual(cmds[0].slice(2), ['0', 'EX', '65', 'NX']);
+  assert.equal(mine().find(([k]) => k.includes('n7-a'))[1].v, '3');
+  // Every command but the one that makes the key fails, then every command but the INCR: no key without an expiry either way.
+  for (const [who, failing] of [['n7-b', /"INCR"|"EXPIRE"/], ['n7-c', /"SET"|"EXPIRE"/]]) {
+    db.failFor(failing);
+    try { await assert.rejects(createLimits({ counters: redisCounters((a) => vault.command(a)) }).request(who)); } finally { db.failFor(null); }
+  }
+  assert.ok(mine().length >= 2);
+  for (const [k, r] of mine()) assert.ok(r.x > 0, `${k} has an expiry`);
+  // A second instance on the same count does not start it again.
+  const other = createLimits({ counters: redisCounters((a) => vault.command(a)) });
+  await other.request('n7-a');
+  assert.equal(mine().find(([k]) => k.includes('n7-a'))[1].v, '4');
+});
+
+for (const [kind, store] of Object.entries(STORES)) {
+  test(`${kind}: sign-ins racing for the last place, the same people twice on two instances: each is on the list or told it is full, never anything else`, async () => {
+    for (let round = 0; round < 8; round++) {
+      const { a, b } = store({ mode: 'open', cap: 2 });
+      await a.join(person(0));
+      const made = await Promise.allSettled([1, 2, 3, 1, 2, 3].map((i, j) => new Promise((r) => setTimeout(r, (j * round) % 5)).then(() => (j % 2 ? a : b).join(person(i)))));
+      assert.deepEqual(made.filter((m) => m.status === 'rejected').map((m) => String(m.reason?.message)), [], `round ${round}`);
+      assert.ok(made.every((m) => m.value.full === true || m.value.person), JSON.stringify(made));
+      assert.ok((await a.count()) <= 2);
+    }
+  });
+}
+
+test('joining: the person\'s place taken and given back by their other sign-in between two commands is "full"; an entry that is there and cannot be read is still an error', async () => {
+  const file = join(dir, `list-${++n}.json`);
+  const real = fileUsers(file, Date.now, 'unreadable');
+  let vanish = true;
+  // The other sign-in wrote the entry just before this putNew, and stepped back just after it.
+  const store = { ...real, putNew: async (f, v) => { await real.putNew(f, v); if (vanish) await real.drop([f]); return false; } };
+  const g = createGithubUsers({ store, door: fileUsers(join(dir, `door-${n}.json`), Date.now, 'unreadable'), ...rules, mode: 'open', cap: 2 });
+  assert.deepEqual(await g.join(person(1)), { full: true });
+  assert.equal(await g.count(), 0);
+  vanish = false;
+  const made = await g.join(person(1));
+  assert.equal(made.joined, false, 'there already, by the other sign-in: in, and not written twice');
+  assert.equal(made.person.id, 1001);
+  const bad = createGithubUsers({ store: { ...real, putNew: async () => false, fields: async () => ['not a sealed entry'] }, door: fileUsers(join(dir, `door-${n}.json`), Date.now, 'unreadable'), ...rules, mode: 'open', cap: 2 });
+  await assert.rejects(bad.join(person(2)), /could not be read/);
+});
+
+test('the code before sealed values were bound reads what this code writes for the owner, and this code reads what that wrote; members\' entries are bound and strict', async (t) => {
+  const { oldVaultModule } = await import('./old-vault.mjs');
+  const mod = await oldVaultModule();
+  if (!mod) return t.skip('the older vault.mjs is not in this checkout\'s history');
+  const env = () => ({ KV_REST_API_URL: db.url, KV_REST_API_TOKEN: db.token }); // a vault takes the token out of what it is given
+  const secret = `rollback-unit-key-0123456789-${++n}`;
+  const [old, now] = [mod.createVault(secret, env()), createVault(secret, env())];
+  const state = { accounts: { accounts: [{ login: 'alice', token: 'ghp_x' }] }, providers: { providers: { openai: { apiKey: 'sk-x' } } } };
+  // The owner's state, both ways.
+  assert.deepEqual(old.open(now.sealState(state)), state, 'old code reads the new code\'s owner entry');
+  assert.deepEqual(now.openState(old.seal(state)), state, 'new code reads the old code\'s owner entry');
+  // Through the database, with the save each side really does.
+  await now.write(now.sealState(state));
+  assert.deepEqual(old.open(await old.read()), state);
+  await old.write(old.seal({ ...state, later: 1 }));
+  assert.deepEqual(now.openState(await now.read()), { ...state, later: 1 });
+  assert.equal(await now.swap(now.sealState(state), await now.read()), true, 'compare-and-set over an entry the old code wrote');
+  assert.deepEqual(old.open(await old.read()), state);
+  // The owner's chats: written by this code, every row and index entry opens with the old code, and the reverse.
+  const c = createConversations();
+  const owner = vaultConversations(now, undefined);
+  const r = await c.record(owner, 'owner', { id: 'chat-rollback-1', repo: 'o/r', message: 'hello', messageId: 'm1', turns: [], claude: false }); r.event({ type: 'text', text: 'answer' }); await r.end();
+  const rowsOf = [...db.raw()].filter(([k]) => k.startsWith('gh-board:chat:owner:') || k === 'gh-board:chats:owner');
+  assert.equal(old.open(db.raw().get('gh-board:chat:owner:chat-rollback-1').v).messages[0].text, 'hello');
+  assert.equal(old.open(db.raw().get('gh-board:chats:owner').v.get('chat-rollback-1')).id, 'chat-rollback-1');
+  assert.ok(rowsOf.length >= 2);
+  const made = { id: 'chat-rollback-2', repo: 'o/r', title: 'from before', createdAt: 1, updatedAt: 2, messages: [{ role: 'user', text: 'old words' }] };
+  await old.command(['SET', 'gh-board:chat:owner:chat-rollback-2', old.seal(made)]);
+  await old.command(['HSET', 'gh-board:chats:owner', 'chat-rollback-2', old.seal({ id: made.id, repo: made.repo, title: made.title, updatedAt: 2 })]);
+  assert.equal((await c.read(owner, 'chat-rollback-2')).messages[0].text, 'old words');
+  assert.deepEqual((await c.list(owner)).map((m) => m.id).sort(), ['chat-rollback-1', 'chat-rollback-2']);
+  // A member: bound, so the old code sees nothing of it (they sign in again after a rollback), and nothing unbound is taken for them.
+  const theirs = now.sealState(state, 7);
+  assert.ok(theirs.startsWith('v2.'));
+  assert.equal(old.open(theirs), null);
+  assert.equal(now.openState(old.seal(state), 7), null);
+  assert.equal(now.openState(now.sealState(state), 7), null, 'nor the owner\'s own entry');
+  assert.deepEqual(now.openState(theirs, 7), state);
 });
 
 test('saved chats of a member: capped in number and in total size, the oldest go first; no cap, nothing goes', async () => {

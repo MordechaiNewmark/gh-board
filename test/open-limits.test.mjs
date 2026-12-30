@@ -18,7 +18,7 @@ let bob, dave, erin, carol;
 
 test('GITHUB_SIGNUP=open opens the board until the owner chooses; then the stored choice wins over it', async () => {
   const before = (await send('/api/users', { cookie: owner })).json.github.signup;
-  assert.deepEqual([before.mode, before.source, before.default, before.cap], ['open', 'default', 'open', 200]);
+  assert.deepEqual([before.mode, before.source, before.default, before.cap], ['open', 'default', 'open', 20]);
   bob = (await signIn('bob')).session;
   assert.ok(bob);
   await send('/api/users/github/signup', { cookie: owner, body: { mode: 'invited' } });

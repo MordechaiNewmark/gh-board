@@ -5,12 +5,22 @@
 // A sealed value can be bound to the place it is stored in (`seal(value, place)`): the place is part of what the
 // cipher checks, so a value copied to another entry, by someone who can write to the database but has no key, opens as
 // nothing there. Bound values start with "v2."; values from before are not bound. One person's saved state and chats
-// are bound to their own entries. A member's entry is never accepted unbound; the owner's own entry and chats from
-// before still open, and are written bound the next time they are saved.
+// are bound to their own entries. A member's entry is never accepted unbound. The owner's own entry and chats are, for
+// this release, still written unbound, and read in both forms: see BIND_OWNER_ENTRIES.
 import { createCipheriv, createDecipheriv, randomBytes, scryptSync } from 'node:crypto';
 
 const ENTRY = 'gh-board:state';
 const SWAP = "if (redis.call('GET', KEYS[1]) or '') == ARGV[1] then redis.call('SET', KEYS[1], ARGV[2]) return 1 end return 0";
+
+/**
+ * Whether the OWNER's own state and chats are written bound to their place ("v2."). Off for the release that first
+ * reads the bound form: the code before it cannot open a bound entry, shows it as empty and its next save would wipe
+ * the owner's accounts and keys, which a rollback, or an old instance still running during a deploy, would do.
+ * Turn it on in the release after, once no deployment of the older code can come back; that is also the moment to
+ * stop accepting the unbound form for the owner's state (`legacy` in openState and in conversations.mjs), after one
+ * save has rewritten it. Members' entries are bound and strict whatever this says.
+ */
+export const BIND_OWNER_ENTRIES = false;
 
 export function createVault(secret, env = process.env) {
   const url = String(env.KV_REST_API_URL || env.UPSTASH_REDIS_REST_URL || '').replace(/\/+$/, '');
@@ -59,7 +69,7 @@ export function createVault(secret, env = process.env) {
   return {
     configured, seal, open, needDb, command,
     /** One person's saved state, sealed for their own entry and opened only from it. The owner's entry from before the binding still opens. */
-    sealState: (value, user) => seal(value, stateEntry(user)),
+    sealState: (value, user) => (user || BIND_OWNER_ENTRIES ? seal(value, stateEntry(user)) : seal(value)),
     openState: (sealed, user) => open(sealed, stateEntry(user), { legacy: !user }),
     /** The stored entry as sealed text, or ''. */
     read: async (user) => (configured ? String((await command(['GET', user ? `${ENTRY}:u:${user}` : ENTRY])) || '') : ''),

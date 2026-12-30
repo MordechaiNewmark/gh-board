@@ -137,7 +137,7 @@ test('someone the owner has not added is refused by name: no session, nothing ma
 
 test('the owner adds people by username: resolved by GitHub to an id, personal accounts only', async () => {
   const empty = (await read(owner, '/api/users')).json.github;
-  assert.deepEqual(empty, { ready: true, missing: [], owner: 'alice', available: true, reason: '', people: [], blocked: [], signup: { mode: 'invited', source: 'default', default: 'invited', cap: 200, pinned: false } });
+  assert.deepEqual(empty, { ready: true, missing: [], owner: 'alice', available: true, reason: '', people: [], blocked: [], signup: { mode: 'invited', source: 'default', default: 'invited', cap: 20, storageMb: 5, pinned: false } });
   for (const [login, why] of [['', /Enter a GitHub username/], ['bob smith', /Enter a GitHub username/], ['../bob', /Enter a GitHub username/], [{ a: 1 }, /Enter a GitHub username/], ['nobody-here', /GitHub has no user named nobody-here/],
     ['acme', /acme is an organization/], ['Alice', /That is you/], ['carol-work', /BLOCKED_GITHUB_LOGINS/]]) {
     const r = await read(owner, '/api/users/github/add', { login });

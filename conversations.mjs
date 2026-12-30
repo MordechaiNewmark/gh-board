@@ -2,6 +2,7 @@
 // seconds and once more when it ends, so closing the tab keeps what had arrived. On your own computer a chat is a file
 // in .conversations/; on the hosted board it is an encrypted database entry (vault.mjs). Each user has their own store.
 import { mkdir, readFile, rename, rm, writeFile, readdir } from 'node:fs/promises';
+import { BIND_OWNER_ENTRIES } from './vault.mjs';
 import { join } from 'node:path';
 
 export const MAX_BYTES = 900_000; // the hosted database refuses requests much over 1 MB
@@ -72,8 +73,9 @@ export function vaultConversations(vault, user, { max = 1000, maxBytes = 0 } = {
   const row = (id) => `gh-board:chat:${who}:${checkId(id)}`;
   const INDEX = `gh-board:chats:${who}`;
   // Each sealed value is bound to its own place (vault.mjs): a chat to its row, an index entry to its field. The owner's
-  // chats from before the binding still open; a member's are never accepted unbound.
+  // chats are read in both forms and, for now, written unbound; a member's are never accepted unbound.
   const legacy = { legacy: !user };
+  const sealAt = (value, place) => (user || BIND_OWNER_ENTRIES ? vault.seal(value, place) : vault.seal(value)); // the owner's stay unbound for now (vault.mjs)
   const at = (id) => `${INDEX}#${id}`;
   const list = async () => {
     if (!vault.configured) return [];
@@ -106,9 +108,9 @@ export function vaultConversations(vault, user, { max = 1000, maxBytes = 0 } = {
     put: async (r) => {
       vault.needDb();
       if (maxBytes > 0) {
-        const sealed = vault.seal(r, row(r.id));
+        const sealed = sealAt(r, row(r.id));
         await vault.command(['SET', row(r.id), sealed]);
-        await vault.command(['HSET', INDEX, r.id, vault.seal({ ...metaOf(r), bytes: sealed.length }, at(r.id))]);
+        await vault.command(['HSET', INDEX, r.id, sealAt({ ...metaOf(r), bytes: sealed.length }, at(r.id))]);
         if (!rest.has(r.id) || rest.get(r.id) + sealed.length > maxBytes) {
           const metas = await list();
           const gone = overflow(metas, r.id, max, maxBytes);
@@ -118,8 +120,8 @@ export function vaultConversations(vault, user, { max = 1000, maxBytes = 0 } = {
         return;
       }
       const added = !(await vault.command(['EXISTS', row(r.id)]));
-      await vault.command(['SET', row(r.id), vault.seal(r, row(r.id))]);
-      await vault.command(['HSET', INDEX, r.id, vault.seal(metaOf(r), at(r.id))]);
+      await vault.command(['SET', row(r.id), sealAt(r, row(r.id))]);
+      await vault.command(['HSET', INDEX, r.id, sealAt(metaOf(r), at(r.id))]);
       if (added && Number(await vault.command(['HLEN', INDEX])) > max) {
         const old = (await list()).sort((a, b) => a.updatedAt - b.updatedAt)[0];
         if (old && old.id !== r.id) await del(old.id);
