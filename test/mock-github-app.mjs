@@ -18,6 +18,7 @@ export async function startGithubApp({ expiresIn = 28800, refreshExpiresIn = 158
   const calls = { exchange: 0, refresh: 0, spent: 0 };
   const revocations = [], grants = [];
   let holdRefresh = 0, issues = true, authorized = new Set(Object.keys(IDS));
+  const browser = { as: 'bob', board: '', choose: null };
   const publicRepos = new Set(['open/thing']);
   const mint = (login) => {
     const a = `ghu_FAKE${login}${String(++n).padStart(4, '0')}${'x'.repeat(20)}`;
@@ -50,6 +51,17 @@ export async function startGithubApp({ expiresIn = 28800, refreshExpiresIn = 158
       if (!(login in IDS) || !f.get('code_verifier')) return send(200, { error: 'bad_verification_code' });
       authorized.add(login);
       return send(200, mint(login));
+    }
+    // For looking at the board in a browser: GitHub's two pages, answered at once. `browser.as` signs in; `browser.choose` is what gets installed.
+    if (url.pathname === '/login/oauth/authorize') {
+      const back = new URL(String(url.searchParams.get('redirect_uri')).replace(/^https:\/\/127\.0\.0\.1/, 'http://127.0.0.1'));
+      back.searchParams.set('code', browser.as); back.searchParams.set('state', url.searchParams.get('state') || '');
+      res.writeHead(302, { Location: String(back) }); return res.end();
+    }
+    if (url.pathname === `/apps/${APP.slug}/installations/new`) {
+      const { account = browser.as, repos = {}, action = 'install', ...rest } = browser.choose || {};
+      const id = action === 'request' ? 0 : api.install(account, repos, { people: [browser.as], ...rest }).id;
+      res.writeHead(302, { Location: `${browser.board}/auth/github/setup?installation_id=${id}&setup_action=${action}` }); return res.end();
     }
     const m0 = /^\/applications\/([^/]+)\/(token|grant)$/.exec(url.pathname);
     if (m0 && req.method === 'DELETE') {
@@ -124,8 +136,8 @@ export async function startGithubApp({ expiresIn = 28800, refreshExpiresIn = 158
   });
   await new Promise((r) => server.listen(0, '127.0.0.1', r));
   const base = `http://127.0.0.1:${server.address().port}`;
-  return {
-    base, log, calls, revocations, grants,
+  const api = {
+    base, log, calls, revocations, grants, browser,
     /** Install the App for an account: `repos` is { 'owner/name': role }, `people` who can reach the installation (default: the account itself). */
     install(account, repos, { type = 'User', selection = 'selected', people = [account] } = {}) {
       const i = { id: 9000 + installs.length + 1, account, type, selection, suspended: false, people: new Set(people), repos: new Map(Object.entries(repos).map(([k, role]) => [k, { private: true, role }])) };
@@ -140,4 +152,5 @@ export async function startGithubApp({ expiresIn = 28800, refreshExpiresIn = 158
     asked: (path) => log.filter((e) => e.path === path),
     close: () => new Promise((r) => { server.closeAllConnections(); server.close(r); }),
   };
+  return api;
 }

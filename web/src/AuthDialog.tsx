@@ -98,6 +98,7 @@ export function AuthDialog({ open, auth, onOpenChange, onChanged }: Props) {
           <ul aria-label="Connected accounts" className="divide-y border-y">
             {accounts.map((a) => {
               const expired = a.status === "attention";
+              const chosen = a.source === "app"; // signed in through the board's GitHub App: there is no token to paste, only signing in again
               return (
                 <li key={a.login} className="flex flex-wrap items-center gap-x-3 gap-y-2 py-2.5">
                   <UserAvatar login={a.login} src={a.avatar || undefined} size={28} className="ring-0" />
@@ -107,15 +108,15 @@ export function AuthDialog({ open, auth, onOpenChange, onChanged }: Props) {
                       {a.default && accounts.length > 1 && <span className="shrink-0 text-[12px] font-normal text-muted-foreground">Default</span>}
                     </p>
                     {expired
-                      ? <p role="status" className="flex items-start gap-1 text-[12.5px] text-amber-800 dark:text-amber-300"><TriangleAlertIcon aria-hidden className="mt-0.5 size-3 shrink-0" /><span>{a.error || "Token rejected."} It needs a new token.</span></p>
+                      ? <p role="status" className="flex items-start gap-1 text-[12.5px] text-amber-800 dark:text-amber-300"><TriangleAlertIcon aria-hidden className="mt-0.5 size-3 shrink-0" /><span>{chosen ? "GitHub access has ended. Sign out, then sign in with GitHub again." : <>{a.error || "Token rejected."} It needs a new token.</>}</span></p>
                       : <p className="truncate text-[12.5px] text-muted-foreground">Connected via {a.sourceLabel}</p>}
                   </div>
                   <div className="ml-auto flex shrink-0 items-center gap-1">
-                    {expired && <Button variant={replacing === a.login ? "ghost" : "default"} size="sm" disabled={!!busy} aria-label={`Replace token for ${a.login}`} onClick={() => startReplace(a.login)}><KeyRoundIcon />Replace token</Button>}
+                    {expired && !chosen && <Button variant={replacing === a.login ? "ghost" : "default"} size="sm" disabled={!!busy} aria-label={`Replace token for ${a.login}`} onClick={() => startReplace(a.login)}><KeyRoundIcon />Replace token</Button>}
                     {busy === `out:${a.login}` || busy === `def:${a.login}` ? <Loader2Icon aria-label="Working" className="mx-1.5 size-4 animate-spin text-muted-foreground" /> : (
                       <Menu label={`More for ${a.login}`} disabled={!!busy}>
                         {!a.default && <MenuItem onSelect={() => void makeDefault(a.login)}>Set as default</MenuItem>}
-                        {!expired && <MenuItem onSelect={() => startReplace(a.login)}>Replace token</MenuItem>}
+                        {!expired && !chosen && <MenuItem onSelect={() => startReplace(a.login)}>Replace token</MenuItem>}
                         <MenuItem danger onSelect={() => void disconnect(a.login)}>Disconnect {a.login}</MenuItem>
                       </Menu>
                     )}
