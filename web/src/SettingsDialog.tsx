@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { Tabs } from "radix-ui";
-import { ArrowLeftIcon, BellIcon, ChevronRightIcon, FolderGit2Icon, KeyRoundIcon, LogOutIcon, MonitorIcon, SmartphoneIcon, SparklesIcon, UsersIcon, type LucideIcon } from "lucide-react";
+import { ArrowLeftIcon, BellIcon, SunriseIcon, ChevronRightIcon, FolderGit2Icon, KeyRoundIcon, LogOutIcon, MonitorIcon, SmartphoneIcon, SparklesIcon, UsersIcon, type LucideIcon } from "lucide-react";
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
 import { api } from "@/lib/api";
 import { cn } from "@/lib/utils";
@@ -12,6 +12,7 @@ import { TunnelSection } from "./settings/TunnelSection";
 import { NotifySection } from "./settings/NotifySection";
 import { SessionSection } from "./settings/SessionSection";
 import { UsersSection } from "./settings/UsersSection";
+import { BriefSection } from "./daily/BriefSection";
 import { CLAUDE, useSelection } from "./settings/providers";
 import { takeSettingsSection, type SectionId } from "./settings/bits";
 
@@ -26,6 +27,7 @@ const SECTIONS: { id: SectionId; label: string; icon: LucideIcon }[] = [
   { id: "repos", label: "Repositories", icon: FolderGit2Icon },
   { id: "hosted", label: "Hosted board", icon: MonitorIcon },
   { id: "notify", label: "Notifications", icon: BellIcon },
+  { id: "brief", label: "Morning brief", icon: SunriseIcon },
   { id: "users", label: "Users", icon: UsersIcon },
   { id: "session", label: "Sign-in session", icon: LogOutIcon },
 ];
@@ -95,6 +97,7 @@ export function SettingsDialog({ open, repo, member, passwordEmail, onOpenChange
             {shown.some((s) => s.id === "repos") && <Tabs.Content forceMount value="repos" className={pane}><FolderSection open={on("repos")} repo={repo} /></Tabs.Content>}
             {shown.some((s) => s.id === "hosted") && <Tabs.Content forceMount value="hosted" className={pane}><ConnectorSection open={on("hosted")} /></Tabs.Content>}
             {shown.some((s) => s.id === "notify") && <Tabs.Content forceMount value="notify" className={pane}><NotifySection open={on("notify")} /></Tabs.Content>}
+            <Tabs.Content forceMount value="brief" className={pane}><BriefSection open={on("brief")} member={member} /></Tabs.Content>
             {shown.some((s) => s.id === "users") && <Tabs.Content forceMount value="users" className={pane}><UsersSection open={on("users")} /></Tabs.Content>}
             {shown.some((s) => s.id === "session") && <Tabs.Content forceMount value="session" className={pane}><SessionSection open={on("session")} passwordEmail={passwordEmail} member={member} /></Tabs.Content>}
           </div>

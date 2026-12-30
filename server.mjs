@@ -29,7 +29,7 @@ import { createLimits, memoryCounters, redisCounters, readLimits, SIGNIN_WINDOW_
 import { createVault } from './vault.mjs';
 import { securityHeaders, allowInlineScripts, issueNumber } from './security.mjs';
 import { createSessions, fileStore, redisStore, sessionCookie, readSessionCookie, clientAddress, IDLE_S, MAX_S } from './session.mjs';
-import { initProviders, providerRoutes, isClaude, runProviderChat, defineTool, snapshotProviders, restoreProviders, connectOpenRouter } from './providers/index.mjs';
+import { initProviders, providerRoutes, isClaude, runProviderChat, completeOnce, defineTool, snapshotProviders, restoreProviders, connectOpenRouter } from './providers/index.mjs';
 import { isHosted, prepareHosted, localOnlyRoute, savesState, checkHostedProvider, hostedNote, memberNote, computerNote, hostedClaude, hostedAgent, NO_CLAUDE_CODE, HOSTED_TOOLS_OFF, GATEWAY_ID, GATEWAY_KEY_ENV } from './hosted.mjs';
 import { createRunner } from './runner/index.mjs';
 import { createNotifier } from './notify.mjs';
@@ -43,6 +43,7 @@ import { plannerPrompt } from './loop/planner-prompt.mjs';
 import { createdList, searchWords, searchQuery, repoBatches, searchHits, isSearchLimit, SEARCH_LIMIT, lookAlikes, fileNotes, vaultNotes, notesForPrompt } from './chat-extras.mjs';
 import { getSkill, skillNames } from './loop/skills.mjs';
 import { modelPolicy, checkTiers, PRESETS, TIERS } from './loop/models.mjs';
+import { mountDaily } from './daily.mjs';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 try { process.loadEnvFile(join(__dirname, '.env')); } catch {}
@@ -1302,7 +1303,7 @@ const routes = {
 const DIST = join(__dirname, 'web', 'dist');
 const MIME = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript', '.css': 'text/css', '.svg': 'image/svg+xml', '.png': 'image/png', '.ico': 'image/x-icon', '.json': 'application/json', '.woff2': 'font/woff2', '.map': 'application/json', '.webmanifest': 'application/manifest+json' };
 // What a phone fetches to install the board as an app. It asks without the session cookie, and these hold nothing private.
-const APP_FILES = new Set(['/manifest.webmanifest', '/apple-touch-icon.png', '/icon-192.png', '/icon-512.png']);
+const APP_FILES = new Set(['/manifest.webmanifest', '/apple-touch-icon.png', '/icon-192.png', '/icon-512.png', '/sw.js']);
 // Serves the built React UI (web/dist). Returns false when the file is missing.
 async function serveBuilt(pathname, res) {
   const file = join(DIST, normalize(pathname).replace(/^[/\\]+/, ''));
@@ -1368,6 +1369,48 @@ if (users.app.enabled) users.app.attach({ ...(vault && { store: redisCells(dbCom
 const LIMITS = readLimits();
 const MEMBER_CHATS = HOSTED ? 300 : 500; // saved chats kept per member
 const limits = createLimits({ counters: vault ? redisCounters(dbCommand) : memoryCounters(), limits: LIMITS });
+/**
+ * One answer in plain text, with no tools, from the provider the person chose: their own key, their own limits (for a
+ * member it takes a place among their running chats and counts as one message of the hour). Used by "What's new".
+ */
+async function completeText({ provider, model, system, prompt, repo }) {
+  const member = currentMember();
+  const place = member ? await startMemberChat(member.id) : null;
+  const abort = new AbortController();
+  const timer = setTimeout(() => abort.abort(), 120000);
+  const theirs = member ? (liveChats.get(member.id) || new Set()) : null; // stopped with their chats if they are removed meanwhile
+  if (theirs) liveChats.set(member.id, theirs.add(abort));
+  try {
+    const viaGateway = HOSTED && !SUBSCRIPTION && !member && isClaude(provider); // as in the chat: the gateway is the owner's bill
+    if (viaGateway || !isClaude(provider)) return await completeOnce({ providerId: viaGateway ? GATEWAY_ID : provider, model: viaGateway ? HOSTED.model : model, system, prompt, signal: abort.signal });
+    const own = member ? hostedAgent({ ...process.env, CLAUDE_CODE_OAUTH_TOKEN: '' }, member.dir) : null;
+    if (own) own.env.ANTHROPIC_API_KEY = claudeAuth.agentEnv({}).ANTHROPIC_API_KEY || '';
+    if (member && !own.env.ANTHROPIC_API_KEY) throw Object.assign(new Error('Add your own Anthropic API key in Settings to write with Claude, or pick OpenAI or Gemini and add that key.'), { http: 400 });
+    const claudeBin = HOSTED ? (SUBSCRIPTION?.bin || (member ? hostedClaude({ ...process.env, CLAUDE_CODE_OAUTH_TOKEN: 'present' }).bin : '')) : '';
+    if (HOSTED && !claudeBin) throw Object.assign(new Error(member ? 'Claude is not available on this deployment. Pick OpenAI or Gemini.' : NO_CLAUDE_CODE), { http: 400 });
+    const agent = own || (HOSTED ? hostedAgent(claudeAuth.agentEnv(process.env), HOSTED.dir) : null);
+    const cwd = agent?.cwd || EMPTY_DIR;
+    if (!HOSTED) mkdirSync(cwd, { recursive: true });
+    let text = '';
+    try {
+      for await (const m of query({ prompt, options: { abortController: abort, env: agent?.env || claudeAuth.agentEnv(process.env), cwd, model: chatModel(repo) || undefined, systemPrompt: system, tools: [], allowedTools: [], settingSources: [], strictMcpConfig: true, maxTurns: 1, ...(HOSTED && { pathToClaudeCodeExecutable: claudeBin }) } })) {
+        if (m.type === 'assistant') { for (const b of m.message.content) if (b.type === 'text') text += b.text; }
+        else if (m.type === 'result') { if (m.is_error) throw new Error(String(m.result || m.subtype || 'Claude returned an error.')); if (!text) text = String(m.result || ''); break; }
+      }
+    } catch (e) { throw Object.assign(new Error(abort.signal.aborted ? 'Claude took too long. Try again.' : redact(e.message || e)), { http: 503 }); }
+    return text;
+  } finally {
+    clearTimeout(timer); await place?.end();
+    if (theirs) { theirs.delete(abort); if (!theirs.size && liveChats.get(member.id) === theirs) liveChats.delete(member.id); }
+  }
+}
+// The morning brief, its push and "What's new" (daily.mjs): each person's own, read with their own GitHub token.
+const daily = mountDaily({
+  hosted: !!HOSTED, vault, dataDir: DATA_DIR, scope, currentMember, chatOwner, users, accounts, loopApi, inbox, inboxPrefs, checkRepo, notifier, complete: completeText,
+  recentRepos: async () => (await conversations.list(chatStore()).catch(() => [])).map((c) => c.repo),
+  stillHere: (m) => stillHere(m), forgetData: (id) => forgetData(id), isMemberId: (id) => isMemberId(id), useStored: () => useStored(),
+});
+Object.assign(routes, daily.routes);
 /** What the sign-in page says about joining. The page may lag a few seconds behind the stored choice; a sign-in never does: it reads the store itself. */
 let shown = { open: false, at: 0 };
 const SHOWN_MS = vault ? 10_000 : 0;
@@ -1411,6 +1454,7 @@ async function forgetData(id) {
     await vaultNotes(vault, id).clear();
     await relay.unpair(id);
   }
+  await daily.forget(id);
   dropHeld(id);
 }
 /** Is this member still on the board? Asked of the store after something of theirs was written: a removal may have come in between. Throws when the store cannot answer. */
@@ -1713,6 +1757,8 @@ export async function handler(req, res) {
   const allowed = (h) => (HOSTED ? !!h && h === req.headers.host : LOCAL.has(h) || (!!h && h === tunnel.host()));
   if (HOSTED && KEY.length < 12) return json(res, 503, { error: 'Not set up yet: add an ACCESS_KEY environment variable (12+ characters) to this Vercel project, then redeploy.' });
   if (!allowed(req.headers.host) || (origin && !allowed(origin.replace(/^https?:\/\//, '')))) return json(res, 403, { error: 'Requests are only accepted from this app on localhost.' });
+  // The platform's scheduler asking for the morning briefs. It has no sign-in: it carries CRON_SECRET, and without one set the route is not there.
+  if (key === 'GET /api/cron/brief') return daily.cron(req, res, json);
   // The user's own computer calling the hosted board. It has no sign-in: every request is signed (relay.mjs).
   if (HOSTED && req.method === 'POST' && relay.handles(url.pathname)) {
     try { return json(res, 200, await relay.handle(url.pathname, { host: req.headers.host, path: url.pathname, headers: req.headers, raw: await readText(req, 1e6), address: clientAddress(req, true) })); }
@@ -1901,5 +1947,6 @@ if (!HOSTED) http.createServer(handler).listen(PORT, HOST, () => {
   accounts.list().then((l) => console.log(l.accounts.length ? `GitHub accounts: ${l.accounts.map((a) => `@${a.login} (${a.sourceLabel})`).join(', ')}` : 'GitHub: no account connected yet.'), () => {});
 });
 
+daily.start(); // on your own computer: a timer in the running server sends the morning briefs
 // Stopping the server stops every delivery-loop session it started (whole process tree).
 for (const sig of ['SIGINT', 'SIGTERM', 'SIGBREAK']) process.on(sig, () => { triggers.stop(); connector?.stop(); ownerRunner.stopAll(); login.cancel(); setTimeout(() => process.exit(0), 300).unref(); });

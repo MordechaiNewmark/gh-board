@@ -57,7 +57,7 @@ export function pickRepos({ pins = [], current = '', recent = [] }, max = MAX_RE
   return uniq([...pins, current, ...recent].filter(okRepo), (r) => r.toLowerCase()).slice(0, max);
 }
 
-const plain = (e) => {
+export const plain = (e) => {
   const text = String(e?.message || e);
   const m = /^GitHub (\d{3})\b/.exec(text);
   if (!m) return text.slice(0, 300);
