@@ -25,11 +25,13 @@ export function Hierarchy({ prefix, issues, filtered, onOpen, onAddSub, repo }: 
   const [doneOpen, setDoneOpen] = useState<Set<number>>(new Set());
   const have = new Set(issues.map((i) => i.number));
   const kids = new Map<number, Issue[]>();
+  const cards = new Map((snap?.cards ?? []).map((c) => [c.number, c]));
+  // A GitHub sub-issue sits under its parent. A task the loop tied to an epic ("Part of epic #N") sits under that epic.
   for (const i of issues) {
-    const p = i.parent && have.has(i.parent) ? i.parent : 0;
+    const up = i.parent ?? cards.get(i.number)?.epic ?? 0;
+    const p = up && up !== i.number && have.has(up) ? up : 0;
     kids.set(p, [...(kids.get(p) ?? []), i]);
   }
-  const cards = new Map((snap?.cards ?? []).map((c) => [c.number, c]));
   // An issue belongs on a tab when it, or something under it, is in that state.
   const memo = new Map<string, boolean>();
   const has = (i: Issue, state: "open" | "closed", depth = 0): boolean => {

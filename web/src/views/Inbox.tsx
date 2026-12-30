@@ -91,7 +91,8 @@ export function Inbox({ repo, data, readOnly, selected, onSelect, onOpenIssue, o
   const act = (s: Suggestion): { label: string; go: () => void } | null => {
     if (s.repo !== repo) return onSwitchRepo ? { label: `Go to ${s.repo.split("/")[1]}`, go: () => onSwitchRepo(s.repo) } : null;
     if (s.kind === "not-ready") return onAsk ? { label: "Ask the planner", go: () => onAsk(`${s.issues.length === 1 ? `Issue #${s.issues[0]} is` : `These issues are`} not ready for the delivery loop${s.issues.length === 1 ? "" : `: ${s.issues.map((n) => `#${n}`).join(", ")}`}. Read ${s.issues.length === 1 ? "it" : "each"} and fix what is missing with update_issue.`) } : null;
-    if (s.kind === "ready-no-run") return s.action === "run" && canStart ? { label: "Start", go: () => setStart(true) } : null;
+    // Start opens the usual confirmation and nothing more. Where something is missing first, the button leads to what is missing.
+    if (s.kind === "ready-no-run") return s.action !== "run" ? null : canStart ? { label: "Start", go: () => setStart(true) } : loop?.pre?.blockers.length && onOpenSetup ? { label: "See what is missing", go: onOpenSetup } : null;
     if (s.kind === "epic-done") return { label: "Open it", go: () => onOpenIssue(s.issues[0]) };
     return onOpenSetup ? { label: "See what is missing", go: onOpenSetup } : null;
   };

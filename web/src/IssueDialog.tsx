@@ -57,7 +57,7 @@ function Standing({ card, snap, onNavigate, onReview }: { card: LoopCard; snap: 
     <section aria-label="Where this stands" className="rounded-lg bg-muted/60 px-3 py-2.5 text-[13px]">
       <p className="flex items-start gap-2">
         <StateRing state={s.ring} className="mt-[3px]" />
-        <span className="min-w-0 [overflow-wrap:anywhere]"><span className={cn("font-medium", s.tone ? toneText[s.tone] : "text-foreground")}>{s.text || "Ready"}</span>{more && <span className="text-muted-foreground"> · {more}</span>}</span>
+        <span className="min-w-0 [overflow-wrap:anywhere]"><span className={cn("font-medium", s.tone ? toneText[s.tone] : "text-foreground")}>{card.state === "blocked" ? "Blocked" : s.text || "Ready"}</span>{more && <span className="text-muted-foreground"> · {more}</span>}</span>
         {card.pr && onReview && <button type="button" onClick={() => onReview(card.pr!.number)} className={cn(linkCls, "ml-auto shrink-0")}>{card.state === "approved" || card.state === "needs-human" ? "Review" : `Pull request #${card.pr.number}`}</button>}
       </p>
       {waits.length > 0 && <ul className="mt-1.5 border-t pt-1">{waits.map(dep)}</ul>}
@@ -191,7 +191,8 @@ export function IssueDialog({ repo, target, meta, actor, onActorChange, onClose,
     loopCard?.epic ? <>Part of <button type="button" className="rounded underline-offset-2 hover:underline" onClick={() => onNavigate({ number: loopCard.epic! })}>{epic ? `${epic.title.replace(/^Epic:\s*/i, "")} (#${loopCard.epic})` : `#${loopCard.epic}`}</button></> : null,
     loopCard?.size ? sizeWord(loopCard.size) : null, loopCard?.module || null,
   ].filter(Boolean) : [];
-  const chosen = meta.labels.filter((l) => labels.includes(l.name));
+  // What the delivery loop keeps on the issue for itself is already said in words above; the rest are the labels a person chose.
+  const chosen = meta.labels.filter((l) => labels.includes(l.name) && !(loopCard && /^(task|epic|needs-human|agent-authored|(size|module|status|claim):.*)$/i.test(l.name)));
   const askAbout = () => {
     if (!onAsk || !issue) return;
     const gaps = loopCard ? [...errorsOf(loopCard), ...(loopCard.lint?.problems.filter((p) => p.level === "warn") ?? [])] : [];

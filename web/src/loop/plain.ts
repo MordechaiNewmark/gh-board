@@ -42,7 +42,7 @@ export const sayShort = (c: LoopCard) => { const s = say(c); return s.text || "R
 
 /** One inbox row: which group it belongs to, and the line under its title. */
 export function sayInbox(i: InboxItem): Said & { waits: boolean } {
-  if (i.kind === "needs-human") return { ring: "needs", text: "Needs your decision", detail: i.detail, tone: "bad", waits: true };
+  if (i.kind === "needs-human") return { ring: "needs", text: "Needs your decision", detail: i.detail.replace(/ of \d+ tries on pull request #\d+$/, " tries").replace(/ on pull request #\d+$/, "").replace(/: read the last comment on the issue$/, ""), tone: "bad", waits: true };
   if (i.kind === "merge") return i.ci === "failure" ? { ring: "needs", text: "Reviewed, but checks are failing", detail: "", tone: "warn", waits: true }
     : { ring: "ready", text: "Ready to merge", detail: i.ci === "success" ? "reviewed, checks passed" : i.ci === "pending" ? "reviewed, checks still running" : "reviewed", tone: "good", waits: true };
   if (i.kind === "ci-failed") return { ring: "running", text: "Agent is fixing it", detail: "checks failing", tone: "warn", waits: false };

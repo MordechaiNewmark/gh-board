@@ -24,7 +24,7 @@ function answer(r: ReviewModel): { ring: RingState; tone: Tone; title: string; l
   const tasks = of ? `${pass} of ${of} check${of === 1 ? "" : "s"} from the task passed` : "";
   if (r.pr.state !== "open") return { ring: "done", tone: "", title: r.pr.merged ? "Merged" : "Closed without merging", line: "Nothing left to decide here.", reasons: [], ready: false };
   const stuck = r.verdict.state === "needs-human";
-  const reasons = [...r.merge.blockers, ...r.merge.cautions, ...(of && pass < of && !r.merge.cautions.some((c) => /criteri/.test(c)) ? [`${cap(tasks)}.`] : []), ...(r.verdict.stale ? ["The review was made on an earlier version of the branch."] : [])];
+  const reasons = [...r.merge.blockers, ...r.merge.cautions.filter((c) => !(stuck && /asked for you/.test(c))), ...(of && pass < of && !r.merge.cautions.some((c) => /from the task/.test(c)) ? [`${cap(tasks)}.`] : []), ...(r.verdict.stale ? ["The review was made on an earlier version of the branch."] : [])];
   if (r.merge.blockers.length || stuck) return { ring: "needs", tone: "bad", title: stuck ? "Needs your decision" : "Not ready to merge", line: stuck ? `${REVIEWED["needs-human"]}${r.patches.iteration ? ` after ${r.patches.iteration} ${r.patches.iteration === 1 ? "try" : "tries"}` : ""}. Send it back with a note, close it, or merge it yourself.` : "Sending it back with a note is the usual next step.", reasons, ready: false };
   if (reasons.length) return { ring: "asks", tone: "warn", title: "Look before merging", line: `${REVIEWED[r.verdict.state]}, but not everything is confirmed.`, reasons, ready: false };
   return { ring: "ready", tone: "good", title: "Looks ready to merge", line: `${REVIEWED.approved}${tasks ? `, ${tasks}` : ""} and the automatic checks on GitHub passed.`, reasons: [], ready: true };
@@ -130,7 +130,7 @@ export function Review({ repo, number, readOnly, onBack, onDone, onOpenIssue }: 
               </ul>
             )}
             <p className="mt-2 flex flex-wrap items-center gap-x-2 text-[12.5px] text-muted-foreground">
-              <CiChip ci={r.gate.ci} />
+              {r.gate.ci !== "failure" && <CiChip ci={r.gate.ci} />}
               {r.patches.iteration > 0 && <span className="inline-flex items-center gap-1"><RepeatIcon aria-hidden className="size-3" />try {r.patches.iteration} of {r.patches.of}</span>}
             </p>
           </section>

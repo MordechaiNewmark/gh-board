@@ -54,16 +54,16 @@ function Card({ card, bare, onOpen, onReview, onAsk }: { card: LoopCard; bare: b
       <p className={cn("text-[13.5px] font-medium leading-snug text-card-foreground [overflow-wrap:anywhere]", !card.open && "font-normal text-muted-foreground")}>{card.title}</p>
       {status && (errors.length > 0 && card.state === "ready" ? (
         <button type="button" onClick={(e) => { e.stopPropagation(); onAsk(`Issue #${card.number} is not ready for the delivery loop. Fix it with update_issue:\n${[...errors, ...notes].map((p) => `- ${p.message}`).join("\n")}`); }}
-          className="mt-1 flex min-w-0 max-w-full items-center gap-1.5 rounded text-left text-[12.5px] leading-[18px] text-muted-foreground underline-offset-2 outline-none hover:underline focus-visible:ring-2 focus-visible:ring-ring/40 pointer-coarse:min-h-9">
-          <StateRing state={s.ring} /><span className="min-w-0 truncate">{status}</span>
+          className="mt-1 flex min-w-0 max-w-full items-start gap-1.5 rounded text-left text-[12.5px] leading-[18px] text-muted-foreground underline-offset-2 outline-none hover:underline focus-visible:ring-2 focus-visible:ring-ring/40 pointer-coarse:min-h-9">
+          <StateRing state={s.ring} className="mt-[2px]" /><span className="min-w-0 [overflow-wrap:anywhere]">{status}</span>
         </button>
       ) : (
-        <p className="mt-1 flex min-w-0 items-center gap-1.5 text-[12.5px] leading-[18px] text-muted-foreground"><StateRing state={s.ring} /><span className="min-w-0 truncate">{status}</span></p>
+        <p className="mt-1 flex min-w-0 items-start gap-1.5 text-[12.5px] leading-[18px] text-muted-foreground"><StateRing state={s.ring} className="mt-[2px]" /><span className="min-w-0 [overflow-wrap:anywhere]">{status}</span></p>
       ))}
       {/* What is missing, in words on the card: no hover needed. */}
       {first && card.state !== "done" && (
-        <p className="mt-0.5 text-[12px] leading-snug text-muted-foreground [overflow-wrap:anywhere]">
-          {!errors.length && "Note: "}{first.message}{errors.length + notes.length > 1 && <span className="whitespace-nowrap"> and {errors.length + notes.length - 1} more</span>}
+        <p className="mt-0.5 line-clamp-2 text-[12px] leading-snug text-muted-foreground [overflow-wrap:anywhere]">
+          {!errors.length && (notes.length > 1 ? `${notes.length} notes: ` : "Note: ")}{first.message}
         </p>
       )}
       <div className="mt-1 flex min-w-0 items-center gap-x-2 text-[12px] leading-[18px] text-muted-foreground">
@@ -206,7 +206,7 @@ export function LoopBoard({ data, filter, onOpen, onReview, onAsk }: Props) {
         <div className={cn(boardCls, "flex-1 snap-none")} role="list" aria-label="Loop states">
           {lanes.map((l) => l.rail && !isOpen(l.id) ? (
             <section key={l.id} role="listitem" aria-label={`${l.title}, ${plural(total(l))}`} className={cn("h-full w-11 shrink-0 rounded-xl bg-lane transition-[width] duration-200", ease)}>
-              <button type="button" aria-expanded={false} title={`Show ${l.title.toLowerCase()}`} onClick={() => toggle(l.id)}
+              <button type="button" aria-expanded={false} aria-label={`Show ${l.title.toLowerCase()}`} title={`Show ${l.title.toLowerCase()}`} onClick={() => toggle(l.id)}
                 className="flex h-full w-full flex-col items-center gap-2 rounded-xl pt-2.5 text-muted-foreground outline-none hover:bg-accent/60 hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/40">
                 <ChevronRightIcon aria-hidden className="size-4" />
                 <span className="text-[13px] font-medium [writing-mode:vertical-rl]">{l.title} <span className="font-normal tabular-nums">{total(l)}</span></span>
