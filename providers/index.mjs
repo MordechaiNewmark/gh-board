@@ -156,3 +156,23 @@ export async function runProviderChat({
     if (!signal.aborted) send({ type: 'done', error: out.error });
   } finally { session.busy = false; session.at = Date.now(); }
 }
+
+/* ------------------------------ one question ----------------------------- */
+
+/**
+ * One question to a non-Claude provider, with no tools and no conversation: the model can only answer in text.
+ * Resolves to { text, model, kind }. Throws a readable error.
+ */
+export async function askProvider({ providerId, model, system, text, signal, timeoutMs = 90_000 }) {
+  const provider = resolveProvider(providerId);
+  if (provider.kind === 'claude-agent-sdk') throw new Error('Claude runs on the Agent SDK path.');
+  const m = checkModel(model || provider.models[0] || '');
+  try {
+    const turn = await adapterFor(provider.kind).streamTurn({ provider, model: m, system, messages: [{ role: 'user', text }], tools: [], signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(timeoutMs)]) : AbortSignal.timeout(timeoutMs), onText: () => {} });
+    return { text: String(turn.text || ''), model: `${provider.label} ${m}`, kind: provider.kind };
+  } catch (e) {
+    throw new Error(e instanceof ProviderError ? e.message : scrub(`${provider.label}: ${String(e?.message || e)}`, [provider.apiKey]).slice(0, 500));
+  }
+}
+/** What kind of provider an id is ('' when there is none), without needing its key. */
+export const providerKind = (id) => { try { return isClaude(id) ? 'claude-agent-sdk' : resolveProvider(id, { requireReady: false }).kind; } catch { return ''; } };

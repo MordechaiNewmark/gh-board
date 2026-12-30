@@ -28,7 +28,7 @@ import { createLimits, memoryCounters, redisCounters, readLimits, SIGNIN_WINDOW_
 import { createVault } from './vault.mjs';
 import { securityHeaders, allowInlineScripts, issueNumber } from './security.mjs';
 import { createSessions, fileStore, redisStore, sessionCookie, readSessionCookie, clientAddress, IDLE_S, MAX_S } from './session.mjs';
-import { initProviders, providerRoutes, isClaude, runProviderChat, defineTool, snapshotProviders, restoreProviders, connectOpenRouter } from './providers/index.mjs';
+import { initProviders, providerRoutes, isClaude, runProviderChat, defineTool, snapshotProviders, restoreProviders, connectOpenRouter, askProvider, providerKind } from './providers/index.mjs';
 import { isHosted, prepareHosted, localOnlyRoute, savesState, checkHostedProvider, hostedNote, memberNote, computerNote, hostedClaude, hostedAgent, NO_CLAUDE_CODE, HOSTED_TOOLS_OFF, GATEWAY_ID, GATEWAY_KEY_ENV } from './hosted.mjs';
 import { createRunner } from './runner/index.mjs';
 import { createNotifier } from './notify.mjs';
@@ -41,6 +41,7 @@ import { planBacklog, finalBody, finalLabels, epicBodyWithTasks, isEpicDraft, li
 import { plannerPrompt } from './loop/planner-prompt.mjs';
 import { createdList, searchWords, searchQuery, repoBatches, searchHits, isSearchLimit, SEARCH_LIMIT, lookAlikes, fileNotes, vaultNotes, notesForPrompt } from './chat-extras.mjs';
 import { getSkill, skillNames } from './loop/skills.mjs';
+import { createChatMore } from './chat-more.mjs';
 import { modelPolicy, checkTiers, PRESETS, TIERS } from './loop/models.mjs';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
@@ -484,6 +485,16 @@ function noteStore() {
   return (ownerNotes ||= fileNotes(join(DATA_DIR, '.repo-notes.json')));
 }
 
+/* ---- pictures in the chat and "Explain this to me" (chat-more.mjs): each person's own ---- */
+const more = createChatMore({
+  hosted: !!HOSTED, dataDir: DATA_DIR, readOnly: READ_ONLY, vault: () => vault, member: currentMember, person: () => chatOwner(),
+  storageBytes: () => LIMITS.storageMb * 1e6, chats: () => chatStore().list(), forRepo: (repo) => forRepo(repo),
+  issue: (repo, number) => getIssue(repo, number), review: (repo, number) => loopApi.review(checkRepo(repo), number),
+  askClaude: (o) => askClaude(o), askProvider, providerKind,
+  gateway: (provider) => (HOSTED && !SUBSCRIPTION && !currentMember() && isClaude(provider) ? { id: GATEWAY_ID, model: HOSTED.model } : null),
+  spend: async () => { const m = currentMember(); return m ? startMemberChat(m.id) : { end: async () => {} }; },
+});
+
 /* ---- the inbox across repositories (loop/inbox.mjs): each person's own, read with their own GitHub token ---- */
 const inbox = createInbox();
 let ownerInboxPrefs = null;
@@ -856,6 +867,8 @@ async function chat(req, res) {
   const { message, repo, sessionId, autoApprove, files, chatId, provider, model, history, messageId, turns } = await readBody(req, currentMember() ? LIMITS.chatBody : undefined);
   res.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-cache', Connection: 'keep-alive' });
   const write = (o) => { if (!res.writableEnded) res.write(`data: ${JSON.stringify(o)}\n\n`); };
+  const refused = more.check({ files, provider, model });
+  if (refused) { write({ type: 'error', error: refused }); return res.end(); }
   let saved = null; // the recorder of this turn, for the saved chat
   const send = (o) => { if (!abort.signal.aborted) saved?.event(o); write(o); };
   const abort = new AbortController();
@@ -881,6 +894,8 @@ async function chat(req, res) {
       if (abort.signal.aborted) return void saved.end();
     } catch (e) { write({ type: 'unsaved', error: redact(e.message || e) }); }
   }
+  const pictures = await more.keep({ chatId, messageId, files });
+  if (pictures) write(pictures);
   // Working on a repo for the first time clones it into the user's folder. The reply does not wait for it.
   if (checkout && links.root() && !links.pathOf(repoName)) void cloneRepo(repoName).catch(() => {});
   let computer = null;
@@ -1055,6 +1070,37 @@ async function agentPing(env, model) {
   } finally { clearTimeout(timer); }
 }
 
+/**
+ * One question to Claude with no tools at all, on the credential the caller's own chat would use (a member's own API
+ * key, never the owner's sign-in). Used by "Explain this to me". Resolves to { text, model }.
+ */
+async function askClaude({ system, text, signal }) {
+  const member = currentMember();
+  const own = member ? hostedAgent({ ...process.env, CLAUDE_CODE_OAUTH_TOKEN: '' }, member.dir) : null;
+  if (own) own.env.ANTHROPIC_API_KEY = claudeAuth.agentEnv({}).ANTHROPIC_API_KEY || '';
+  if (member && !own.env.ANTHROPIC_API_KEY) throw Object.assign(new Error('Add your own Anthropic API key in Settings to use Claude, or pick OpenAI or Gemini and add that key.'), { http: 400 });
+  const hosted = own || (HOSTED && SUBSCRIPTION ? hostedAgent(claudeAuth.agentEnv(process.env), HOSTED.dir) : null);
+  const bin = HOSTED ? (SUBSCRIPTION?.bin || (member ? hostedClaude({ ...process.env, CLAUDE_CODE_OAUTH_TOKEN: 'present' }).bin : '')) : '';
+  if (HOSTED && !bin) throw Object.assign(new Error(member ? 'Claude is not available on this deployment. Pick OpenAI or Gemini.' : NO_CLAUDE_CODE), { http: 400 });
+  const cwd = hosted?.cwd || EMPTY_DIR;
+  if (!HOSTED) mkdirSync(cwd, { recursive: true });
+  const abort = new AbortController();
+  const stop = () => abort.abort();
+  signal?.addEventListener('abort', stop, { once: true });
+  const timer = setTimeout(stop, 90000);
+  const model = chatModel() || undefined;
+  try {
+    for await (const m of query({ prompt: text, options: { abortController: abort, env: hosted?.env || claudeAuth.agentEnv(process.env), cwd, model, ...(HOSTED && { pathToClaudeCodeExecutable: bin }), tools: [], allowedTools: [], mcpServers: {}, strictMcpConfig: true, settingSources: [], maxTurns: 1, systemPrompt: system } })) {
+      if (m.type !== 'result') continue;
+      if (m.is_error) throw new Error(redact(m.result || m.subtype || 'Claude returned an error.'));
+      return { text: String(m.result || ''), model: `Claude${model ? ` ${model}` : ''}` };
+    }
+    throw new Error('Claude did not answer.');
+  } catch (e) {
+    throw new Error(abort.signal.aborted ? 'Claude took too long to answer. Try again.' : redact(e.message || e));
+  } finally { clearTimeout(timer); signal?.removeEventListener('abort', stop); }
+}
+
 /** Model ids this credential can use. Only an API key can be asked (free); otherwise the list Claude Code offers, unverified. */
 async function availableModels() {
   const key = claudeAuth.agentEnv({}).ANTHROPIC_API_KEY;
@@ -1118,7 +1164,7 @@ const routes = {
   'GET /api/conversations': async () => ({ conversations: await conversations.list(chatStore()) }),
   'GET /api/conversation': (u) => conversations.read(chatStore(), q(u, 'id')),
   'POST /api/conversation/rename': (u, b) => conversations.rename(chatStore(), chatOwner(), b.id, b.title),
-  'POST /api/conversation/delete': (u, b) => conversations.remove(chatStore(), chatOwner(), b.id),
+  'POST /api/conversation/delete': async (u, b) => { const r = await conversations.remove(chatStore(), chatOwner(), b.id); await more.dropChat(b.id).catch(() => {}); return r; },
   /* ---- the folder for repositories, and the clone linked to each repo ---- */
   'GET /api/workspace': (u, b, req) => (HOSTED || memberStub() ? { hosted: true, repos: [] } : workspaceView(req, !!q(u, 'found'))),
   'GET /api/workspace/browse': (u, b, req) => { if (HOSTED) throw new Error('Not available on the hosted board.'); foldersHere(req); return links.browse(q(u, 'path')); },
@@ -1243,6 +1289,7 @@ const routes = {
   'POST /api/issue/comment': (u, b) => commentIssue(b.repo, b.number, b.body),
   'POST /api/label/create': (u, b) => createLabel(b.repo, b),
   ...providerRoutes(),
+  ...more.routes,
 
   /* ---- the delivery loop: live state, inbox, evidence-first review ---- */
   'GET /api/loop': (u) => loopApi.snapshot(checkRepo(q(u, 'repo')), { fresh: !!q(u, 'fresh') }),
@@ -1401,6 +1448,7 @@ async function forgetData(id) {
     await vaultPrefs(vault, id).clear();
     await vaultConversations(vault, id).clear();
     await vaultNotes(vault, id).clear();
+    await more.forget(id);
     await relay.unpair(id);
   }
   dropHeld(id);

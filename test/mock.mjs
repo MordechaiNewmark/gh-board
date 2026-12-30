@@ -42,6 +42,7 @@ export async function startMock({ listLoopRepos = false } = {}) {
   const grants = []; // tokens whose whole grant an OAuth app gave up (DELETE /applications/<client id>/grant)
   const revocations = []; // tokens an OAuth app took back (DELETE /applications/<client id>/token)
   let lookupsDown = false;
+  const branches = new Map(); // "owner/name:branch" -> the files committed there, for plain repos (the git data API a commit to a new branch uses)
   const server = http.createServer((req, res) => {
     const url = new URL(req.url, 'http://x');
     const send = (code, body, headers = {}) => { res.writeHead(code, { 'Content-Type': 'application/json', ...headers }); res.end(JSON.stringify(body)); };
@@ -107,8 +108,16 @@ export async function startMock({ listLoopRepos = false } = {}) {
         if (repo === 'ssoorg/secret' && rest) return send(403, { message: 'Resource protected by organization SAML enforcement.' }, { 'X-GitHub-SSO': 'required; url=https://github.com/orgs/ssoorg/sso?authorization_request=FAKE' });
         if (rest === '/leak') return send(500, { message: `server echoed ${token}` }); // a hostile/buggy upstream that echoes the credential
         if (req.method === 'GET' && rest === '/issues' && seeded.has(repo)) return send(200, seeded.get(repo));
+        const ref = /^\/git\/ref\/heads\/(.+)$/.exec(rest);
+        if (ref) return branches.has(`${repo}:${ref[1]}`) ? send(200, { ref: `refs/heads/${ref[1]}`, object: { sha: 'c'.repeat(40) } }) : send(404, { message: 'Not Found' });
+        if (req.method !== 'GET' && role === 'read' && /^\/(git|contents)\//.test(rest)) return send(403, { message: 'Resource not accessible by personal access token' });
+        if (req.method === 'POST' && rest === '/git/blobs') return send(201, { sha: 'b'.repeat(40) });
+        if (req.method === 'POST' && rest === '/git/trees') return send(201, { sha: 't'.repeat(40) });
+        if (req.method === 'POST' && rest === '/git/commits') return send(201, { sha: 'c'.repeat(40), parents: json.parents });
+        if (req.method === 'POST' && rest === '/git/refs') { branches.set(`${repo}:${String(json.ref).replace('refs/heads/', '')}`, []); return send(201, { ref: json.ref, object: { sha: json.sha } }); }
+        if (req.method === 'PUT' && rest.startsWith('/contents/')) { branches.get(`${repo}:${json.branch}`)?.push(rest.slice(10)); return send(201, { content: { path: rest.slice(10), html_url: `https://github.com/${repo}/blob/${json.branch}/${rest.slice(10)}` }, commit: { sha: 'd'.repeat(40) } }); }
         if (req.method !== 'GET') return send(201, { number: 1, html_url: 'https://example/1', labels: [], state: 'open' });
-        if (!rest) return send(200, { full_name: repo, permissions: perms(role), size: 1, default_branch: 'main' });
+        if (!rest) return send(200, { full_name: repo, private: repo !== 'acme/api' && !PUBLIC.includes(repo), permissions: perms(role), size: 1, default_branch: 'main' });
         if (/^\/issues\/\d+$/.test(rest)) return send(200, { number: Number(rest.split('/').pop()), id: 7, node_id: 'I_1', title: 't', state: 'open', labels: [], assignees: [], html_url: 'https://example/1', comments: 0, body: '' });
         return send(200, []);
       }
