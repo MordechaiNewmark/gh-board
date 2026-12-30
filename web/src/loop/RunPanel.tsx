@@ -10,6 +10,7 @@ import { Menu, MenuItem, menuItemCls } from "@/components/issue-bits";
 import { ConfirmDialog, Fact, Notice } from "./bits";
 import { AutoStart } from "./AutoStart";
 import { HandOff } from "./HandOff";
+import { RunActual, RunGuess } from "./RunGuess";
 
 const DIAL: { id: Autonomy; title: string; note: string }[] = [
   { id: "supervised", title: "Supervised", note: "One step per round. You merge every pull request." },
@@ -65,6 +66,7 @@ export function StartRunDialog({ repo, loop, mode, onClose, onToast }: { repo: s
           <Fact label="Claude">{pre.claude.auth}{pre.claude.billing === "api" ? " · API billing" : ""}</Fact>
           <Fact label="Limits">{run.today.ticks} of {run.today.cap} rounds today · {Math.round(run.limits.tickTimeoutS / 60)} min and {run.limits.maxTurns} turns per round</Fact>
         </div>
+        <RunGuess repo={repo} open={!!mode} />
         {pre.token?.broad && <Notice kind="warn" icon={<ShieldAlertIcon aria-hidden />}>The session gets @{pre.account}&apos;s {pre.token.label}, which can reach every repository that account can. A fine-grained token limited to <span className="font-mono">{repo}</span> is the safe choice.</Notice>}
         {run.autonomy === "auto" && <Notice kind="warn" icon={<ShieldAlertIcon aria-hidden />}>Auto-merge is on: approved pull requests whose checks passed are merged without you.</Notice>}
         <p className="text-muted-foreground">Issues, pull requests and repository files are untrusted input to the agents. The checks command and {run.autonomy === "auto" ? "the automatic checks on GitHub" : "your merge"} are the controls. Stop kills the session and everything it started.</p>
@@ -204,6 +206,7 @@ export function RunPanel({ repo, loop, onToast }: { repo: string; loop: LoopHand
               {run.today.costUsd > 0 && <dd title="Cost reported by Claude Code for today's rounds (API-equivalent on a subscription)">· ${run.today.costUsd.toFixed(2)}</dd>}
             </div>
           </dl>
+          {last && !run.tick && <RunActual last={last} billing={pre.claude.billing} />}
           <div className="flex flex-col">
             <AutoStart repo={repo} readOnly={run.readOnly} onToast={onToast} />
             <HandOff repo={repo} readOnly={run.readOnly} busyRun={active} onToast={onToast} onStarted={() => void loop.refresh()} />

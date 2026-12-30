@@ -23,7 +23,7 @@ export type LoopData = {
 };
 
 export type RunEvent = { t: string; type: "init" | "text" | "tool" | "tool_result" | "result" | "note" | "stderr"; sub?: boolean; text?: string; name?: string; summary?: string; isError?: boolean; model?: string };
-export type TickSummary = { id: string; kind: "tick" | "init"; startedAt: string; endedAt: string; ok: boolean; error: string; stopped: boolean; turns: number; costUsd: number; idle: boolean; text: string; denials: { tool: string; summary: string }[]; did: { dispatched: number; prOpened: number; merged: number; escalation: number }; events: RunEvent[] };
+export type TickSummary = { id: string; kind: "tick" | "init"; /** How long it took, and the guess it was started with (runner/estimate.mjs). */ ms?: number; guess?: { ms: [number, number] | null; usd: [number, number] | null; basis: string; n: number } | null; startedAt: string; endedAt: string; ok: boolean; error: string; stopped: boolean; turns: number; costUsd: number; idle: boolean; text: string; denials: { tool: string; summary: string }[]; did: { dispatched: number; prOpened: number; merged: number; escalation: number }; events: RunEvent[] };
 export type Autonomy = "supervised" | "parallel" | "auto";
 export type RunStatus = {
   repo: string; status: "idle" | "starting" | "running" | "waiting" | "paused"; mode: "" | "once" | "continuous" | "setup"; pausing: boolean; autonomy: Autonomy; parallel: number; readOnly: boolean;

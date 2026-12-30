@@ -13,6 +13,8 @@ import { ErrorText } from "@/components/toasts";
 import { toneText, type Tone } from "./plain";
 import { CiChip, ConfirmDialog, Fact, Notice, StatusMark, chip, tone } from "./bits";
 import { Explain } from "@/chat/Explain";
+import { PathStory } from "./PathStory";
+import { takeReviewIntent } from "./build";
 
 /* Only GitHub-hosted media is loaded inline; anything else in a PR comment is shown as a link the user can choose to open. */
 const INLINE_HOST = /^https:\/\/(github\.com\/user-attachments\/|github\.com\/[^/]+\/[^/]+\/assets\/|[\w.-]+\.githubusercontent\.com\/)/i;
@@ -91,6 +93,8 @@ export function Review({ repo, number, readOnly, onBack, onDone, onOpenIssue }: 
     api<IssueRuns>(`/api/loop/runs?repo=${q(repo)}&issue=${issue}&pr=${number}`).then(setRuns).catch(() => setRuns(null));
   }, [repo, number, r?.pr.head.sha, r?.issue?.number, readOnly]); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => { setR(null); setAction(null); setText(""); setReset(false); setNotes([]); void load(); }, [load]);
+  // "Ship it" pressed elsewhere lands here with the usual merge confirmation open, every warning in it.
+  useEffect(() => { if (r && r.pr.number === number && r.pr.state === "open" && !readOnly && takeReviewIntent(repo, number) === "merge") setAction("merge"); }, [r, repo, number, readOnly]);
 
   if (error) return <div className="p-6"><Notice kind="bad" action={<Button size="sm" variant="outline" onClick={() => void load()}>Try again</Button>}>Could not load pull request #{number}. <ErrorText error={error} /></Notice></div>;
   if (!r) return <div className="flex flex-col gap-3 p-4 md:p-5" aria-busy="true"><Skeleton className="h-6 w-2/3" /><Skeleton className="h-4 w-1/3" /><Skeleton className="mt-3 h-40 w-full rounded-xl" /><Skeleton className="h-24 w-full rounded-xl" /></div>;
@@ -122,6 +126,8 @@ export function Review({ repo, number, readOnly, onBack, onDone, onOpenIssue }: 
             </p>
             <Explain key={r.pr.number} kind="pr" repo={repo} number={r.pr.number} className="mt-1.5" />
           </header>
+
+          <PathStory key={`${r.pr.state}-${r.pr.head.sha}`} repo={repo} pr={number} onShip={readOnly ? undefined : () => setAction("merge")} onChange={() => { setReset(escalated); setAction("changes"); }} />
 
           <section aria-label="Can this be merged" className="rounded-xl bg-muted/60 px-3.5 py-3">
             <p className="flex items-center gap-2 text-[15px] font-semibold"><StateRing state={a.ring} className="size-4" /><span className={a.tone ? toneText[a.tone] : undefined}>{a.title}</span></p>

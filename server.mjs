@@ -32,6 +32,7 @@ import { createSessions, fileStore, redisStore, sessionCookie, readSessionCookie
 import { initProviders, providerRoutes, isClaude, runProviderChat, completeOnce, defineTool, snapshotProviders, restoreProviders, connectOpenRouter, askProvider, providerKind } from './providers/index.mjs';
 import { isHosted, prepareHosted, localOnlyRoute, savesState, checkHostedProvider, hostedNote, memberNote, computerNote, hostedClaude, hostedAgent, NO_CLAUDE_CODE, HOSTED_TOOLS_OFF, GATEWAY_ID, GATEWAY_KEY_ENV } from './hosted.mjs';
 import { createRunner } from './runner/index.mjs';
+import { createBuild, sizeOfWork } from './build.mjs';
 import { createNotifier } from './notify.mjs';
 import { createTriggers } from './triggers.mjs';
 import { RUNNABLE_SKILLS } from './runner/command.mjs';
@@ -104,6 +105,7 @@ const login = createLogin({ ...(process.env.OPENROUTER_API_URL && { openrouterAp
 const notifier = createNotifier({ dir: DATA_DIR });
 const ownerRunner = createRunner({
   onFinish: (repo, run) => { void notifier.runEnded(repo, run); },
+  sizeHint: (repo, what) => sizeOfWork(() => ownerLoopApi.snapshot(repo), what),
   dataDir: DATA_DIR, links, accounts: ownerAccounts, claudeAuth: ownerClaudeAuth, readOnly: READ_ONLY,
   workRoot: process.env.RUNNER_WORKSPACES || join(DATA_DIR, '.workspaces'), runsRoot: process.env.RUNNER_RUNS || join(DATA_DIR, '.runs'),
 });
@@ -1159,7 +1161,10 @@ async function linkedCheckout(name) {
   return checkoutDir(repo);
 }
 const atThisComputer = (req) => { if (isRemote(req, PORT)) throw new Error('Claude sign-in only works on the computer running gh-board.'); };
+// The story of a piece of work, undo, the run guess and "try it here" (build.mjs).
+const build = createBuild({ q, checkRepo, person: () => chatOwner(), member: () => currentMember(), hosted: !!HOSTED, readOnly: READ_ONLY, forRepo: (repo) => forRepo(repo), loopApi, runner, changed: (repo) => inbox.forget(chatOwner(), repo), localOnly: (req) => { if (isRemote(req, PORT)) throw new Error('This starts a program on the computer running gh-board, so it can only be pressed there.'); } });
 const routes = {
+  ...build.routes,
   'GET /api/tunnel': (url, body, req) => (HOSTED || memberStub() ? { hosted: true } : tunnel.status({ reveal: !isRemote(req, PORT) })),
   'POST /api/tunnel/enable': (url, body, req) => { localOnly(req); if (body?.confirm !== true) throw new Error('Confirmation required: turning on remote access.'); return tunnel.enable(); },
   'POST /api/tunnel/disable': (url, body, req) => { localOnly(req); return tunnel.disable(); },
@@ -1494,6 +1499,7 @@ async function forgetData(id) {
   await conversations.forget(id);
   inbox.forget(id);
   if (users.app.enabled) await users.app.forget(id);
+  build.forget(id);
   if (vault) {
     await vault.forget(id);
     await vaultPrefs(vault, id).clear();

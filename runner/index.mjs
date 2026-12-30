@@ -3,7 +3,6 @@
 // repo's workspace; this module decides WHETHER a tick may start (read-only mode, confirmation, plugin, gate,
 // caps, one run per repo), builds its sandbox-ish launch (runner/command.mjs), watches its output, and can kill
 // its whole process tree. State that matters (issues, labels, PRs) stays in GitHub.
-import { spawn } from 'node:child_process';
 import { appendFile, mkdir, readFile, readdir, rm } from 'node:fs/promises';
 import { existsSync, readFileSync, writeFileSync, renameSync } from 'node:fs';
 import { delimiter, join } from 'node:path';
@@ -15,6 +14,9 @@ import { makeScrubber, parseStreamObject, effectOf, lineSplitter } from './log.m
 import { createWorkspaces, apiReader } from './workspace.mjs';
 import { EXTERNAL_AGENTS, externalList, resolveExternal, externalPrompt, externalBranch, parseExternalLine } from './external.mjs';
 import { PRESETS, DEFAULT_PRESET, TIERS, checkTiers } from '../loop/models.mjs';
+import { localPlace, killTree } from './place.mjs';
+import { fileHistory, fromLogs, guess, accuracy, lastModel } from './estimate.mjs';
+import { createTry } from './try.mjs';
 
 const num = (v, d, min = 0) => (Number.isFinite(Number(v)) && Number(v) > min ? Number(v) : d);
 const today = () => new Date().toISOString().slice(0, 10);
@@ -34,12 +36,7 @@ export function limits(env = process.env) {
   };
 }
 
-/** Kill a process and everything it started. */
-export function killTree(child) {
-  if (!child?.pid || child.exitCode !== null) return;
-  if (process.platform === 'win32') spawn('taskkill', ['/pid', String(child.pid), '/T', '/F'], { windowsHide: true, stdio: 'ignore' }).on('error', () => {});
-  else { try { process.kill(-child.pid, 'SIGKILL'); } catch { try { child.kill('SIGKILL'); } catch {} } }
-}
+export { killTree };
 
 /**
  * @param o.dataDir     where .runner.json lives (next to the other app state)
@@ -49,8 +46,10 @@ export function killTree(child) {
  * @param o.claudeAuth  claude-auth.mjs instance (agentEnv -> the one Claude credential)
  * @param o.links       repo-links.mjs instance: the user's own clones, used instead of a workspace where there is one
  * @param o.readOnly    READ_ONLY=1: the runner refuses to start anything
+ * @param o.place       where sessions run (runner/place.mjs). There is one today: this computer
+ * @param o.sizeHint    (repo, { kind, skill, args }) => the size of the work that waits, for the time and cost guess
  */
-export function createRunner({ dataDir, workRoot, runsRoot, accounts, claudeAuth, readOnly = false, env = process.env, apiHost = '', onChange = () => {}, onFinish = () => {}, links = null }) {
+export function createRunner({ dataDir, workRoot, runsRoot, accounts, claudeAuth, readOnly = false, env = process.env, apiHost = '', onChange = () => {}, onFinish = () => {}, links = null, place = localPlace(), sizeHint = async () => '' }) {
   const lim = limits(env);
   const FILE = join(dataDir, '.runner.json');
   const workspaces = createWorkspaces({ root: workRoot, remoteBase: env.RUNNER_GIT_REMOTE_BASE || 'https://github.com', ...(links && { linked: links.pathOf, originOf: links.originOf }) });
@@ -58,6 +57,8 @@ export function createRunner({ dataDir, workRoot, runsRoot, accounts, claudeAuth
   const extraAllow = splitList(env.RUNNER_EXTRA_ALLOWED_TOOLS);
   const envPass = splitList(env.RUNNER_ENV_PASS);
   const live = new Map(); // repo key -> run state (in memory)
+  // This person's finished runs, for the guess shown before a run starts (runner/estimate.mjs). Filled the first time from the logs on disk.
+  const past = fileHistory(join(dataDir, '.run-history.json'), { seed: () => fromLogs(runsRoot) });
   let store = { version: 1, repos: {} };
   try { if (existsSync(FILE)) { const j = JSON.parse(readFileSync(FILE, 'utf8')); if (j?.repos && typeof j.repos === 'object') store = { version: 1, repos: j.repos }; } } catch { /* start clean */ }
   const save = () => { try { const tmp = `${FILE}.tmp`; writeFileSync(tmp, JSON.stringify(store, null, 2), { mode: 0o600 }); renameSync(tmp, FILE); } catch { /* state is advisory */ } };
@@ -88,8 +89,8 @@ export function createRunner({ dataDir, workRoot, runsRoot, accounts, claudeAuth
     const s = state(key); s.repo = repo; const c = cfg(key); const d = day(key);
     const t = s.tick;
     return {
-      repo, status: s.status, mode: s.mode, pausing: s.paused && s.status === 'running', autonomy: c.autonomy, parallel: c.parallel, readOnly,
-      tick: t ? { id: t.id, kind: t.kind, startedAt: t.startedAt, activity: t.activity, model: t.model, turns: t.turns, events: t.events.slice(-60), prompt: t.prompt } : null,
+      repo, place: { id: place.id, label: place.label }, status: s.status, mode: s.mode, pausing: s.paused && s.status === 'running', autonomy: c.autonomy, parallel: c.parallel, readOnly,
+      tick: t ? { id: t.id, kind: t.kind, guess: t.guess || null, startedAt: t.startedAt, activity: t.activity, model: t.model, turns: t.turns, events: t.events.slice(-60), prompt: t.prompt } : null,
       lastTick: s.lastTick, lastError: s.lastError, nextAt: s.nextAt ? new Date(s.nextAt).toISOString() : null,
       counters: c.counters, today: { ticks: d.ticks, costUsd: Math.round(d.costUsd * 100) / 100, cap: lim.dailyTicks },
       limits: { tickTimeoutS: lim.tickTimeoutMs / 1000, maxTurns: lim.maxTurns, intervalS: lim.intervalMs / 1000, dailyTicks: lim.dailyTicks, budgetUsd: lim.budgetUsd },
@@ -131,6 +132,8 @@ export function createRunner({ dataDir, workRoot, runsRoot, accounts, claudeAuth
     if (active(state(key))) throw new Error('A run is already active for this repository. Stop it first.');
     const running = [...live.entries()].filter(([k, s]) => k !== key && active(s)).length;
     if (running >= lim.maxRepos) throw new Error(`${running} repositories are already running (RUNNER_MAX_REPOS=${lim.maxRepos}). Stop one first.`);
+    const where = place.check();
+    if (!where.ok) throw new Error(where.reason || `${place.label} cannot run a session right now.`);
     const plugin = checkPlugin(pluginOpts);
     if (!plugin.ok) throw new Error(`${plugin.problem} Install it yourself: ${plugin.help.join(' && ')}`);
     return plugin;
@@ -168,6 +171,32 @@ export function createRunner({ dataDir, workRoot, runsRoot, accounts, claudeAuth
     return e;
   }
 
+  /** What is about to start, as the guess sees it, and the guess itself from this person's finished runs. */
+  async function features(repo, kind, extra = {}) {
+    const { key } = parseRepo(repo); const c = cfg(key);
+    const k = kind === 'skill' ? `skill:${extra.skill || ''}` : kind === 'external' ? `external:${extra.agent || ''}` : kind;
+    const slow = new Promise((r) => { setTimeout(() => r(''), 2500).unref?.(); }); // a guess never holds a start up
+    const [h, size] = await Promise.all([past.get().catch(() => ({ runs: [] })), Promise.race([Promise.resolve().then(() => sizeHint(repo, { kind, ...extra })).catch(() => ''), slow])]);
+    const want = { repo: key, kind: k, par: kind === 'tick' && c.autonomy !== 'supervised' ? c.parallel : 1, model: kind === 'external' ? String(extra.agent || '') : env.RUNNER_MODEL || lastModel(h.runs, { repo: key, kind: k }), size: String(size || '') };
+    const g = guess(h.runs, want);
+    return { want, runs: h.runs, guess: g.basis === 'none' ? null : { ms: g.ms, usd: g.usd, basis: g.basis, n: g.n } };
+  }
+  /** Keep one finished run for later guesses. A run the person stopped says nothing about how long runs take, so it is not kept. */
+  const remember = (t, { ok, stopped, costUsd }) => (stopped || !t.want ? Promise.resolve() : past.add({ at: t.startedAt, ...t.want, model: t.want.kind.startsWith('external:') ? t.want.model : env.RUNNER_MODEL || t.model || t.want.model, ms: Date.now() - Date.parse(t.startedAt), usd: costUsd, billing: claudeAuth.status().billing, ok, guess: t.guess }).catch(() => {}));
+
+  /**
+   * The guess shown before a run starts: a range for time and for usage, what it rests on, how close past guesses
+   * were, and what the last run of this kind really took. `ms` and `usd` are null when there is too little to go on.
+   */
+  async function estimate(repo, { kind = 'tick', skill = '', agent = '' } = {}) {
+    const { full } = parseRepo(repo);
+    if (!['tick', 'init', 'skill', 'external'].includes(kind)) throw new Error('kind must be tick, init, skill or external.');
+    const f = await features(full, kind, { skill: String(skill).slice(0, 40), agent: String(agent).slice(0, 40) });
+    const last = [...f.runs].reverse().find((r) => r.repo === f.want.repo && r.kind === f.want.kind) || null;
+    return { repo: full, kind: f.want.kind, size: f.want.size, model: f.want.model, billing: claudeAuth.status().billing, basis: f.guess?.basis || 'none', n: f.guess?.n || 0, ms: f.guess?.ms || null, usd: f.guess?.usd || null,
+      accuracy: accuracy(f.runs), last: last && { at: last.at, ms: last.ms, usd: last.usd, ok: last.ok, guess: last.guess || null }, known: f.runs.length };
+  }
+
   /** Run one session to completion. Resolves with a summary; never rejects for a failed tick. */
   async function runSession(repo, key, kind, extra = {}) {
     const s = state(key); const c = cfg(key);
@@ -182,9 +211,10 @@ export function createRunner({ dataDir, workRoot, runsRoot, accounts, claudeAuth
     try { const shim = jqShim({ dir: join(dataDir, '.runner-bin'), env: childEnv }); if (shim) { const k = Object.keys(childEnv).find((x) => x.toLowerCase() === 'path') || 'PATH'; childEnv[k] = `${shim}${delimiter}${childEnv[k] || ''}`; } } catch {}
     const scrub = makeScrubber([acct.token, childEnv.ANTHROPIC_API_KEY, childEnv.CLAUDE_CODE_OAUTH_TOKEN], (x) => claudeAuth.scrub(accounts.scrub(x)));
 
+    const feat = await features(repo, kind, extra);
     const id = new Date().toISOString().replace(/[:.]/g, '-');
     await mkdir(runsDir(repo), { recursive: true });
-    const t = { id, kind, startedAt: new Date().toISOString(), activity: 'Starting Claude Code…', model: '', turns: 0, events: [], file: join(runsDir(repo), `${id}.jsonl`), write: Promise.resolve(), prompt: args[1], tools: new Map(), did: { dispatched: 0, prOpened: 0, merged: 0, escalation: 0 } };
+    const t = { want: feat.want, guess: feat.guess, id, kind, startedAt: new Date().toISOString(), activity: 'Starting Claude Code…', model: '', turns: 0, events: [], file: join(runsDir(repo), `${id}.jsonl`), write: Promise.resolve(), prompt: args[1], tools: new Map(), did: { dispatched: 0, prOpened: 0, merged: 0, escalation: 0 } };
     s.tick = t; s.status = 'running'; s.lastError = '';
     day(key).ticks += 1; c.counters.ticks += 1; save();
     record(t, scrub, { type: 'note', text: `${kind === 'init' ? 'Setup' : kind === 'skill' ? 'Skill run' : 'Tick'} started as @${acct.login} in ${autonomy} mode: ${args[1]}${ws.warning ? ` · ${ws.warning}` : ''}` });
@@ -192,16 +222,16 @@ export function createRunner({ dataDir, workRoot, runsRoot, accounts, claudeAuth
 
     return new Promise((done) => {
       let result = null; let timedOut = false; let pluginMissing = false;
-      const child = spawn(bin.command, [...bin.prefix, ...args], { cwd: ws.dir, env: childEnv, shell: false, windowsHide: true, detached: process.platform !== 'win32', stdio: ['ignore', 'pipe', 'pipe'] });
+      const child = place.spawn(bin.command, [...bin.prefix, ...args], { cwd: ws.dir, env: childEnv, shell: false, windowsHide: true, detached: process.platform !== 'win32', stdio: ['ignore', 'pipe', 'pipe'] });
       s.child = child;
-      const timer = setTimeout(() => { timedOut = true; record(t, scrub, { type: 'note', text: `Timed out after ${Math.round(lim.tickTimeoutMs / 60000)} minutes; killing the session.` }); killTree(child); }, lim.tickTimeoutMs);
+      const timer = setTimeout(() => { timedOut = true; record(t, scrub, { type: 'note', text: `Timed out after ${Math.round(lim.tickTimeoutMs / 60000)} minutes; killing the session.` }); place.kill(child); }, lim.tickTimeoutMs);
       const out = lineSplitter((line) => {
         let o; try { o = JSON.parse(line); } catch { record(t, scrub, { type: 'note', text: line.slice(0, 500) }); return; }
         for (const raw of parseStreamObject(o)) {
           const ev = clean(scrub, raw);
           if (ev.type === 'init') {
             t.model = ev.model;
-            if (!ev.plugin) { pluginMissing = true; record(t, scrub, { type: 'note', text: 'The delivery-loop plugin did not load in this session; stopping.' }); killTree(child); }
+            if (!ev.plugin) { pluginMissing = true; record(t, scrub, { type: 'note', text: 'The delivery-loop plugin did not load in this session; stopping.' }); place.kill(child); }
           } else if (ev.type === 'tool') {
             t.tools.set(ev.id, ev);
             t.activity = `${ev.sub ? 'Agent: ' : ''}${ev.name === 'Bash' ? '$ ' : `${ev.name} `}${scrub(ev.summary)}`.slice(0, 240);
@@ -230,9 +260,10 @@ export function createRunner({ dataDir, workRoot, runsRoot, accounts, claudeAuth
         day(key).costUsd += cost; c.counters.costUsd = Math.round((c.counters.costUsd + cost) * 10000) / 10000;
         const stopped = s.stopping;
         const error = spawnError ? scrub(spawnError.message) : stopped ? 'Stopped.' : timedOut ? 'Timed out.' : pluginMissing ? 'The delivery-loop plugin did not load.' : result?.isError ? (result.text || result.subtype || 'The session ended with an error.') : !result ? `Claude Code exited with code ${code} before finishing.` : '';
-        const summary = { id, kind, startedAt: t.startedAt, endedAt: new Date().toISOString(), ok: !error, error: String(error).slice(0, 600), stopped, turns: result?.turns || 0, costUsd: cost, did: t.did, idle: !error && t.did.dispatched === 0 && t.did.merged === 0, denials: result?.denials || [], text: scrub(result?.text || '').slice(0, 3000) };
+        const summary = { id, kind, ms: Date.now() - Date.parse(t.startedAt), guess: t.guess, startedAt: t.startedAt, endedAt: new Date().toISOString(), ok: !error, error: String(error).slice(0, 600), stopped, turns: result?.turns || 0, costUsd: cost, did: t.did, idle: !error && t.did.dispatched === 0 && t.did.merged === 0, denials: result?.denials || [], text: scrub(result?.text || '').slice(0, 3000) };
         record(t, scrub, { type: 'note', text: `${kind === 'init' ? 'Setup' : kind === 'skill' ? 'Skill run' : 'Tick'} ${error ? `ended: ${summary.error}` : summary.idle ? 'finished: nothing to dispatch.' : 'finished.'}` });
         await t.write;
+        await remember(t, { ok: !error, stopped, costUsd: cost });
         s.child = null; s.tick = null; s.lastTick = { ...summary, events: t.events.slice(-80) };
         save(); onChange(repo);
         try { onFinish(repo, summary); } catch {}
@@ -339,9 +370,10 @@ export function createRunner({ dataDir, workRoot, runsRoot, accounts, claudeAuth
     const wt = join(ws.dir, '.worktrees', `ext-${agent}-${n}`);
     const agentEnv = buildEnv({ base: env, token: null, claudeEnv: {}, pass: [...def.envPass, ...envPass], apiHost });
     const scrub = makeScrubber([acct.token, ...def.envPass.map((k) => env[k])], (x) => claudeAuth.scrub(accounts.scrub(x)));
+    const feat = await features(full, 'external', { agent, issue: n });
     const id = new Date().toISOString().replace(/[:.]/g, '-');
     await mkdir(runsDir(full), { recursive: true });
-    const t = { id, kind: 'skill', startedAt: new Date().toISOString(), activity: `Starting ${def.label}…`, model: def.label, turns: 0, events: [], file: join(runsDir(full), `${id}.jsonl`), write: Promise.resolve(), prompt: `${def.label} implements #${n}`, tools: new Map(), did: { dispatched: 1, prOpened: 0, merged: 0, escalation: 0 } };
+    const t = { want: feat.want, guess: feat.guess, id, kind: 'skill', startedAt: new Date().toISOString(), activity: `Starting ${def.label}…`, model: def.label, turns: 0, events: [], file: join(runsDir(full), `${id}.jsonl`), write: Promise.resolve(), prompt: `${def.label} implements #${n}`, tools: new Map(), did: { dispatched: 1, prOpened: 0, merged: 0, escalation: 0 } };
     s.tick = t; s.status = 'running';
     day(key).ticks += 1; c.counters.ticks += 1; save();
     record(t, scrub, { type: 'note', text: `${def.label} started on #${n} as @${acct.login}'s task, branch ${branch}.` });
@@ -360,10 +392,10 @@ export function createRunner({ dataDir, workRoot, runsRoot, accounts, claudeAuth
       note(`Worktree ready; ${def.label} is working.`);
       // The agent
       const outcome = await new Promise((done) => {
-        const child = spawn(bin.command, [...bin.prefix, ...def.args()], { cwd: wt, env: agentEnv, shell: bin.shell, windowsHide: true, detached: process.platform !== 'win32', stdio: ['pipe', 'pipe', 'pipe'] });
+        const child = place.spawn(bin.command, [...bin.prefix, ...def.args()], { cwd: wt, env: agentEnv, shell: bin.shell, windowsHide: true, detached: process.platform !== 'win32', stdio: ['pipe', 'pipe', 'pipe'] });
         s.child = child;
         let timedOut = false; let spawnErr = null;
-        const timer = setTimeout(() => { timedOut = true; killTree(child); }, lim.tickTimeoutMs);
+        const timer = setTimeout(() => { timedOut = true; place.kill(child); }, lim.tickTimeoutMs);
         const out = lineSplitter((line) => { for (const ev of parseExternalLine(line)) { if (ev.type === 'tool') t.activity = `$ ${scrub(ev.summary)}`.slice(0, 240); else if (ev.type === 'text') t.activity = scrub(ev.text).split('\n')[0].slice(0, 240); record(t, scrub, ev); } onChange(full); });
         child.stdout.setEncoding('utf8'); child.stderr.setEncoding('utf8');
         child.stdout.on('data', (d) => out.push(d));
@@ -384,11 +416,11 @@ export function createRunner({ dataDir, workRoot, runsRoot, accounts, claudeAuth
       note('Running the gate on its work…');
       const gateCmd = String(conf.GATE_CMD || '').trim();
       const gate = await new Promise((done) => {
-        const p = spawn(gateCmd, { cwd: wt, env: agentEnv, shell: true, windowsHide: true, detached: process.platform !== 'win32', stdio: ['ignore', 'pipe', 'pipe'] });
+        const p = place.spawn(gateCmd, [], { cwd: wt, env: agentEnv, shell: true, windowsHide: true, detached: process.platform !== 'win32', stdio: ['ignore', 'pipe', 'pipe'] });
         s.child = p;
         let tail = ''; const keep = (d) => { tail = (tail + d).slice(-1500); };
         p.stdout.on('data', keep); p.stderr.on('data', keep);
-        const timer = setTimeout(() => killTree(p), lim.tickTimeoutMs);
+        const timer = setTimeout(() => place.kill(p), lim.tickTimeoutMs);
         p.on('error', (e) => { clearTimeout(timer); done({ ok: false, tail: e.message }); });
         p.on('close', (code) => { clearTimeout(timer); done({ ok: code === 0, tail }); });
       });
@@ -415,9 +447,10 @@ export function createRunner({ dataDir, workRoot, runsRoot, accounts, claudeAuth
       await rm(wt, { recursive: true, force: true }).catch(() => {});
       await git(['-C', ws.dir, 'worktree', ...(workspaces.isLinked(repo) ? ['remove', '--force', '--', wt] : ['prune'])]).catch(() => {}); // in the user's clone, only ours
       const stopped = s.stopping;
-      const summary = { id, kind: 'skill', startedAt: t.startedAt, endedAt: new Date().toISOString(), ok: !error, error, stopped, turns: 0, costUsd: 0, did: t.did, idle: false, denials: [], text: error ? '' : `${def.label} opened a pull request for #${n}.` };
+      const summary = { id, kind: 'skill', ms: Date.now() - Date.parse(t.startedAt), guess: t.guess, startedAt: t.startedAt, endedAt: new Date().toISOString(), ok: !error, error, stopped, turns: 0, costUsd: 0, did: t.did, idle: false, denials: [], text: error ? '' : `${def.label} opened a pull request for #${n}.` };
       record(t, scrub, { type: 'note', text: error ? `${def.label} run ended: ${error}` : `${def.label} run finished.` });
       await t.write;
+      await remember(t, { ok: !error, stopped, costUsd: null }); // what the other agent used is not reported to us
       s.child = null; s.tick = null; s.lastTick = { ...summary, events: t.events.slice(-80) };
       if (error && !stopped) s.lastError = error;
       s.status = 'idle'; s.mode = ''; s.stopping = false;
@@ -436,13 +469,13 @@ export function createRunner({ dataDir, workRoot, runsRoot, accounts, claudeAuth
     if (!active(s)) return pub(key, full);
     s.stopping = true;
     if (s.timer) clearTimeout(s.timer);
-    killTree(s.child);
+    place.kill(s.child);
     s.wake?.(); s.resume?.();
     onChange(full);
     return pub(key, full);
   }
   /** Global kill switch. */
-  function stopAll() { const out = []; for (const [key, s] of live) if (active(s)) { stop(key); out.push(key); } return { stopped: out }; }
+  function stopAll() { const out = []; for (const [key, s] of live) if (active(s)) { stop(key); out.push(key); } void tries.stop(); return { stopped: out }; }
   /** Pause: let the current tick finish, then do not start another until resumed. */
   function pause(repo) {
     const { full, key } = parseRepo(repo); const s = state(key);
@@ -513,8 +546,8 @@ export function createRunner({ dataDir, workRoot, runsRoot, accounts, claudeAuth
       const args = ['-p', 'Reply with the single word ok.', '--model', model, '--max-turns', '1', '--output-format', 'stream-json', '--verbose', '--tools', '', '--permission-mode', 'dontAsk', '--permission-prompts', 'none', '--strict-mcp-config', '--no-chrome', '--no-session-persistence'];
       const started = Date.now();
       let result = null; let served = ''; let errText = '';
-      const child = spawn(bin.command, [...bin.prefix, ...args], { cwd, env: childEnv, shell: false, windowsHide: true, detached: process.platform !== 'win32', stdio: ['ignore', 'pipe', 'pipe'] });
-      const timer = setTimeout(() => { errText = 'Timed out after 90 seconds.'; killTree(child); }, 90000);
+      const child = place.spawn(bin.command, [...bin.prefix, ...args], { cwd, env: childEnv, shell: false, windowsHide: true, detached: process.platform !== 'win32', stdio: ['ignore', 'pipe', 'pipe'] });
+      const timer = setTimeout(() => { errText = 'Timed out after 90 seconds.'; place.kill(child); }, 90000);
       const out = lineSplitter((line) => { try { const o = JSON.parse(line); if (o.type === 'system' && o.subtype === 'init') served = o.model || ''; for (const ev of parseStreamObject(o)) if (ev.type === 'result') result = ev; } catch { /* not JSON */ } });
       child.stdout.setEncoding('utf8'); child.stderr.setEncoding('utf8');
       child.stdout.on('data', (d) => out.push(d)); child.stderr.on('data', (d) => { if (errText.length < 600) errText += d; });
@@ -565,6 +598,10 @@ export function createRunner({ dataDir, workRoot, runsRoot, accounts, claudeAuth
     return { runs: out, costUsd: sum(out), exactCostUsd: sum(out.filter((r) => !r.shared)) };
   }
 
+  // "Try it on this computer" (runner/try.mjs): one pull request's branch, started only after its own confirmation.
+  const tries = createTry({ prepare: (repo) => prepare(repo, 'try', { gate: false }), reader: (repo) => workspaces.reader(repo), childEnv: () => buildEnv({ base: env, token: null, claudeEnv: {}, pass: envPass }),
+    place, scrub: (x) => claudeAuth.scrub(accounts.scrub(x)), readOnly, maxMs: num(env.RUNNER_TRY_MINUTES, 30) * 60000, onChange });
+
   const status = (repo) => { const { full, key } = parseRepo(repo); return pub(key, full); };
   const anyActive = () => [...live.values()].some(active);
   /** Every repo with a run now or since the server started, for the agents list. */
@@ -575,7 +612,7 @@ export function createRunner({ dataDir, workRoot, runsRoot, accounts, claudeAuth
   });
   /** Repos (lowercase owner/name) with a run in progress. */
   const activeRepos = () => [...live.entries()].filter(([, s]) => active(s)).map(([key]) => key);
-  process.once('exit', () => { for (const s of live.values()) killTree(s.child); });
+  process.once('exit', () => { for (const s of live.values()) place.kill(s.child); tries.killNow(); });
 
-  return { start, stop, stopAll, pause, resume, setup, runSkill, setAutonomy, status, preflight, readiness: repoReadiness, readerFor, modulesOf, modelChoice, setModelChoice, testModels, history, log, issueRuns, runExternal, externalAgents, anyActive, agents, activeRepos, workspaces, limits: lim };
+  return { start, stop, stopAll, pause, resume, setup, runSkill, setAutonomy, status, preflight, readiness: repoReadiness, readerFor, modulesOf, modelChoice, setModelChoice, testModels, history, log, issueRuns, runExternal, externalAgents, estimate, tryStart: tries.start, tryStop: tries.stop, tryStatus: tries.status, anyActive, agents, activeRepos, workspaces, limits: lim };
 }

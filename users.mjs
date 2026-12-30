@@ -27,6 +27,7 @@ import { isGithubId } from './github-users.mjs';
 import { createGithubApp } from './github-app.mjs';
 import { DEFAULT_PRESET } from './loop/models.mjs';
 import { DAILY_MEMBER_ROUTES } from './daily.mjs';
+import { BUILD_MEMBER_ROUTES } from './build.mjs';
 
 export const MEMBER_ROUTES = new Set([
   'GET /', 'GET /api/download', 'POST /api/approve', 'POST /api/chat',
@@ -46,6 +47,7 @@ export const MEMBER_ROUTES = new Set([
   'GET /api/workspace', 'GET /api/computer', 'POST /api/computer/code', 'POST /api/computer/unpair', 'POST /api/computer/clone',
   'GET /api/tunnel', 'GET /api/login/claude', 'GET /api/runner', 'GET /api/runner/status', 'GET /api/runner/agents',
   ...DAILY_MEMBER_ROUTES, // the morning brief and "What's new": each person's own
+  ...BUILD_MEMBER_ROUTES,
 ]);
 
 /** Throws on a request body a member may not send. */
