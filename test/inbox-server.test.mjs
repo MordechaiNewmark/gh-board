@@ -89,7 +89,7 @@ test('many dismissals at once: none is lost', async () => {
 });
 
 test('a note and a pin still being written while the account is deleted leave nothing behind', async () => {
-  db.slow(/gh-board:(notes|inbox):/, 400);
+  db.slow(/^\W*H?SET\W+gh-board:(notes|inbox):/, 1500); // written only after the deletion is through
   const held = [send('/api/notes', { cookie: bob, body: { repo: 'team/loop', text: 'late note' } }), send('/api/inbox/pin', { cookie: bob, body: { repo: 'acme/late', pinned: true } })];
   await new Promise((r) => setTimeout(r, 100));
   const gone = await send('/api/account/delete', { cookie: bob, body: { confirm: 'bob' } });
