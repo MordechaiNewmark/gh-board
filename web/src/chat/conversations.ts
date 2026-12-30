@@ -5,7 +5,7 @@ import { api, errMsg, q } from "@/lib/api";
 export type ConversationMeta = { id: string; repo: string; title: string; createdAt: number; updatedAt: number };
 type SavedPart =
   | { type: "text"; text: string }
-  | { type: "tool-call"; id: string; name: string; args: Record<string, unknown>; result?: string; isError?: boolean; approval?: { id: string; state: string; input?: unknown }; file?: { name: string; size: number } };
+  | { type: "tool-call"; id: string; name: string; args: Record<string, unknown>; result?: string; isError?: boolean; approval?: { id: string; state: string; input?: unknown; note?: string }; file?: { name: string; size: number }; created?: { number: number; title: string; depth: number; ready?: boolean; gaps?: number }[] };
 export type SavedMessage =
   | { role: "user"; id: string; text: string; claude: boolean; at: number; files?: { name: string; type: string }[] }
   | { role: "assistant"; parts: SavedPart[]; at: number };

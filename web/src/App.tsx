@@ -1,10 +1,11 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type HTMLAttributes, type ReactNode } from "react";
-import { ChevronDownIcon, CircleAlertIcon, CircleHelpIcon, FileCode2Icon, FolderGit2Icon, InboxIcon, KanbanIcon, ListTreeIcon, LogOutIcon, Maximize2Icon, MenuIcon, MessageSquareIcon, MonitorIcon, PanelLeftIcon, PanelRightIcon, PencilIcon, PlusIcon, RefreshCwIcon, SearchIcon, SettingsIcon, ShieldCheckIcon, SquarePenIcon, Trash2Icon, XIcon, type LucideIcon } from "lucide-react";
+import { ChevronDownIcon, CircleAlertIcon, CircleHelpIcon, FileCode2Icon, FolderGit2Icon, InboxIcon, KanbanIcon, ListTreeIcon, LogOutIcon, Maximize2Icon, MenuIcon, MessageSquareIcon, MonitorIcon, MoreHorizontalIcon, PanelLeftIcon, PanelRightIcon, PencilIcon, PlusIcon, RefreshCwIcon, SearchIcon, SettingsIcon, ShieldCheckIcon, SquarePenIcon, Trash2Icon, XIcon, type LucideIcon } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { IconButton, Tip } from "@/components/bits";
 import { EmptyState, GithubIcon, UserAvatar } from "@/components/issue-bits";
-import { Menu, MenuItem, MenuLabel, MenuSeparator, MoreButton } from "@/components/menu";
+import { Menu, MenuChoice, MenuItem, MenuLabel, MenuSeparator, MoreButton } from "@/components/menu";
+import { Skeleton } from "@/components/ui/skeleton";
 import { Toaster, useToasts } from "@/components/toasts";
 import { readFlag, useMedia, writeFlag } from "@/hooks/use-media";
 import { useResizable } from "@/hooks/use-resizable";
@@ -16,12 +17,13 @@ import { SettingsDialog } from "./SettingsDialog";
 import { removeChat, renameChat } from "./chat/actions";
 import { ChatList } from "./chat/ChatList";
 import { ChatControlsContext, ChatStarters, ChatWelcome, ComposerFooter, ComposerPlus, useChatCommand } from "./chat/ComposerControls";
+import { ComposerDock, useChatDecision } from "./chat/Decision";
 import { Palette } from "./chat/Palette";
 import { RepoButton } from "./chat/RepoButton";
 import { SignInDialog, type SignInRequest } from "./chat/SignInDialog";
 import { OPENROUTER, takeOpenRouterCallback } from "./chat/login";
 import { refreshProviders } from "./settings/providers";
-import { ChatRuntimeProvider, chatCtx, chatNotices, chooseRepo, newChat, openConversation, useChatSessions } from "./chat/runtime";
+import { ChatRuntimeProvider, chatCtx, chatNotices, chooseRepo, markSeen, newChat, openConversation, useChatSessions } from "./chat/runtime";
 import { conversationList, refreshConversations, useConversations } from "./chat/conversations";
 import { refreshWorkspace, useWorkspace, useWorkspacePolling } from "@/lib/workspace";
 import { FolderSetup } from "./settings/FolderSection";
@@ -46,14 +48,13 @@ type BoardView = "board" | "tree" | "code" | "inbox" | "repo";
 type BoardMode = "auto" | "loop" | "classic";
 /* The board's views: rows in the sidebar in Board mode, tabs in the side panel, and the phone's bottom bar after Chat. */
 const BOARD_VIEWS: { id: BoardView; label: string; short: string; icon: LucideIcon; wide?: boolean }[] = [
-  { id: "board", label: "Board", short: "Board", icon: KanbanIcon }, { id: "tree", label: "Hierarchy", short: "Tree", icon: ListTreeIcon },
-  { id: "code", label: "Code", short: "Code", icon: FileCode2Icon, wide: true }, { id: "inbox", label: "Inbox", short: "Inbox", icon: InboxIcon, wide: true },
+  { id: "inbox", label: "Inbox", short: "Inbox", icon: InboxIcon, wide: true }, { id: "board", label: "Board", short: "Board", icon: KanbanIcon },
+  { id: "tree", label: "Hierarchy", short: "Tree", icon: ListTreeIcon }, { id: "code", label: "Code", short: "Code", icon: FileCode2Icon, wide: true },
   { id: "repo", label: "Repo", short: "Repo", icon: ShieldCheckIcon, wide: true },
 ];
-const PHONE_ORDER: BoardView[] = ["board", "inbox", "tree", "code", "repo"];
 /* A touch screen should not open its keyboard just because the chat is on screen. */
 const TOUCH = typeof window !== "undefined" && window.matchMedia("(pointer: coarse)").matches;
-const THREAD_COMPONENTS = { ToolFallback: ToolCard, ToolGroup, Indicator: ChatIndicator, Welcome: ChatWelcome, Starters: ChatStarters, ComposerPlus, ComposerFooter, useComposerCommand: useChatCommand };
+const THREAD_COMPONENTS = { ToolFallback: ToolCard, ToolGroup, Indicator: ChatIndicator, Welcome: ChatWelcome, Starters: ChatStarters, ComposerPlus, ComposerFooter, ComposerDock, useComposerCommand: useChatCommand, useComposerDecision: useChatDecision };
 const EMPTY: BoardData = { columns: [], prefix: "status:", issues: [] };
 const NAV_OPEN = "gh-board:nav-open", PANEL_OPEN = "gh-board:panel-open";
 
@@ -132,6 +133,9 @@ export default function App() {
   const [autoApprove, setAutoApprove] = useState(false);
   const [boardMode, setBoardMode] = useState<BoardMode>(() => (stored("gh-board:board-mode") as BoardMode) || "auto");
   const [inboxSel, setInboxSel] = useState("");
+  const [finding, setFinding] = useState(false); // the phone's filter, opened over the board header
+  // The chat that was open comes back after a reload: until it has, its place holds grey bars, not the start screen.
+  const [settling, setSettling] = useState(() => !!stored("gh-board:chat"));
   const loop = useLoop(repo, !!auth.connected);
   const { toasts, push: toast, dismiss } = useToasts();
   const filterRef = useRef<HTMLInputElement>(null);
@@ -169,18 +173,19 @@ export default function App() {
     if (a.signedIn && claimBrowser(a.member ? `u:${a.uid ?? a.me ?? ""}` : "owner")) { window.location.reload(); return; }
     setAuth(a); setBooted(true);
     // The saved chats do not need GitHub: without this, Recents stayed on "Loading" for someone with no account connected.
-    if (!a.connected) { setRepos([]); setAuthOpen(true); void refreshConversations(); return; }
+    if (!a.connected) { setRepos([]); setAuthOpen(true); setSettling(false); void refreshConversations(); return; }
     setReposLoading(true);
-    setRepos((await api<Repo[]>("/api/repos").catch(() => [])).filter((r) => r.issues));
-    setReposLoading(false);
-    // Listing repos is what reveals a revoked token, so pick up each account's fresh status afterwards.
-    if ((a.accounts?.length ?? 0) > 1) { const again = await api<Auth>("/api/auth/status").catch(() => null); if (again?.connected) setAuth(again); }
     void load(stored("repo"));
-    // Come back to the chat that was open.
+    // Come back to the chat that was open. The list of repositories can take its time; the chat does not wait for it.
+    const listed = api<Repo[]>("/api/repos").catch(() => []).then((rs) => { setRepos(rs.filter((r) => r.issues)); setReposLoading(false); });
     await refreshConversations();
     const last = conversationList().find((c) => c.id === stored("gh-board:chat"));
     if (last) { if (last.repo) { store("repo", last.repo); setRepo(last.repo); void load(last.repo); } await openConversation(last.id).catch(() => {}); }
     else if (stored("repo")) chooseRepo(stored("repo"));
+    setSettling(false);
+    await listed;
+    // Listing repos is what reveals a revoked token, so pick up each account's fresh status afterwards.
+    if ((a.accounts?.length ?? 0) > 1) { const again = await api<Auth>("/api/auth/status").catch(() => null); if (again?.connected) setAuth(again); }
   }, [load]);
   useEffect(() => { void boot(); }, [boot]);
   const refreshAuth = useCallback(async () => { const a = await api<Auth>("/api/auth/status").catch(() => null); if (a) setAuth(a); }, []);
@@ -244,7 +249,11 @@ export default function App() {
     if (!now || now.repo === repo) return;
     if (now.blank && !now.running) { if (repo) chooseRepo(repo); } else if (now.repo) setBoardRepo(now.repo);
   };
-  const goBoard = (v: BoardView = boardView) => { setDrawer(false); setBoardView(v); setMode("board"); };
+  const goBoard = (v: BoardView = boardView) => { setDrawer(false); setFinding(false); setBoardView(v); setMode("board"); };
+  // "Show on the board" under a receipt: beside the chat where there is room, otherwise the board itself.
+  const showOnBoard = (name: string) => { if (name) setBoardRepo(name); setBoardView("board"); if (desktop) showPanel(true); else goBoard("board"); };
+  useEffect(() => { chatCtx.showBoard = showOnBoard; });
+  useEffect(() => { chatCtx.chatShown = chat; if (chat) markSeen(); }, [chat]);
   /* From inside the board (a card's "review", a tab): stay beside the chat when the board is in the side panel. */
   const showView = (v: BoardView) => { setBoardView(v); if (!paneled) setMode("board"); };
   // The picker: an unsent chat takes the repo, a started chat keeps its own and a new one begins. In Board mode only the board changes.
@@ -270,7 +279,7 @@ export default function App() {
     catch (e) { put(prev); toast(`Move failed: ${errMsg(e)}`, "error"); }
   };
 
-  // Shortcuts: Ctrl+K search, / filter, n new issue, r refresh, 0 chat, 1-5 board views. The plain keys are ignored while typing or when a dialog is open.
+  // Shortcuts: Ctrl+K search, / filter, n new issue, r refresh, 0 chat, 1-5 board views in the order they are listed. The plain keys are ignored while typing or when a dialog is open.
   const keys = useRef({ goChat, goBoard, showView });
   keys.current = { goChat, goBoard, showView };
   useEffect(() => {
@@ -358,33 +367,48 @@ export default function App() {
     </>
   );
 
-  /* The board's own controls: which board, the filter, refresh, new issue. */
-  const boardTools = (
+  /* The board's own controls: which board, the filter, refresh, new issue. On a phone they fit one row: the filter opens
+     over the row from its icon, and the board type and refresh sit in a menu. */
+  const narrow = !desktop;
+  const canFilter = view === "board" || view === "tree";
+  const filterBox = (
+    <div className={cn("relative min-w-0", paneled ? "w-44 flex-1" : narrow ? "flex-1" : "w-60")}>
+      <SearchIcon aria-hidden className="pointer-events-none absolute left-2.5 top-1/2 size-3.5 -translate-y-1/2 text-muted-foreground" />
+      <Input ref={filterRef} aria-label="Filter issues" aria-keyshortcuts="/" name="issue-filter" autoComplete="off" spellCheck={false} placeholder="Filter by title, label, @person" value={filter} autoFocus={narrow}
+        onChange={(e) => setFilter(e.target.value)}
+        onKeyDown={(e) => { if (e.key === "Escape") { setFilter(""); setFinding(false); e.currentTarget.blur(); } }}
+        className="h-8 bg-background px-8 text-[13px] shadow-none md:text-[13px] max-md:h-10 max-md:text-base" />
+      {filter || narrow
+        ? <button type="button" aria-label={filter ? "Clear filter" : "Close the filter"} onClick={() => { if (filter) { setFilter(""); filterRef.current?.focus(); } else setFinding(false); }} className="absolute right-1.5 top-1/2 flex size-5 -translate-y-1/2 items-center justify-center rounded text-muted-foreground hover:bg-accent hover:text-foreground max-md:right-0 max-md:size-10"><XIcon className="size-3.5" /></button>
+        : <kbd aria-hidden className="pointer-events-none absolute right-2 top-1/2 hidden -translate-y-1/2 md:inline-flex">/</kbd>}
+    </div>
+  );
+  const boardTools = narrow ? (
+    finding && canFilter ? filterBox : (
+      <>
+        {canFilter && <IconButton label={filter ? `Filter issues, now "${filter}"` : "Filter issues"} tip={false} className="relative" onClick={() => setFinding(true)}><SearchIcon />{filter && <span aria-hidden className="absolute right-1.5 top-1.5 size-1.5 rounded-full bg-foreground" />}</IconButton>}
+        <Button size="sm" variant="outline" className="min-w-11 px-2.5 shadow-none" title="New issue" onClick={() => newIssue()}><PlusIcon /><span className="sr-only">New issue</span></Button>
+        <Menu label="More for this board" align="end" trigger={<button type="button" aria-label="More for this board" className="-mr-1.5 flex size-11 shrink-0 items-center justify-center rounded-md text-muted-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring/60 data-[state=open]:bg-accent"><MoreHorizontalIcon aria-hidden className="size-4" /></button>}>
+          {view === "board" && repo && <><MenuLabel>Board type</MenuLabel><MenuChoice checked={loopMode} onSelect={() => pickBoard("loop")}>Loop</MenuChoice><MenuChoice checked={!loopMode} onSelect={() => pickBoard("classic")}>Classic</MenuChoice><MenuSeparator /></>}
+          <MenuItem icon={RefreshCwIcon} disabled={!repo || loading} onSelect={refresh}>Refresh</MenuItem>
+        </Menu>
+      </>
+    )
+  ) : (
     <>
       {view === "board" && repo && (
-        <div role="group" aria-label="Board type" data-tour="boardtype" className="flex h-7 shrink-0 items-center rounded-lg bg-accent p-0.5 text-[13px] pointer-coarse:h-12">
+        <div role="group" aria-label="Board type" data-tour="boardtype" className="flex h-7 shrink-0 items-center rounded-lg bg-accent p-0.5 text-[13px]">
           {(["loop", "classic"] as const).map((m) => (
             <button key={m} type="button" aria-pressed={(m === "loop") === loopMode} onClick={() => pickBoard(m)} title={m === "loop" ? "The delivery loop's own states. The loop moves the cards." : "Your status:<Column> board. You move the cards."}
-              className={cn("h-full rounded-md px-2.5 transition-colors pointer-coarse:min-w-14", (m === "loop") === loopMode ? "bg-background text-foreground shadow-xs" : "text-muted-foreground hover:text-foreground")}>
+              className={cn("h-full rounded-md px-2.5 transition-colors", (m === "loop") === loopMode ? "bg-background text-foreground shadow-xs" : "text-muted-foreground hover:text-foreground")}>
               {m === "loop" ? "Loop" : "Classic"}
             </button>
           ))}
         </div>
       )}
-      {(view === "board" || view === "tree") && (
-        <div className={cn("relative min-w-0", paneled ? "w-44 flex-1" : "order-last w-full md:order-none md:w-60")}>
-          <SearchIcon aria-hidden className="pointer-events-none absolute left-2.5 top-1/2 size-3.5 -translate-y-1/2 text-muted-foreground" />
-          <Input ref={filterRef} aria-label="Filter issues" aria-keyshortcuts="/" name="issue-filter" autoComplete="off" spellCheck={false} placeholder="Filter by title, label, @person" value={filter}
-            onChange={(e) => setFilter(e.target.value)}
-            onKeyDown={(e) => { if (e.key === "Escape") { setFilter(""); e.currentTarget.blur(); } }}
-            className="h-8 bg-background px-8 text-[13px] shadow-none md:text-[13px]" />
-          {filter
-            ? <button type="button" aria-label="Clear filter" onClick={() => { setFilter(""); filterRef.current?.focus(); }} className="absolute right-1.5 top-1/2 flex size-5 -translate-y-1/2 items-center justify-center rounded text-muted-foreground hover:bg-accent hover:text-foreground"><XIcon className="size-3.5" /></button>
-            : <kbd aria-hidden className="pointer-events-none absolute right-2 top-1/2 hidden -translate-y-1/2 md:inline-flex">/</kbd>}
-        </div>
-      )}
+      {canFilter && filterBox}
       <IconButton label="Refresh" tip="Refresh (r)" aria-keyshortcuts="r" disabled={!repo || loading} onClick={refresh}><RefreshCwIcon className={cn((loading || loop.loading) && "animate-spin motion-reduce:animate-none")} /></IconButton>
-      <Button size="sm" variant="outline" className="shadow-none max-md:min-w-11 max-md:px-2.5" aria-keyshortcuts="n" title="New issue (n)" onClick={() => newIssue()}><PlusIcon /><span className="max-md:sr-only">New issue</span></Button>
+      <Button size="sm" variant="outline" className="shadow-none" aria-keyshortcuts="n" title="New issue (n)" onClick={() => newIssue()}><PlusIcon />New issue</Button>
     </>
   );
   const refreshFailed = loadError && loadedRepo === repo && (
@@ -404,14 +428,15 @@ export default function App() {
               {/* Chat or Board: the one switch for what the main area shows. */}
               <div role="group" aria-label="Show" data-tour="modes" className="relative hidden h-7 w-[70px] shrink-0 grid-cols-2 rounded-lg bg-accent p-0.5 md:grid">
                 <span aria-hidden className={cn("absolute inset-y-0.5 left-0.5 w-[33px] rounded-md bg-background shadow-xs transition-transform duration-200 ease-out", !chat && "translate-x-full")} />
-                {([["chat", "Chat", MessageSquareIcon, "0"], ["board", inboxCount ? `Board, ${inboxCount} waiting in the inbox` : "Board", KanbanIcon, "1"]] as const).map(([id, label, Icon, key]) => {
+                {([["chat", "Chat", MessageSquareIcon, "0"], ["board", inboxCount ? `Board, ${inboxCount} waiting in the inbox` : "Board", KanbanIcon, ""]] as const).map(([id, label, Icon, key]) => {
                   const on = (id === "chat") === chat;
                   return (
-                    <Tip key={id} text={`${label} (${key})`}>
-                      <button type="button" aria-label={label} aria-pressed={on} aria-keyshortcuts={key} onClick={() => (id === "chat" ? goChat() : goBoard())}
+                    <Tip key={id} text={key ? `${label} (${key})` : `${label} (1 to 5 for its views)`}>
+                      <button type="button" aria-label={label} aria-pressed={on} aria-keyshortcuts={key || undefined} onClick={() => (id === "chat" ? goChat() : goBoard())}
                         className={cn("relative flex items-center justify-center rounded-md outline-none transition-colors focus-visible:ring-2 focus-visible:ring-ring/60", on ? "text-foreground" : "text-muted-foreground hover:text-foreground")}>
                         <Icon aria-hidden className="size-4" />
-                        {id === "board" && inboxCount > 0 && <span aria-hidden className="absolute right-1 top-0.5 size-1.5 rounded-full bg-live" />}
+                        {/* How many wait in the inbox, as a number: a bare dot said nothing about what it counted. */}
+                        {id === "board" && inboxCount > 0 && <span aria-hidden className="absolute -right-0.5 -top-1 flex h-3.5 min-w-3.5 items-center justify-center rounded-full bg-live px-[3px] text-[9.5px] font-semibold leading-none tabular-nums text-white ring-2 ring-accent">{inboxCount > 9 ? "9+" : inboxCount}</span>}
                       </button>
                     </Tip>
                   );
@@ -463,13 +488,13 @@ export default function App() {
           {navOpen && <Splitter {...nav.handleProps} />}
 
           <main className={cn("min-h-0 min-w-0 flex-1 flex-col", chat ? "hidden" : "flex")}>
-            <div className="flex min-h-11 shrink-0 flex-wrap items-center gap-x-2 gap-y-1.5 border-b px-3 py-1.5 md:px-4">
+            <div className="flex min-h-11 shrink-0 items-center gap-x-2 border-b px-3 py-1.5 md:flex-wrap md:gap-y-1.5 md:px-4">
               {headStart}
-              <h1 className="flex min-w-0 items-center"><RepoButton repo={repo} account={actor?.login} className="text-[15px] font-medium text-foreground" onPick={() => setPalette("repos")} onNewChat={() => startChat(repo)} onToast={toast} /></h1>
+              <h1 className={cn("min-w-0 items-center", finding && !desktop ? "hidden" : "flex")}><RepoButton repo={repo} account={actor?.login} className="text-[15px] font-medium text-foreground" onPick={() => setPalette("repos")} onNewChat={() => startChat(repo)} onToast={toast} /></h1>
               {repo && loadedRepo === repo && (view === "board" || view === "tree") && (
                 <span className="hidden shrink-0 text-xs tabular-nums text-muted-foreground sm:inline">{filtered ? `${shown.length} of ${current.issues.length}` : current.issues.length} issue{current.issues.length === 1 ? "" : "s"}</span>
               )}
-              <span className="flex-1" />
+              <span className={cn("flex-1", finding && !desktop && "hidden")} />
               {!chat && boardTools}
             </div>
             {!chat && refreshFailed}
@@ -483,8 +508,9 @@ export default function App() {
               {titleDraft !== null && savedChat
                 ? <Input ref={titleBox} autoFocus aria-label="Chat name" maxLength={80} value={titleDraft} className="h-8 max-w-sm bg-background px-2 text-sm md:text-sm" onFocus={(e) => e.target.select()} onChange={(e) => setTitleDraft(e.target.value)}
                     onBlur={commitTitle} onKeyDown={(e) => { if (e.key === "Enter") commitTitle(); else if (e.key === "Escape") setTitleDraft(null); }} />
-                : <h1 className="min-w-0 shrink truncate px-1 text-sm font-normal text-muted-foreground" title={chatTitle}>{chatTitle}</h1>}
-              <RepoButton repo={chatRepo} account={actor?.login} className="shrink-[2]" onPick={() => setPalette("repos")} onBoard={() => { if (chatRepo) setBoardRepo(chatRepo); goBoard(); }} onNewChat={() => startChat(chatRepo)} onToast={toast} />
+                : <h1 className="min-w-8 shrink-[6] truncate px-1 text-sm font-normal text-muted-foreground" title={chatTitle}>{settling ? "" : chatTitle}</h1>}
+              {/* A chat that has not started chooses its repository under the message box. */}
+              {!activeChat?.blank && !settling && <RepoButton repo={chatRepo} account={actor?.login} className="shrink-0 max-w-[60%]" onPick={() => setPalette("repos")} onBoard={() => { if (chatRepo) setBoardRepo(chatRepo); goBoard(); }} onNewChat={() => startChat(chatRepo)} onToast={toast} />}
               {savedChat && (
                 <Menu label="Chat actions" onCloseAutoFocus={(e) => { if (titleBox.current) { e.preventDefault(); titleBox.current.focus(); } }} trigger={<MoreButton label="Chat actions" />}>
                   <MenuItem icon={PencilIcon} onSelect={() => setTitleDraft(savedChat.title)}>Rename</MenuItem>
@@ -498,11 +524,17 @@ export default function App() {
             <div className="view-in min-h-0 flex-1">
               <ChatControlsContext.Provider value={{ auth, actor, autoApprove, setAutoApprove, changeActor, changeClaudeModel, openSettings: () => setSettingsOpen(true), openSignIn: setSignIn, openGitHub: () => { setSignIn(null); setAuthOpen(true); }, pickRepo: () => setPalette("repos"), chooseRepo: pickRepo, repos, reposLoading }}>
                 {/* Every session stays mounted, so a hidden one keeps streaming. */}
+                {settling && (
+                  <div role="status" aria-label="Opening your last chat" className="mx-auto flex h-full w-full max-w-[46rem] flex-col gap-3 px-3 pt-6 md:px-6">
+                    <Skeleton className="ml-auto h-9 w-2/5 rounded-2xl" /><Skeleton className="h-4 w-11/12" /><Skeleton className="h-4 w-4/5" /><Skeleton className="h-4 w-2/3" />
+                    <span className="flex-1" /><Skeleton className="mb-3 h-[5.5rem] w-full rounded-[18px]" />
+                  </div>
+                )}
                 {chats.list.map((s) => {
-                  const on = s.key === chats.active;
+                  const on = s.key === chats.active && !settling;
                   return (
                     <ChatRuntimeProvider key={s.key} slot={s}>
-                      <div className={on ? "h-full" : "hidden"} data-chat={s.key} data-active-session={on ? "" : undefined}>
+                      <div className={on ? "settle-in h-full" : "hidden"} data-chat={s.key} data-active-session={on ? "" : undefined}>
                         <Thread components={THREAD_COMPONENTS} autoFocus={on && chat && !TOUCH} />
                       </div>
                     </ChatRuntimeProvider>
@@ -544,7 +576,7 @@ export default function App() {
         </div>
 
         <nav aria-label="Views" className="bottom-nav flex shrink-0 border-t bg-background pb-[env(safe-area-inset-bottom)] md:hidden">
-          {[{ id: "chat" as const, short: "Chat", icon: MessageSquareIcon }, ...PHONE_ORDER.map((id) => BOARD_VIEWS.find((v) => v.id === id)!)].map((v) => {
+          {[{ id: "chat" as const, short: "Chat", icon: MessageSquareIcon }, ...BOARD_VIEWS].map((v) => {
             const on = v.id === "chat" ? chat : !chat && boardView === v.id;
             const waiting = v.id === "inbox" ? inboxCount : 0;
             return (
@@ -569,6 +601,8 @@ export default function App() {
         <IssueDialog
           key={`${target.number ?? "new"}-${target.parent ?? ""}-${target.column ?? ""}`}
           repo={repo} target={target} meta={meta} actor={actor} onActorChange={changeActor}
+          // The loop's card for this issue, for the dialog that reads it (the prop arrives with the board side).
+          {...({ card: target.number == null ? undefined : loop.data?.cards.find((c) => c.number === target.number) } as object)}
           onClose={() => setTarget(null)}
           onSaved={(message) => { setTarget(null); toast(message); void load(repo); void loop.reloadData(true); }}
           onNavigate={setTarget}

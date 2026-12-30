@@ -2,6 +2,7 @@ import { createContext, useContext, useMemo, useSyncExternalStore, type ReactNod
 import {
   AssistantRuntimeProvider,
   useLocalRuntime,
+  WebSpeechDictationAdapter,
   type AttachmentAdapter,
   type ChatModelAdapter,
   type CompleteAttachment,
@@ -16,14 +17,24 @@ function createStore<T>() {
   const subs = new Set<() => void>();
   return {
     set(key: string, value: T) { map = new Map(map).set(key, value); subs.forEach((f) => f()); },
+    drop(key: string) { if (!map.has(key)) return; map = new Map(map); map.delete(key); subs.forEach((f) => f()); },
     snapshot: () => map,
     subscribe(f: () => void) { subs.add(f); return () => { subs.delete(f); }; },
   };
 }
-export type Approval = { id: string; state: "pending" | "approved" | "rejected" | "blocked" | "expired"; input?: unknown };
+export type Approval = { id: string; state: "pending" | "approved" | "rejected" | "blocked" | "expired"; input?: unknown; tool?: string; note?: string };
+/* What a create call made, in order: the receipt under the reply, kept with the saved chat. */
+export type CreatedIssue = { number: number; title: string; depth: number; ready?: boolean; gaps?: number };
 export type GeneratedFile = { id: string; name: string; size: number };
 export const approvals = createStore<Approval>();
 export const generated = createStore<GeneratedFile>();
+export const created = createStore<CreatedIssue[]>();
+/* Chats that finished while you were looking elsewhere, by chat id: what they ended with. Gone once the chat is opened. */
+const FINISHED = "gh-board:finished";
+export const finished = createStore<string>();
+try { for (const [k, v] of Object.entries(JSON.parse(localStorage.getItem(FINISHED) || "{}"))) if (typeof v === "string") finished.set(k, v); } catch { /* storage unavailable */ }
+const keepFinished = () => { try { localStorage.setItem(FINISHED, JSON.stringify(Object.fromEntries([...finished.snapshot()].slice(-40)))); } catch { /* storage unavailable */ } };
+export const useFinished = () => useSyncExternalStore(finished.subscribe, finished.snapshot);
 /* Latest progress line per tool call (sync_repo: cloning, checking out, indexing). */
 export const progress = createStore<string>();
 /* The repo of the chat a component is in. */
@@ -33,10 +44,21 @@ export const useApprovals = () => useSyncExternalStore(approvals.subscribe, appr
 export const useProgress = (toolCallId: string) => useSyncExternalStore(progress.subscribe, progress.snapshot).get(toolCallId);
 export const useApproval = (toolCallId: string) => useSyncExternalStore(approvals.subscribe, approvals.snapshot).get(toolCallId);
 export const useGenerated = (toolCallId: string) => useSyncExternalStore(generated.subscribe, generated.snapshot).get(toolCallId);
+export const useCreated = (toolCallId: string) => useSyncExternalStore(created.subscribe, created.snapshot).get(toolCallId);
+/* The approvals this chat is waiting on, oldest first. */
+export function usePendingApprovals() {
+  const slot = useContext(SlotContext);
+  const all = useApprovals();
+  useChatSessions();
+  if (!slot?.running) return [];
+  return [...slot.calls].flatMap((toolCallId) => { const approval = all.get(toolCallId); return approval?.state === "pending" ? [{ toolCallId, approval }] : []; });
+}
 
-export async function answerApproval(toolCallId: string, approval: Approval, ok: boolean) {
-  approvals.set(toolCallId, { ...approval, state: ok ? "approved" : "rejected" });
-  await fetch("/api/approve", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ id: approval.id, ok }) }).catch(() => {});
+/** Answer a waiting change. A rejection may carry a note: what to change, which the model is told. */
+export async function answerApproval(toolCallId: string, approval: Approval, ok: boolean, note = "") {
+  const said = ok ? "" : note.trim().slice(0, 2000);
+  approvals.set(toolCallId, { ...approval, state: ok ? "approved" : "rejected", ...(said ? { note: said } : {}) });
+  await fetch("/api/approve", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ id: approval.id, ok, ...(said ? { note: said } : {}) }) }).catch(() => {});
 }
 
 /* What the board tells every chat session about (set by App). */
@@ -45,7 +67,11 @@ export const chatCtx = {
   provider: "claude", // set by the provider picker (settings/providers.ts)
   model: "",
   onDone: () => {},
+  chatShown: true, // false while the board covers the chat: a reply that ends then is "finished, not seen"
+  showBoard: (_repo: string) => {}, // "Show on the board" on a receipt
 };
+/** The open chat is on screen again: it is no longer "finished, not seen". */
+export function markSeen() { const id = activeSlot().chatId; if (finished.snapshot().has(id)) { finished.drop(id); keepFinished(); } }
 
 /* Open chats: each keeps its own conversation and repo, and can run while another is on screen. Saved ones that are not
    open live on the server (conversations.ts). */
@@ -81,6 +107,7 @@ const typing = (s: ChatSlot) => !!document.querySelector<HTMLTextAreaElement>(`[
 
 function show(slot: ChatSlot, isNew = false) {
   slot.used = Date.now();
+  if (finished.snapshot().has(slot.chatId)) { finished.drop(slot.chatId); keepFinished(); }
   let list = isNew ? [...sessions.list, slot] : sessions.list;
   // Never close a chat that is running or has unsent text.
   const idle = list.filter((s) => s !== slot && !s.running && !typing(s)).sort((a, b) => a.used - b.used);
@@ -142,7 +169,8 @@ function restore(c: Conversation): ChatSlot {
       content: m.parts.map((p) => {
         if (p.type === "text") return p;
         const toolCallId = `${slot.key}:${i}:${p.id}`;
-        if (p.approval) approvals.set(toolCallId, { id: "", state: p.approval.state === "pending" ? "expired" : (p.approval.state as Approval["state"]), input: p.approval.input });
+        if (p.approval) approvals.set(toolCallId, { id: "", state: p.approval.state === "pending" ? "expired" : (p.approval.state as Approval["state"]), input: p.approval.input, tool: p.name, ...(p.approval.note ? { note: p.approval.note } : {}) });
+        if (Array.isArray(p.created) && p.created.length) created.set(toolCallId, p.created);
         if (p.file) generated.set(toolCallId, { id: "", ...p.file });
         return { type: "tool-call" as const, toolCallId, toolName: p.name, args: p.args as any, argsText: JSON.stringify(p.args), result: p.result ?? "Stopped", isError: !!p.isError };
       }),
@@ -258,10 +286,12 @@ const makeAdapter = (slot: ChatSlot): ChatModelAdapter => ({
     const decoder = new TextDecoder();
     let buf = "";
     let n = 0;
+    let made = 0; // issues created in this run
+    let ended = false; // the server said all it had to say (not a reload, a dropped connection or a closed chat)
     try {
       for (;;) {
         const { done, value } = await reader.read();
-        if (done) break;
+        if (done) { ended = true; break; }
         buf += decoder.decode(value, { stream: true });
         let i: number;
         let changed = false;
@@ -289,11 +319,14 @@ const makeAdapter = (slot: ChatSlot): ChatModelAdapter => ({
           } else if (ev.type === "approval") {
             const waiting = approvals.snapshot();
             const t = tools().find((p) => p.toolCallId === ev.toolUseId) ?? tools().reverse().find((p) => p.toolName === ev.tool && p.result === undefined && !waiting.has(p.toolCallId));
-            if (t) { slot.calls.add(t.toolCallId); approvals.set(t.toolCallId, { id: ev.id, state: ev.blocked ? "blocked" : "pending", input: ev.input }); }
+            if (t) { slot.calls.add(t.toolCallId); approvals.set(t.toolCallId, { id: ev.id, state: ev.blocked ? "blocked" : "pending", input: ev.input, tool: t.toolName }); }
             changed = true;
           } else if (ev.type === "progress") {
             const t = tools().find((p) => p.toolCallId === ev.id) ?? tools().reverse().find((p) => p.toolName === (ev.tool ?? "sync_repo") && p.result === undefined) ?? tools().reverse().find((p) => p.result === undefined);
             if (t) progress.set(t.toolCallId, String(ev.text ?? ""));
+          } else if (ev.type === "created") {
+            const t = tools().reverse().find((p) => p.toolName === ev.tool && !created.snapshot().has(p.toolCallId));
+            if (t && Array.isArray(ev.issues) && ev.issues.length) { created.set(t.toolCallId, ev.issues); made += ev.issues.length; changed = true; }
           } else if (ev.type === "file") {
             const t = tools().reverse().find((p) => p.toolName === "generate_file" && !generated.snapshot().has(p.toolCallId));
             if (t) generated.set(t.toolCallId, { id: ev.id, name: ev.name, size: ev.size });
@@ -305,6 +338,11 @@ const makeAdapter = (slot: ChatSlot): ChatModelAdapter => ({
       }
     } finally {
       for (const t of tools()) if (t.result === undefined) t.result = abortSignal.aborted ? "Stopped" : "Done";
+      // A question nobody answered before the run ended is no longer a question.
+      for (const id of slot.calls) { const a = approvals.snapshot().get(id); if (a?.state === "pending") approvals.set(id, { ...a, state: "expired" }); }
+      if ((ended || stopped.aborted) && !slot.closed.signal.aborted && (sessions.active !== slot.key || !chatCtx.chatShown || document.hidden)) {
+        finished.set(slot.chatId, made ? `${made} issue${made === 1 ? "" : "s"} created` : abortSignal.aborted ? "stopped" : "reply ready"); keepFinished();
+      }
       slot.running = false;
       emit();
       void refreshConversations();
@@ -315,8 +353,12 @@ const makeAdapter = (slot: ChatSlot): ChatModelAdapter => ({
   },
 });
 
+/* Dictation in the message box, where the browser can do it. The browser, not this app, turns the sound into words. */
+const dictation = typeof window !== "undefined" && WebSpeechDictationAdapter.isSupported() ? new WebSpeechDictationAdapter() : null;
+export const canDictate = !!dictation;
+
 export function ChatRuntimeProvider({ slot, children }: { slot: ChatSlot; children: ReactNode }) {
   const adapter = useMemo(() => makeAdapter(slot), [slot]);
-  const runtime = useLocalRuntime(adapter, { adapters: { attachments }, initialMessages: slot.initial });
+  const runtime = useLocalRuntime(adapter, { adapters: { attachments, ...(dictation ? { dictation } : {}) }, initialMessages: slot.initial });
   return <SlotContext.Provider value={slot}><AssistantRuntimeProvider runtime={runtime}>{children}</AssistantRuntimeProvider></SlotContext.Provider>;
 }

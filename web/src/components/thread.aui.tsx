@@ -136,6 +136,10 @@ export type ThreadComponents = {
   TaskGroup?: ComponentType<{ group: ThreadGroupPart }> | undefined;
   ComposerPlus?: ComponentType | undefined;
   ComposerFooter?: ComponentType | undefined;
+  /** Rendered on top of the message box, inside its border: a question that waits for an answer. */
+  ComposerDock?: ComponentType | undefined;
+  /** While something waits for an answer: Ctrl+Enter approves, Enter with text rejects with that text, plain Enter does nothing. */
+  useComposerDecision?: (() => { approve: () => void; reject: (note?: string) => void } | null) | undefined;
   Starters?: ComponentType | undefined;
   /** A hook returning a handler for typed commands: true means it was handled and must not be sent. */
   useComposerCommand?: (() => (text: string) => boolean) | undefined;
@@ -278,8 +282,9 @@ const ThreadRoot: FC<{ isEmpty: boolean; autoFocus: boolean }> = ({
           <ThreadPrimitive.ViewportFooter
             className={cn(
               "aui-thread-viewport-footer bg-background flex flex-col gap-4 overflow-visible pb-2 md:pb-3",
+              // The replies fade out into the box instead of being cut off by it.
               !isEmpty &&
-                "sticky bottom-0 mt-auto rounded-t-(--composer-radius)",
+                "sticky bottom-0 mt-auto rounded-t-(--composer-radius) before:pointer-events-none before:absolute before:inset-x-0 before:-top-8 before:h-8 before:bg-linear-to-t before:from-background before:to-transparent",
             )}
           >
             <ThreadScrollToBottom />
@@ -538,10 +543,12 @@ const ThreadSuggestionItem: FC = () => {
 };
 
 const useNoCommand = () => () => false;
+const useNoDecision = () => null;
 
 const Composer: FC<{ autoFocus: boolean }> = ({ autoFocus }) => {
-  const { useComposerCommand = useNoCommand, ComposerPlus } = useContext(ThreadComponentsContext);
+  const { useComposerCommand = useNoCommand, useComposerDecision = useNoDecision, ComposerPlus, ComposerDock } = useContext(ThreadComponentsContext);
   const command = useComposerCommand();
+  const decision = useComposerDecision();
   const aui = useAui();
   const intercept = (e: SyntheticEvent) => {
     if (!command(aui.composer().getState().text.trim())) return;
@@ -562,10 +569,19 @@ const Composer: FC<{ autoFocus: boolean }> = ({ autoFocus }) => {
           data-slot="aui_composer-shell"
           className="border-foreground/[0.13] focus-within:border-foreground/25 data-[dragging=true]:border-ring flex w-full cursor-text flex-col rounded-(--composer-radius) border bg-(--composer-bg) shadow-[0_2px_10px_rgb(0_0_0/0.05)] transition-[border-color] data-[dragging=true]:border-dashed data-[dragging=true]:bg-[color-mix(in_oklab,var(--color-accent)_50%,var(--color-background))] dark:shadow-none motion-reduce:transition-none"
         >
+          {ComposerDock && <ComposerDock />}
           <div className="px-2 pt-2 has-[.aui-composer-attachments:empty]:hidden"><ComposerAttachments /></div>
           {/* The message, roomy and growing with the text, over a row with add on the left and send or stop on the right. */}
           <ComposerPrimitive.Input
-            placeholder={isNew ? "Describe what you want to plan" : "Reply"}
+            placeholder={decision ? "Or say what to change" : isNew ? "Describe what you want to plan" : "Reply"}
+            aria-keyshortcuts={decision ? "Control+Enter" : undefined}
+            onKeyDown={(e) => {
+              if (!decision || e.key !== "Enter" || e.shiftKey || e.nativeEvent.isComposing) return;
+              e.preventDefault(); // never a new line here, and never a create by a plain Enter
+              const text = aui.composer().getState().text.trim();
+              if (e.ctrlKey || e.metaKey) decision.approve();
+              else if (text) decision.reject(text);
+            }}
             className={cn("aui-composer-input caret-primary placeholder:text-muted-foreground/80 max-h-60 w-full resize-none bg-transparent px-4 pb-1 pt-3.5 text-[15px] leading-6 outline-none", isNew ? "min-h-[4.75rem]" : "min-h-11")}
             rows={1}
             autoFocus={autoFocus}

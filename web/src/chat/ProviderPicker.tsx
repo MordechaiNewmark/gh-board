@@ -60,8 +60,10 @@ export function ProviderPicker({ claudeModel, claudeSignIn, onClaudeModel, onOpe
       <DropdownMenu.Portal>
         <DropdownMenu.Content
           side="top" align="end" sideOffset={6} collisionPadding={8}
-          className="scroll-thin z-[90] max-h-[min(var(--radix-dropdown-menu-content-available-height),30rem)] w-[min(19rem,calc(100vw-1rem))] overflow-y-auto rounded-xl border bg-popover p-1 text-popover-foreground shadow-lg data-[state=open]:animate-in data-[state=open]:fade-in-0 data-[state=open]:zoom-in-95"
+          className="z-[90] flex max-h-[min(var(--radix-dropdown-menu-content-available-height),34rem)] w-[min(19rem,calc(100vw-1rem))] flex-col overflow-hidden rounded-xl border bg-popover p-1 text-popover-foreground shadow-lg data-[state=open]:animate-in data-[state=open]:fade-in-0 data-[state=open]:zoom-in-95 motion-reduce:animate-none"
         >
+          {/* Only the list of models scrolls: sign-in and settings stay in view however short the window is. */}
+          <div className="scroll-thin min-h-0 flex-1 overflow-y-auto">
           <DropdownMenu.RadioGroup value={`${sel.provider}\n${sel.provider === CLAUDE ? claudeModel : sel.model}`}>
             <DropdownMenu.Label className="px-2 pb-0.5 pt-1.5 text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">Claude</DropdownMenu.Label>
             {["", ...claudeModels].map((m) => (
@@ -86,8 +88,10 @@ export function ProviderPicker({ claudeModel, claudeSignIn, onClaudeModel, onOpe
               ))}
             </>
           )}
+          <p className="px-2 pb-1.5 pt-1 text-[11.5px] leading-snug text-muted-foreground">{CAPABILITY_NOTE} Switching between Claude and another provider starts a fresh conversation.</p>
+          </div>
 
-          <DropdownMenu.Separator className="my-1 h-px bg-border" />
+          <DropdownMenu.Separator className="my-1 h-px shrink-0 bg-border" />
           <DropdownMenu.Item onSelect={onSignIn} className={item}>
             <LogInIcon aria-hidden className="absolute left-2 size-3.5 text-muted-foreground" />Sign in…<span className="ml-auto font-mono text-[11px] text-muted-foreground">/login</span>
           </DropdownMenu.Item>
@@ -95,7 +99,6 @@ export function ProviderPicker({ claudeModel, claudeSignIn, onClaudeModel, onOpe
             <Settings2Icon aria-hidden className="absolute left-2 size-3.5 text-muted-foreground" />Manage providers…
           </DropdownMenu.Item>
           {claudeSignIn && <DropdownMenu.Item onSelect={() => { requestSettingsSection("account"); onOpenSettings(); }} className={cn(item, "text-muted-foreground")} title="Claude sign-in method. Change it in Settings.">Claude: {claudeSignIn}</DropdownMenu.Item>}
-          <p className="px-2 pb-1.5 pt-1 text-[11.5px] leading-snug text-muted-foreground">{CAPABILITY_NOTE} Switching between Claude and another provider starts a fresh conversation.</p>
         </DropdownMenu.Content>
       </DropdownMenu.Portal>
     </DropdownMenu.Root>

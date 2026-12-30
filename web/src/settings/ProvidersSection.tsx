@@ -1,4 +1,5 @@
 import { useId, useState, type FormEvent, type ReactNode } from "react";
+import { canDictate } from "@/chat/runtime";
 import { Switch } from "radix-ui";
 import { CheckCircle2Icon, ChevronRightIcon, CircleAlertIcon, Loader2Icon, PlusIcon, TriangleAlertIcon, XIcon } from "lucide-react";
 import { Button } from "@/components/ui/button";
@@ -260,6 +261,7 @@ export function ProvidersSection({ member }: { member?: boolean }) {
       <p className="text-[12.5px] leading-relaxed text-muted-foreground">
         {member ? "Your keys are sent only to their own provider." : <>Keys are kept in <code className="rounded bg-secondary px-1 font-mono text-foreground">.providers.json</code> next to the server (owner-only, git-ignored) and are sent only to their own provider.</>} With a non-Claude provider, your prompts, issue text and the repo files the model reads go to that provider.
       </p>
+      {canDictate && <p className="text-[12.5px] leading-relaxed text-muted-foreground"><span className="font-medium text-foreground/85">Voice.</span> The microphone in the message box uses your browser's speech recognition. Your browser may send the audio to its maker to turn it into words. gh-board gets the words only, and nothing is recorded.</p>}
     </section>
   );
 }
