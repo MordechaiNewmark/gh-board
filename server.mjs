@@ -27,6 +27,7 @@ import { createGithubUsers, isGithubId, signupDefault, memberCap, FULL } from '.
 import { redisCells } from './github-app.mjs';
 import { createLimits, memoryCounters, redisCounters, readLimits, SIGNIN_WINDOW_S } from './limits.mjs';
 import { createVault } from './vault.mjs';
+import { createShare, vaultHashes, fileHashes, shareFiles, localSecret } from './share.mjs';
 import { securityHeaders, allowInlineScripts, issueNumber } from './security.mjs';
 import { createSessions, fileStore, redisStore, sessionCookie, readSessionCookie, clientAddress, IDLE_S, MAX_S } from './session.mjs';
 import { initProviders, providerRoutes, isClaude, runProviderChat, completeOnce, defineTool, snapshotProviders, restoreProviders, connectOpenRouter, askProvider, providerKind } from './providers/index.mjs';
@@ -1324,6 +1325,22 @@ const routes = {
   'POST /api/inbox/pin': (u, b) => oneByOne(async () => { const store = inboxPrefs(); const next = pinRepo(await store.get(), checkRepo(b.repo), b.pinned !== false); await store.put(next); return { pins: next.pins }; }),
   'POST /api/inbox/dismiss': (u, b) => oneByOne(async () => { const store = inboxPrefs(); await store.put(dismissSuggestion(await store.get(), String(b.id || ''))); return { ok: true }; }),
   // Model policy panel: current per-role models from delivery.conf, the recommended preset and the exact diff. Read-only.
+  // Client pages and feedback buttons (share.mjs): each person's own. GitHub is read with their own account, and nothing here writes to it.
+  'GET /api/share': (u) => share.list(shareWho(), q(u, 'repo') ? checkRepo(q(u, 'repo')) : ''),
+  'GET /api/share/page': (u) => share.show(shareWho(), q(u, 'id')),
+  'POST /api/share/page/preview': (u, b) => oneByOne(() => share.preview(shareWho(), { ...b, repo: checkRepo(b.repo) }, shareGithub)),
+  'POST /api/share/page/publish': (u, b) => oneByOne(() => share.publish(shareWho(), b)),
+  'POST /api/share/page/set': (u, b) => oneByOne(() => share.set(shareWho(), b)),
+  'POST /api/share/page/replace': (u, b) => oneByOne(() => share.replace(shareWho(), b)),
+  'POST /api/share/page/refresh': (u, b) => oneByOne(() => share.refresh(shareWho(), b, shareGithub)),
+  'POST /api/share/page/delete': (u, b) => oneByOne(() => share.remove(shareWho(), b)),
+  'POST /api/share/refresh-due': () => oneByOne(() => share.refreshDue(shareWho(), shareGithub)),
+  'POST /api/share/feedback/save': (u, b) => oneByOne(() => share.saveProject(shareWho(), b.id ? b : { ...b, repo: checkRepo(b.repo) })),
+  'POST /api/share/feedback/replace': (u, b) => oneByOne(() => share.replaceProject(shareWho(), b)),
+  'POST /api/share/feedback/delete': (u, b) => oneByOne(() => share.removeProject(shareWho(), b)),
+  'GET /api/share/inbox': (u) => share.inbox(shareWho(), q(u, 'repo') ? checkRepo(q(u, 'repo')) : ''),
+  'POST /api/share/inbox/dismiss': (u, b) => oneByOne(() => share.dismiss(shareWho(), b)),
+
   'GET /api/models/policy': (u) => policyFor(checkRepo(q(u, 'repo'))),
   // Per-repo choice of preset, tier models and sensitive modules. Stored locally (.runner.json); changes nothing on GitHub.
   'POST /api/models/policy': (u, b) => { const repo = checkRepo(b.repo); runner.setModelChoice(repo, { preset: b.preset, tiers: b.tiers, sensitive: b.sensitive }); return policyFor(repo); },
@@ -1463,6 +1480,17 @@ const daily = mountDaily({
   stillHere: (m) => stillHere(m), forgetData: (id) => forgetData(id), isMemberId: (id) => isMemberId(id), useStored: () => useStored(),
 });
 Object.assign(routes, daily.routes);
+
+// Client pages and the feedback button (share.mjs): what a person shows to people without a sign-in, and what those
+// people send back. Kept per person, like their notes; read from GitHub only in that person's own requests.
+const share = createShare({
+  store: vault ? vaultHashes(vault) : fileHashes(shareFiles((who) => (who === 'owner' ? DATA_DIR : join(DATA_DIR, '.users', who.slice(2))))),
+  counters: vault ? redisCounters(dbCommand) : memoryCounters(),
+  secret: KEY || localSecret(DATA_DIR), columns: COLUMNS, prefix: PREFIX, hosted: !!HOSTED,
+  alive: async (who) => who === 'owner' || stillHere({ id: /^u:[1-9]\d{0,15}$/.test(who) ? Number(who.slice(2)) : who.slice(2) }),
+});
+const shareWho = () => (currentMember() ? `u:${currentMember().id}` : 'owner');
+const shareGithub = (repo) => accounts.forRepo(repo);
 /** What the sign-in page says about joining. The page may lag a few seconds behind the stored choice; a sign-in never does: it reads the store itself. */
 let shown = { open: false, at: 0 };
 const SHOWN_MS = vault ? 10_000 : 0;
@@ -1500,6 +1528,7 @@ async function forgetData(id) {
   inbox.forget(id);
   if (users.app.enabled) await users.app.forget(id);
   build.forget(id);
+  await share.forget(`u:${id}`); // their client pages and feedback buttons stop here, and what visitors sent them goes
   if (vault) {
     await vault.forget(id);
     await vaultPrefs(vault, id).clear();
@@ -1806,6 +1835,12 @@ export async function handler(req, res) {
   const origin = req.headers.origin;
   const isApi = url.pathname.startsWith('/api/');
   securityHeaders(res, { https: !!HOSTED || req.headers['x-forwarded-proto'] === 'https', api: isApi });
+  // Client pages and the feedback button (share.mjs): the only addresses beside the sign-in and /privacy that answer
+  // someone who is not signed in. Exact paths only. No session is read for them, and they lead to nothing behind it.
+  if (share.handles(req.method, url.pathname)) {
+    const hostOk = HOSTED ? !!req.headers.host && KEY.length >= 12 : LOCAL.has(req.headers.host) || (!!req.headers.host && req.headers.host === tunnel.host());
+    return share.handle(req, res, url, { hostOk, address: clientAddress(req, !!HOSTED), https: !!HOSTED || req.headers['x-forwarded-proto'] === 'https' });
+  }
   if (req.headers['sec-fetch-site'] === 'cross-site' && (isApi || req.method !== 'GET')) return json(res, 403, { error: 'Requests from other sites are refused.' });
   // Hosted, the platform only routes this deployment's own domains here, so the page must just match the host.
   const allowed = (h) => (HOSTED ? !!h && h === req.headers.host : LOCAL.has(h) || (!!h && h === tunnel.host()));
@@ -1825,7 +1860,7 @@ export async function handler(req, res) {
   if (req.method === 'GET' && APP_FILES.has(url.pathname) && await serveBuilt(url.pathname, res)) return;
   // Public, and the same for everyone: what the board keeps about a person who signs in.
   if (key === 'GET /auth/github/setup' && users.app.enabled) return repositoriesChosen(res, url.searchParams.get('setup_action')); // GitHub sends people here after they chose repositories
-  if (key === 'GET /privacy') return privacy(res, { app: users.app.enabled, oauthToo: users.oauth, hosted: !!HOSTED, github: users.methods.has('github'), others: users.methods.has('google') || users.methods.has('password'), computerDays: COMPUTER_S / 86400, contact: process.env.PRIVACY_CONTACT, idleHours: IDLE_S / 3600, maxDays: MAX_S / 86400, chats: MEMBER_CHATS, storageMb: LIMITS.storageMb, chatKb: CHAT_BYTES / 1000, sweepMinutes: Math.ceil(SWEEP_MS / 60000), signInMinutes: SIGNIN_WINDOW_S / 60 });
+  if (key === 'GET /privacy') return privacy(res, { app: users.app.enabled, oauthToo: users.oauth, hosted: !!HOSTED, github: users.methods.has('github'), others: users.methods.has('google') || users.methods.has('password'), computerDays: COMPUTER_S / 86400, contact: process.env.PRIVACY_CONTACT, idleHours: IDLE_S / 3600, maxDays: MAX_S / 86400, chats: MEMBER_CHATS, storageMb: LIMITS.storageMb, chatKb: CHAT_BYTES / 1000, sweepMinutes: Math.ceil(SWEEP_MS / 60000), signInMinutes: SIGNIN_WINDOW_S / 60, share: { ...share.limits, passHours: 12 } });
   void sweepGone();
   const who = { member: null, user: null, signedIn: false };
   if (KEY || isRemote(req, PORT)) {

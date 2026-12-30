@@ -1,5 +1,6 @@
 import { RepoNotes } from "@/chat/RepoNotes";
 import { WhatsNew } from "@/daily/WhatsNew";
+import { ShareSection } from "@/share/ShareSection";
 import { useEffect, useState } from "react";
 import { CheckIcon, ChevronRightIcon, CopyIcon, MessageSquarePlusIcon, RefreshCwIcon, WrenchIcon, XIcon } from "lucide-react";
 import { Button } from "@/components/ui/button";
@@ -137,6 +138,7 @@ export function RepoReadiness({ repo, loop, onAsk, onOpenSettings, onToast }: { 
         <RepoNotes repo={repo} />
 
         <WhatsNew repo={repo} readOnly={loop.run?.readOnly} onToast={onToast} />
+        <ShareSection repo={repo} onToast={onToast} />
 
         {policy && (() => {
           const tiers = tierDraft ?? policy.tiers;
