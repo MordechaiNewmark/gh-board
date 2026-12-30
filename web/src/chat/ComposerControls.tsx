@@ -1,4 +1,4 @@
-import { createContext, useContext, useMemo, useRef } from "react";
+import { createContext, useContext, useMemo, useRef, type ReactNode } from "react";
 import { ComposerPrimitive, useAuiState } from "@assistant-ui/react";
 import { CheckIcon, ChevronDownIcon, FolderGit2Icon, LockIcon, PaperclipIcon, PlusIcon, ScanSearchIcon, ZapIcon } from "lucide-react";
 import { Menu, MenuChoice, MenuItem, MenuLabel, MenuSeparator } from "@/components/menu";
@@ -29,6 +29,7 @@ type Controls = {
   chooseRepo: (repo: string) => void;
   repos: Repo[];
   reposLoading: boolean;
+  noRepos?: ReactNode; // shown where the repositories would be, when the person has not chosen any on GitHub yet (components/repo-access)
 };
 
 /* The thread's composer slots take no props, so the app's chat state reaches them through here. */
@@ -88,7 +89,7 @@ const KEY_PAGES = [["Anthropic", "https://platform.claude.com/settings/keys"], [
 
 /* A member's first screen: GitHub is connected by signing in; what is missing is an AI key of their own. Gone once any key is saved. */
 function KeyNudge() {
-  const { auth, openSettings } = useControls();
+  const { auth, openSettings, noRepos } = useControls();
   const { view } = useProviders();
   if (!auth.member || !view) return null;
   const hasKey = !!auth.claude?.tail || view.providers.some((p) => p.id !== CLAUDE && p.hasKey);
@@ -96,7 +97,7 @@ function KeyNudge() {
   const go = (section: "account" | "providers") => { requestSettingsSection(section); openSettings(); };
   return (
     <section data-tour="aikey" aria-label="Add an AI key" className="mb-4 flex w-full max-w-xl flex-col gap-2.5 self-center rounded-xl border bg-card p-4 text-left text-[13px] leading-relaxed">
-      {auth.connected && <p className="flex items-center gap-2 text-muted-foreground"><CheckIcon aria-hidden className="size-4 shrink-0 text-success" /><span className="min-w-0 [overflow-wrap:anywhere]">GitHub is connected{auth.login ? <> as <span className="text-foreground">@{auth.login}</span></> : null}. Your repositories are below.</span></p>}
+      {auth.connected && <p className="flex items-center gap-2 text-muted-foreground"><CheckIcon aria-hidden className="size-4 shrink-0 text-success" /><span className="min-w-0 [overflow-wrap:anywhere]">GitHub is connected{auth.login ? <> as <span className="text-foreground">@{auth.login}</span></> : null}. {noRepos ? "Choose your repositories below." : "Your repositories are below."}</span></p>}
       <h3 className="text-[15px] font-semibold leading-snug">Add an AI key to start chatting</h3>
       <p className="text-muted-foreground">The chat answers with an AI account of your own. Add an API key from one provider; what you send in a chat goes to that provider and is charged to your account there. The board works without one, as a board over your issues.</p>
       <div className="flex flex-wrap gap-2">
@@ -143,7 +144,7 @@ const SHOWN = 6;
 /* The empty chat, under the message box: the repositories to start from. Those of the latest chats come first, then the
    ones that changed last on GitHub. */
 export function ChatStarters() {
-  const { repos, reposLoading, chooseRepo, pickRepo } = useControls();
+  const { repos, reposLoading, chooseRepo, pickRepo, noRepos } = useControls();
   const { repo } = useAnalyze();
   const { list } = useConversations();
   const rows = useMemo(() => {
@@ -156,7 +157,7 @@ export function ChatStarters() {
     for (const c of list) if (c.repo) chats.set(c.repo.toLowerCase(), (chats.get(c.repo.toLowerCase()) ?? 0) + 1);
     return [...names].slice(0, SHOWN).map(([key, n]) => ({ name: known.get(key)?.name ?? n, private: known.get(key)?.private, at: last.get(key), chats: chats.get(key) ?? 0 }));
   }, [repos, list]);
-  if (!rows.length && !reposLoading) return null;
+  if (!rows.length && !reposLoading) return noRepos ? <>{noRepos}</> : null;
   return (
     <section aria-label="Repositories to start from" className="mt-3 w-full">
       <div className="flex items-center justify-between px-2.5 pb-1">

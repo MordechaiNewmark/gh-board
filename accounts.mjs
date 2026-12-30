@@ -5,11 +5,16 @@ import { readFileSync, writeFileSync, renameSync, unlinkSync, existsSync, chmodS
 import { join } from 'node:path';
 import { assertApiPath, assertRepo } from './security.mjs';
 
-const SOURCE_LABEL = { token: 'token saved in this app', device: 'GitHub sign-in', env: 'GITHUB_TOKEN in .env', cli: 'GitHub CLI' };
+const SOURCE_LABEL = { token: 'token saved in this app', device: 'GitHub sign-in', app: 'GitHub sign-in, for the repositories you chose', env: 'GITHUB_TOKEN in .env', cli: 'GitHub CLI' };
 const RANK = { admin: 3, write: 2, read: 1 };
 const roleOf = (p) => (p?.admin ? 'admin' : p?.push ? 'write' : 'read');
 const low = (s) => String(s || '').toLowerCase();
 const NOT_CONNECTED = 'Not connected to GitHub. Click Connect GitHub.';
+const isUid = (v) => Number.isSafeInteger(v) && v > 0;
+// An account that came from signing in through the board's GitHub App (github-app.mjs) holds no token here: its token
+// is renewed every few hours and lives in a cell of its own, found by the person's GitHub id.
+const isApp = (a) => a?.source === 'app';
+const NOT_ALLOWED = ' This repository may not be among the ones you let this board use. Choose "Add or remove repositories" to change that on GitHub.';
 
 /**
  * @param {object} o
@@ -19,8 +24,11 @@ const NOT_CONNECTED = 'Not connected to GitHub. Click Connect GitHub.';
  * @param {() => string} [o.cliToken] returns `gh auth token`, or throws / returns '' when unavailable
  * @param {boolean} [o.readOnly] block every non-GET request
  */
-/** `maxOverrides`: how many per-repository account choices are kept (the oldest go first). For members, whose saved entry must not grow without end. */
-export function createAccounts({ dir, apiBase = 'https://api.github.com', envToken = '', cliToken = () => '', readOnly = false, fetchImpl = fetch, maxOverrides = Infinity } = {}) {
+/**
+ * `maxOverrides`: how many per-repository account choices are kept (the oldest go first). For members, whose saved entry must not grow without end.
+ * `app`: gives the token cells of the board's GitHub App for this folder (github-app.mjs), or null while that sign-in is off.
+ */
+export function createAccounts({ dir, apiBase = 'https://api.github.com', envToken = '', cliToken = () => '', readOnly = false, fetchImpl = fetch, maxOverrides = Infinity, app = () => null } = {}) {
   const FILE = join(dir, '.gh-accounts.json');
   const LEGACY = join(dir, '.gh-token');
   apiBase = apiBase.replace(/\/+$/, '');
@@ -49,8 +57,9 @@ export function createAccounts({ dir, apiBase = 'https://api.github.com', envTok
     return {
       version: 1,
       default: typeof j?.default === 'string' ? j.default : '',
-      accounts: (Array.isArray(j?.accounts) ? j.accounts : []).filter((a) => a && typeof a.login === 'string' && typeof a.token === 'string' && a.token)
-        .map((a) => ({ login: a.login, avatar: a.avatar || '', token: a.token, source: a.source === 'device' ? 'device' : 'token', addedAt: a.addedAt || new Date().toISOString() })),
+      accounts: (Array.isArray(j?.accounts) ? j.accounts : []).filter((a) => a && typeof a.login === 'string' && (isApp(a) ? isUid(a.uid) : typeof a.token === 'string' && a.token))
+        .map((a) => (isApp(a) ? { login: a.login, avatar: a.avatar || '', token: '', source: 'app', uid: a.uid, addedAt: a.addedAt || new Date().toISOString() }
+          : { login: a.login, avatar: a.avatar || '', token: a.token, source: a.source === 'device' ? 'device' : 'token', addedAt: a.addedAt || new Date().toISOString() })),
       overrides: j?.overrides && typeof j.overrides === 'object' ? Object.fromEntries(Object.entries(j.overrides).slice(-Math.min(maxOverrides, 1e6))) : {},
       ignored: Array.isArray(j?.ignored) ? j.ignored.map(low) : [],
     };
@@ -71,7 +80,16 @@ export function createAccounts({ dir, apiBase = 'https://api.github.com', envTok
   }
 
   /* -------------------------------- GitHub -------------------------------- */
-  const tokens = () => [...store.accounts, ...implicit].map((a) => a.token).filter(Boolean);
+  const cells = () => { try { return app() || null; } catch { return null; } };
+  const tokens = () => [...[...store.accounts, ...implicit].map((a) => a.token), ...(cells()?.known() || [])].filter(Boolean);
+  const APP_OFF = 'This account came from signing in with GitHub for chosen repositories, which is switched off on this board now. Sign out, then sign in again.';
+  /** The token to send as this account right now. `used`: the one GitHub just refused. Throws with `appSignIn` when only a new sign-in helps. */
+  async function tokenOf(acct, opts) {
+    if (!isApp(acct)) return acct.token;
+    const c = cells();
+    if (!c) throw Object.assign(new Error(APP_OFF), { appSignIn: true });
+    return c.current(acct.uid, opts);
+  }
   /** Remove every known token from a string before it can reach a response or a log. */
   function scrub(text) {
     let s = String(text ?? '');
@@ -108,8 +126,19 @@ export function createAccounts({ dir, apiBase = 'https://api.github.com', envTok
   async function ghAs(acct, path, { method = 'GET', body } = {}) {
     if (readOnly && method !== 'GET') throw new Error('Read-only mode (READ_ONLY=1): writes to GitHub are disabled.');
     assertApiPath(path);
-    let res;
-    try { res = await raw(acct.token, path, { method, body }); } catch (e) { throw new Error(`Could not reach GitHub as @${acct.login}: ${scrub(e.message || e)}`); }
+    let res, token;
+    try { token = await tokenOf(acct); } catch (e) { if (e.appSignIn) mark(acct.login, e.message); throw new Error(scrub(e.message || e)); }
+    try { res = await raw(token, path, { method, body }); } catch (e) { throw new Error(`Could not reach GitHub as @${acct.login}: ${scrub(e.message || e)}`); }
+    if (res.status === 401 && isApp(acct)) {
+      // Another server may have renewed the access meanwhile, which ends the token this one held: take the new one, or renew, and ask once more.
+      let again = '';
+      try { again = await tokenOf(acct, { used: token }); } catch (e) { if (!e.appSignIn) throw new Error(scrub(e.message || e)); }
+      if (again) { try { res = await raw(again, path, { method, body }); } catch (e) { throw new Error(`Could not reach GitHub as @${acct.login}: ${scrub(e.message || e)}`); } }
+      if (res.status === 401) {
+        mark(acct.login, 'GitHub access has ended.');
+        throw new Error(`GitHub access for @${acct.login} has ended. Sign out, then sign in with GitHub again.`);
+      }
+    }
     if (res.status === 401) {
       mark(acct.login, 'Token expired or revoked.');
       throw new Error(`GitHub rejected the token for @${acct.login} (expired or revoked). Reconnect that account from the account menu.`);
@@ -121,7 +150,9 @@ export function createAccounts({ dir, apiBase = 'https://api.github.com', envTok
         const url = /url=(https:\/\/\S+)/.exec(sso)?.[1];
         throw new Error(`@${acct.login}'s token is not authorized for this organization's single sign-on (SSO). ${url ? `Authorize it here: ${url}` : `Open github.com/settings/tokens as @${acct.login}, choose "Configure SSO" on the token and authorize the organization`}, or pick another account for this repository.`);
       }
-      throw new Error(`GitHub ${res.status} on ${method} ${path} (as @${acct.login}): ${text}`);
+      // With chosen repositories, GitHub answers 404 for one that was not chosen (or was taken away later), and 403 for a change it does not cover.
+      const outside = isApp(acct) && /^\/repos\//.test(path) && (res.status === 404 || (res.status === 403 && /not accessible by integration/i.test(text)));
+      throw new Error(`GitHub ${res.status} on ${method} ${path} (as @${acct.login}): ${text}${outside ? NOT_ALLOWED : ''}`);
     }
     if (health.has(low(acct.login))) health.delete(low(acct.login));
     return res.status === 204 ? null : res.json();
@@ -201,15 +232,15 @@ export function createAccounts({ dir, apiBase = 'https://api.github.com', envTok
   function pub(a) {
     const h = health.get(low(a.login));
     return {
-      login: a.login, avatar: a.avatar || '', source: a.source, sourceLabel: SOURCE_LABEL[a.source] || a.source,
+      login: a.login, avatar: a.avatar || '', source: a.source, sourceLabel: SOURCE_LABEL[a.source] || a.source, ...(isApp(a) && { chosen: true }),
       addedAt: a.addedAt || null, status: h ? h.status : 'ok', error: h?.error || '', default: low(defaultAccount()?.login) === low(a.login),
     };
   }
-  function upsert({ login, avatar, token, source }) {
+  function upsert({ login, avatar, token, source, uid }) {
     const now = new Date().toISOString();
     const have = store.accounts.find((a) => low(a.login) === low(login));
-    if (have) Object.assign(have, { login, avatar, token, source, updatedAt: now });
-    else store.accounts.push({ login, avatar, token, source, addedAt: now });
+    if (have) { Object.assign(have, { login, avatar, token, source, updatedAt: now }); if (source === 'app') have.uid = uid; else delete have.uid; }
+    else store.accounts.push({ login, avatar, token, source, ...(source === 'app' && { uid }), addedAt: now });
     store.ignored = store.ignored.filter((l) => l !== low(login));
     if (!store.default || !find(store.default)) store.default = defaultAccount()?.login || login;
     health.delete(low(login));
@@ -244,7 +275,7 @@ export function createAccounts({ dir, apiBase = 'https://api.github.com', envTok
     const have = find(login);
     if (have && isOk(have)) {
       // "Needs attention" is only known once a request has failed: ask now, and leave the account alone unless GitHub says no.
-      try { await whoami(have.token); return null; } catch (e) { if (e.status !== 401) return null; mark(have.login, 'Token expired or revoked.'); }
+      try { await whoami(await tokenOf(have)); return null; } catch (e) { if (e.status !== 401 && !e.appSignIn) return null; mark(have.login, 'Token expired or revoked.'); }
     }
     let me;
     try { me = await whoami(token); } catch { return null; }
@@ -252,6 +283,48 @@ export function createAccounts({ dir, apiBase = 'https://api.github.com', envTok
     const r = upsert({ ...me, token, source: 'device' });
     save();
     return r;
+  }
+  /**
+   * A person signed in through the board's GitHub App. Their account here is that sign-in: its tokens go into the cell
+   * for their GitHub id and the account is listed without one. `replaceDevice`: the tokens this board got from the
+   * older OAuth sign-in are dropped from the list (a member has those from nowhere else). Resolves to
+   * { login, updated, gone: [tokens that are no longer kept, for the caller to take back at GitHub] }.
+   */
+  async function addApp(user, grant, { replaceDevice = false } = {}) {
+    await init();
+    const c = cells();
+    if (!c) throw new Error(APP_OFF);
+    let me;
+    try { me = await whoami(grant.token); } catch (e) { throw new Error(e.network ? e.message : 'GitHub rejected that sign-in. Try again.'); }
+    const gone = [];
+    const before = await c.put(user, grant);
+    if (before) gone.push(before);
+    const same = store.accounts.find((a) => low(a.login) === low(me.login));
+    if (same && !isApp(same) && same.source === 'device' && same.token) gone.push(same.token);
+    if (replaceDevice) {
+      for (const a of store.accounts) if (a.source === 'device' && a.token && low(a.login) !== low(me.login)) gone.push(a.token);
+      store.accounts = store.accounts.filter((a) => a.source !== 'device' || low(a.login) === low(me.login));
+      // The same person under an earlier username: one GitHub id is one account here.
+      store.accounts = store.accounts.filter((a) => !(isApp(a) && a.uid === user.id && low(a.login) !== low(me.login)));
+    }
+    const r = upsert({ ...me, token: '', source: 'app', uid: user.id });
+    save();
+    return { ...r, gone };
+  }
+  /** The owner signed in through the GitHub App: kept on the same terms as `adopt`. A working account is never replaced. Returns what was saved, or null. */
+  async function adoptApp(user, grant) {
+    await init();
+    const have = find(user.login);
+    if (have && isOk(have)) {
+      try { await whoami(await tokenOf(have)); return null; } catch (e) { if (e.status !== 401 && !e.appSignIn) return null; mark(have.login, 'Token expired or revoked.'); }
+    }
+    try { return await addApp(user, grant); } catch { return null; }
+  }
+  /** The App access token of a person's own sign-in, renewed if need be: only for giving the access back at GitHub. '' when there is none. */
+  async function appToken() {
+    const a = store.accounts.find(isApp);
+    if (!a) return '';
+    try { return await tokenOf(a); } catch { return (await cells()?.peek(a.uid))?.token || ''; }
   }
   /** Who a GitHub username is: { id, login, type, avatar_url }, or null when there is nobody by that name. Asked as a connected account, else as nobody. */
   async function lookupUser(login) {
@@ -261,7 +334,8 @@ export function createAccounts({ dir, apiBase = 'https://api.github.com', envTok
     const acct = [defaultAccount(), ...all()].find((a) => a && isOk(a));
     let res;
     try {
-      res = acct ? await raw(acct.token, path) : await anonymous();
+      const token = acct ? await tokenOf(acct).catch(() => '') : '';
+      res = token ? await raw(token, path) : await anonymous();
       if (acct && res.status === 401) res = await anonymous(); // a dead token must not stand in the way of a public question
     } catch (e) { throw new Error(`Could not reach GitHub: ${scrub(e.message || e)}`); }
     if (res.status === 404) return null;
@@ -277,6 +351,9 @@ export function createAccounts({ dir, apiBase = 'https://api.github.com', envTok
     const key = low(target.login);
     const orphaned = [...index.entries()].filter(([, c]) => c.length && c.every((x) => low(x.login) === key)).map(([k]) => k);
     store.accounts = store.accounts.filter((a) => low(a.login) !== key);
+    // A sign-in through the GitHub App: its cell goes with it, and the caller takes the token back at GitHub.
+    let appGone = '';
+    if (isApp(target)) { const c = cells(); appGone = (await c?.peek(target.uid))?.token || ''; await c?.forget(target.uid).catch(() => {}); }
     // An env/CLI token for the same login must not silently bring the account back.
     if (implicit.some((i) => low(i.login) === key) && !store.ignored.includes(key)) store.ignored.push(key);
     for (const [k, v] of Object.entries(store.overrides)) if (low(v) === key) delete store.overrides[k];
@@ -285,7 +362,7 @@ export function createAccounts({ dir, apiBase = 'https://api.github.com', envTok
     health.delete(key);
     if (low(store.default) === key) store.default = all()[0]?.login || '';
     save();
-    return { removed: target.login, orphaned };
+    return { removed: target.login, orphaned, ...(appGone && { appToken: appGone }) };
   }
   /** Bring back an env/CLI account that was disconnected earlier. */
   async function reconnect(login) {
@@ -310,8 +387,8 @@ export function createAccounts({ dir, apiBase = 'https://api.github.com', envTok
     notices = notices.filter((n) => !/rejected that token/.test(n));
     await resolveImplicit();
     await Promise.all(all().map(async (a) => {
-      try { const me = await whoami(a.token); a.avatar = me.avatar || a.avatar; health.delete(low(a.login)); }
-      catch (e) { if (e.status === 401) mark(a.login, 'Token expired or revoked.'); }
+      try { const me = await whoami(await tokenOf(a)); a.avatar = me.avatar || a.avatar; health.delete(low(a.login)); }
+      catch (e) { if (e.appSignIn) mark(a.login, 'GitHub access has ended.'); else if (e.status === 401) mark(a.login, 'Token expired or revoked.'); }
     }));
     return list();
   }
@@ -332,13 +409,53 @@ export function createAccounts({ dir, apiBase = 'https://api.github.com', envTok
     const forced = ov && find(ov) ? { login: find(ov).login, role: cands.find((c) => low(c.login) === low(ov))?.role || 'read', acct: find(ov) } : null;
     return { cands, best: forced || pick(cands), overridden: !!forced };
   }
+  /**
+   * Where the board's GitHub App is installed for this person, and what each place lets it use. GitHub lists only the
+   * installations this person can reach, and in each only the repositories they can open themselves.
+   */
+  async function installationsOf(a) {
+    const out = [];
+    for (let p = 1; p <= 3; p++) {
+      const page = (await ghAs(a, `/user/installations?per_page=100&page=${p}`))?.installations || [];
+      for (const i of page) if (isUid(i?.id)) out.push({ id: i.id, account: String(i.account?.login || ''), type: i.account?.type === 'Organization' ? 'Organization' : 'User', selection: i.repository_selection === 'all' ? 'all' : 'selected', suspended: !!i.suspended_at });
+      if (page.length < 100) break;
+    }
+    return out;
+  }
+  /** The repositories this person let the board use: those of every installation, newest push first within each. */
+  async function chosenRepos(a) {
+    const repos = [];
+    for (const i of (await installationsOf(a)).filter((x) => !x.suspended).slice(0, 30)) {
+      for (let p = 1; p <= 5; p++) {
+        const page = (await ghAs(a, `/user/installations/${i.id}/repositories?per_page=100&page=${p}`))?.repositories || [];
+        repos.push(...page);
+        if (page.length < 100) break;
+      }
+    }
+    return repos;
+  }
+  /**
+   * What the repository chooser shows beside the list, for a person who signed in through the GitHub App: where the App
+   * is installed and whether each place gave every repository or chosen ones. { chosen: false } for everyone else.
+   */
+  async function access() {
+    await init();
+    const a = store.accounts.find(isApp);
+    if (!a || !cells()) return { chosen: false };
+    try {
+      const places = await installationsOf(a);
+      return { chosen: true, login: a.login, status: 'ok', places };
+    } catch (e) {
+      return { chosen: true, login: a.login, status: health.has(low(a.login)) ? 'ended' : 'error', error: scrub(e.message || e), places: [] };
+    }
+  }
   /** Merged repo list across every connected account, each repo tagged with the account that will be used for it. */
   async function listRepos() {
     await init();
     const accts = all();
     if (!accts.length) throw new Error(NOT_CONNECTED);
     const run = (async () => {
-      const results = await Promise.all(accts.map((a) => pagedAs(a, '/user/repos?sort=pushed&affiliation=owner,collaborator,organization_member', 5).then((rs) => ({ a, rs }), (error) => ({ a, error }))));
+      const results = await Promise.all(accts.map((a) => (isApp(a) ? chosenRepos(a) : pagedAs(a, '/user/repos?sort=pushed&affiliation=owner,collaborator,organization_member', 5)).then((rs) => ({ a, rs }), (error) => ({ a, error }))));
       if (results.every((r) => r.error)) throw results[0].error;
       const merged = new Map(); const next = new Map();
       for (const { a, rs } of results) for (const r of rs || []) {
@@ -392,7 +509,7 @@ export function createAccounts({ dir, apiBase = 'https://api.github.com', envTok
   /** GitHub client bound to the account that owns `repo`. `token` is for server-side git only. */
   async function forRepo(repo) {
     const acct = await accountFor(repo);
-    return { login: acct.login, token: acct.token, gh: (path, opts) => ghAs(acct, path, opts), paged: (path, max) => pagedAs(acct, path, max) };
+    return { login: acct.login, token: isApp(acct) ? await tokenOf(acct).catch(() => '') : acct.token, gh: (path, opts) => ghAs(acct, path, opts), paged: (path, max) => pagedAs(acct, path, max) };
   }
   async function repoAccount(repo) {
     const acct = await accountFor(repo);
@@ -417,7 +534,7 @@ export function createAccounts({ dir, apiBase = 'https://api.github.com', envTok
   }
 
   return {
-    init, snapshot, restore, list, addToken, adopt, lookupUser, remove, reconnect, setDefault, check, listRepos, accountFor, forRepo, repoAccount, setRepoAccount, scrub,
+    init, snapshot, restore, list, addToken, adopt, addApp, adoptApp, appToken, access, lookupUser, remove, reconnect, setDefault, check, listRepos, accountFor, forRepo, repoAccount, setRepoAccount, scrub,
     /** Compatibility shape of the old single-account status: the default account. */
     async status() {
       const l = await list();

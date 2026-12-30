@@ -11,6 +11,7 @@ import { readFlag, useMedia, writeFlag } from "@/hooks/use-media";
 import { useResizable } from "@/hooks/use-resizable";
 import { cn } from "@/lib/utils";
 import { api, errMsg, q, type Auth, type BoardData, type Label, type Meta, type Milestone, type Repo, type RepoAccount } from "@/lib/api";
+import { NoRepositoriesYet, RepoAccessBar, nothingChosen, useRepoAccess } from "@/components/repo-access";
 import { AuthDialog } from "./AuthDialog";
 import { IssueDialog, type IssueTarget } from "./IssueDialog";
 import { SettingsDialog } from "./SettingsDialog";
@@ -188,6 +189,9 @@ export default function App() {
     if ((a.accounts?.length ?? 0) > 1) { const again = await api<Auth>("/api/auth/status").catch(() => null); if (again?.connected) setAuth(again); }
   }, [load]);
   useEffect(() => { void boot(); }, [boot]);
+  // Signed in through the board's GitHub App: the person chooses the repositories on GitHub, and the list follows.
+  const reloadRepos = useCallback(() => { void api<Repo[]>("/api/repos").then((rs) => setRepos(rs.filter((r) => r.issues))).catch(() => {}); }, []);
+  const repoAccess = useRepoAccess(booted && auth.connected, reloadRepos);
   const refreshAuth = useCallback(async () => { const a = await api<Auth>("/api/auth/status").catch(() => null); if (a) setAuth(a); }, []);
 
   // Which connected account this repo's reads and writes go through (shown as "as @login" wherever writes happen).
@@ -332,6 +336,7 @@ export default function App() {
         gh-board shows the issues of any repository you can access as a Kanban board. {auth.error}
       </EmptyState>
     );
+    if (!repo && !reposLoading && !repos.length && nothingChosen(repoAccess)) return <NoRepositoriesYet state={repoAccess} />;
     if (!repo) return <EmptyState icon={<FolderGit2Icon />} title="Pick a repository" action={<Button variant="outline" onClick={() => setPalette("repos")}>Choose a repository</Button>}>Its issues show here as a board.</EmptyState>;
     if (view === "repo") return <RepoReadiness repo={repo} loop={loop} onAsk={askChat} onOpenSettings={() => setSettingsOpen(true)} onToast={toast} />;
     if (view === "inbox") {
@@ -525,7 +530,7 @@ export default function App() {
             </div>
             <AgentsBar onOpen={(name) => { setBoardRepo(repos.find((r) => r.name.toLowerCase() === name.toLowerCase())?.name ?? name); goBoard("board"); }} />
             <div className="view-in min-h-0 flex-1">
-              <ChatControlsContext.Provider value={{ auth, actor, autoApprove, setAutoApprove, changeActor, changeClaudeModel, openSettings: () => setSettingsOpen(true), openSignIn: setSignIn, openGitHub: () => { setSignIn(null); setAuthOpen(true); }, pickRepo: () => setPalette("repos"), chooseRepo: pickRepo, repos, reposLoading }}>
+              <ChatControlsContext.Provider value={{ auth, actor, autoApprove, setAutoApprove, changeActor, changeClaudeModel, openSettings: () => setSettingsOpen(true), openSignIn: setSignIn, openGitHub: () => { setSignIn(null); setAuthOpen(true); }, noRepos: nothingChosen(repoAccess) ? <NoRepositoriesYet state={repoAccess} compact /> : undefined, pickRepo: () => setPalette("repos"), chooseRepo: pickRepo, repos, reposLoading }}>
                 {/* Every session stays mounted, so a hidden one keeps streaming. */}
                 {settling && (
                   <div role="status" aria-label="Opening your last chat" className="mx-auto flex h-full w-full max-w-[46rem] flex-col gap-3 px-3 pt-6 md:px-6">
@@ -594,7 +599,7 @@ export default function App() {
         </nav>
       </div>
 
-      <Palette mode={palette} repo={chat ? chatRepo || repo : repo} repos={repos} accounts={accounts} loading={reposLoading} onClose={() => setPalette(null)} onRepo={pickRepo} onChat={(c) => openChat(c.id, c.repo)} />
+      <Palette mode={palette} repo={chat ? chatRepo || repo : repo} repos={repos} accounts={accounts} loading={reposLoading} onClose={() => setPalette(null)} onRepo={pickRepo} onChat={(c) => openChat(c.id, c.repo)} reposFooter={<RepoAccessBar state={repoAccess} />} />
       <AuthDialog open={authOpen} auth={auth} onOpenChange={setAuthOpen} onChanged={() => void boot()} />
       <SettingsDialog open={settingsOpen} repo={repo} member={auth.member} passwordEmail={auth.passwordUser ? auth.me : undefined} onOpenChange={setSettingsOpen} onChanged={() => void refreshAuth()} />
       <FolderSetup ready={booted && !!auth.connected && !authOpen && !signIn} />

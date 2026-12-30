@@ -583,7 +583,7 @@ missing.
   the connected database, one sealed entry per person (`github-users.mjs`), read on every request, never cached, safe
   with several server instances. Changing `ACCESS_KEY` on the hosted board discards it with everything else saved there.
 
-A member's GitHub token comes from the sign-in (scope `repo read:org`). **When the owner signs in with GitHub**, the
+A member's GitHub token comes from the sign-in (scope `repo read:org`). (Or, with a GitHub App, only the repositories they choose: see "Choosing single repositories" below.) **When the owner signs in with GitHub**, the
 token from that sign-in is saved only if the board has no GitHub account for that username, or GitHub refuses the token
 of the one it has (expired or revoked): signing in repairs the connection. A working account is never replaced. On the
 hosted board the newest stored state is loaded first and the change is saved over that.
@@ -675,6 +675,115 @@ from an app it has not approved: people sign in fine, but that organization's pr
 unreadable. On GitHub's authorization screen the person can press **Request** (or **Grant**, as an owner) next to the
 organization, and an organization owner approves it under **Organization settings > Third-party Access > OAuth app
 policy**. An organization that enforces SAML single sign-on also asks for an active SSO session when authorizing.
+
+#### Choosing single repositories: sign in through a GitHub App
+
+The OAuth app above asks each person for `repo`: every repository they can open. With a **GitHub App** instead, the
+person chooses on GitHub's own page which repositories the board may use (all of an account's, or single ones), and can
+change that at any time. The board then holds nothing that opens the rest.
+
+**Off unless all three are set**: `GITHUB_APP_CLIENT_ID`, `GITHUB_APP_CLIENT_SECRET`, `GITHUB_APP_SLUG` (the app's short
+name, as in `github.com/apps/<slug>`). With none of them, sign-in is the OAuth app exactly as before. With only some,
+the log names what is missing and sign-in stays as before. `LOGIN_METHODS`, `OWNER_GITHUB_LOGIN`, `OWNER_GITHUB_ID`,
+`GITHUB_SIGNUP` and the list of people work the same in both; `GITHUB_CLIENT_ID`/`_SECRET` are no longer needed for
+sign-in once the three are set (keep them for a while, see "At the switch").
+
+**Setting it up** (about one click): in a terminal, `node scripts/github-app-setup.mjs --url https://<board>`. It opens
+a page with one button; GitHub shows the app it is about to create; you press **Create GitHub App**; GitHub sends the
+browser back to the script on your computer, which fetches the client id and secret and saves the three settings: in
+`.env` for a board on your computer, or in the linked Vercel project (`vercel env add`, values over stdin) for an
+`https` address. The secret is never printed. The app's private key and webhook secret are not used by the board and are
+thrown away. Then restart or redeploy. `--help` lists the options (`--org`, `--only-me`, `--name`, `--save`).
+By hand instead: GitHub > Settings > Developer settings > GitHub Apps > New: callback URL
+`https://<board>/auth/github/callback`, setup URL `https://<board>/auth/github/setup` with **Redirect on update** ticked,
+**Request user authorization (OAuth) during installation** not ticked, webhook not active, the permissions below, and
+"Any account" if strangers may join.
+
+**What the app asks for**, all of it, in the repositories the person chose (`PERMISSIONS` in `github-app.mjs`):
+
+| Permission | Level | What the board does with it |
+|---|---|---|
+| Metadata | read | (GitHub requires it.) The repository itself, its assignees. |
+| Issues | read and write | The board, issue pages, comments, labels, milestones, sub-issues, moving cards, deleting an issue (GraphQL), issue search. |
+| Pull requests | read and write | The loop's pull request view, its files and reviews; request changes, close, the labels on a pull request. |
+| Contents | read and write | The file tree and files, code search, a commit from the chat (classic mode), creating a branch, merging a pull request. |
+| Checks | read | The check results shown beside a pull request. |
+
+No organization permission and no account permission. Because of that, GitHub lets a repository's admin add the app
+for that repository without an organization owner. Not asked, and what does not work because of it: **Workflows** (a
+commit or merge that changes a file under `.github/workflows` is refused by GitHub), **Administration**, members and
+teams. Who a person is comes from signing in, which needs no permission.
+
+**Every GitHub call the board makes was checked against that list.** Under these tokens: `GET /user`,
+`/user/installations` and `/user/installations/<id>/repositories` (in place of `/user/repos`, which is never asked),
+`/repos/...` for issues, comments, labels, milestones, assignees, sub-issues, pulls, reviews, merge, check-runs,
+contents and git refs, `/search/issues` (the board's query always carries `is:issue`, which these tokens require) and
+`/search/code` (both only see chosen repositories; one that was not chosen is a validation error from GitHub), and
+`POST /graphql` for deleting an issue (needs the person to be an admin of the repository). `GET /users/<name>` (the
+owner adding someone) is public.
+
+**At the switch**, for people who are already there:
+
+- Nobody loses anything. Chats, keys, the paired computer and the place on the list are kept under the numeric GitHub
+  id, which is the same person in both kinds of sign-in. Nothing is migrated or rewritten at start.
+- Sessions made by the OAuth sign-in end, so **everyone signs in with GitHub once more**. That sign-in replaces the
+  stored OAuth token (the one with `repo`) with the app's, and asks GitHub to cancel the whole OAuth authorization of
+  that person. That needs `GITHUB_CLIENT_ID` and `GITHUB_CLIENT_SECRET` still set; without them the old token is still
+  deleted here, and the person can cancel it at github.com/settings/applications (the privacy page says which applies).
+  Someone who never comes back keeps their old token stored, sealed and unused, until they are removed.
+- After signing in they see an empty list and **Choose repositories**, until they choose.
+- **The owner is never shut out.** The access key works as before. Signing in with GitHub is the owner by
+  `OWNER_GITHUB_ID` (or the username) in both kinds, with or without the app installed anywhere. The owner's working
+  GitHub account on the board (`GITHUB_TOKEN`, a saved token) is not replaced by a sign-in, as before; to move the
+  owner to chosen repositories too, disconnect that account and sign in with GitHub.
+- A token pasted under **GitHub accounts** still reaches whatever its owner gave it. That stays possible, by the
+  person's own choice.
+- **Switching back**: remove the three settings. App sessions end, people sign in through the OAuth app again, and an
+  account that came from the app shows "sign in again" until they do. Nothing else is touched.
+
+**Tokens.** GitHub gives a user access token that lasts eight hours and a refresh token that lasts six months and is
+**spent on use**: the answer is a new pair and the old pair stops working at once. So the pair is not part of a
+person's saved state (a slow save from another instance could put an old pair back). It is kept in a cell of its own,
+one per person: hosted `gh-board:ghapp:<id>`, sealed and bound to that name like the state; on your own computer
+`.gh-app.json` (mode 0600) in the person's folder. The account in the saved state says only "this is the app sign-in
+of GitHub id N". A token is renewed five minutes before it runs out, under a lock every instance sees
+(`gh-board:ghapp-lock:<id>`, 30 seconds): the instance that gets the lock reads the cell again, spends the refresh
+token only if nobody did meanwhile, and writes the new pair; the others wait for it and use what it wrote. An instance
+that still holds the old token gets a 401 from GitHub, reads the cell, and asks again with the new one. If GitHub
+refuses the refresh token (the person cancelled the authorization, six months without use, or an instance died between
+GitHub's answer and the write, a window of one database command), the account shows "GitHub access has ended. Sign
+out, then sign in again", and signing in repairs it; nothing stored is lost. Hosted, this costs one more database
+command per member per instance per minute, and five per renewal. An app whose owner switched token expiry off works
+too: there is nothing to renew.
+
+**The list of repositories** is asked of GitHub each time (`/user/installations`, then each installation's
+repositories): what the app is installed on *and* the person can open. Under the list, **Add or remove repositories**
+opens GitHub's page for the app in a new tab; coming back to the board reads the list again, and GitHub also sends the
+person to `/auth/github/setup`, a public page that changes nothing and trusts nothing in its address, which forwards to
+the board.
+
+- **Nothing installed yet**: an empty list with **Choose repositories**, not an error.
+- **An organization that needs an owner's approval**: GitHub sends the request to the owners and returns the person
+  with `setup_action=request`; the board says an owner has to approve and that the repositories show after that.
+  GitHub offers no way to ask whether a request is still waiting, so the note is shown on that return only.
+- **Access removed later** (a repository deselected, the app uninstalled or suspended): it is gone from the list at
+  the next look; opening it, from an old chat for instance, gives GitHub's answer with "This repository may not be
+  among the ones you let this board use" and where to change that.
+- A public repository can still be read by typing `owner/name`; writing needs it chosen.
+
+**Taking access back** follows what the OAuth sign-in does: a refused sign-in and a disconnected account revoke that
+token; removal revokes the token; blocking and "Delete my account" cancel the person's whole authorization of the app
+(`DELETE /applications/<client id>/grant`) and delete the cell; signing in again revokes the pair it replaces. The app
+stays *installed* on the person's GitHub account until they remove it there (the board keeps no app private key, so it
+cannot uninstall): the privacy page says so and links to github.com/settings/installations.
+
+**The delivery loop** (owner, on your own computer) hands a token to an agent for a whole run. An app token lasts
+at most eight hours and stops early if it is renewed meanwhile, so keep a saved token or the GitHub CLI account for
+repositories the loop works on.
+
+**Not checked against the real GitHub**: all of the above was built from GitHub's documentation and tested against
+local stand-ins. Before telling people, the owner should run the script once, sign in, choose one repository, and
+confirm the list, a comment, and "Add or remove repositories".
 
 ### Sign in with Google
 

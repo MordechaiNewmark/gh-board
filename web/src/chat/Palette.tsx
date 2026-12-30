@@ -1,4 +1,4 @@
-import { useEffect, useId, useMemo, useRef, useState } from "react";
+import { useEffect, useId, useMemo, useRef, useState, type ReactNode } from "react";
 import { CheckIcon, FolderGit2Icon, LockIcon, MessageSquareIcon, PlusIcon, SearchIcon, XIcon, type LucideIcon } from "lucide-react";
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
 import { menuTrigger } from "@/components/menu";
@@ -19,11 +19,12 @@ type Props = {
   mode: "chats" | "repos" | null; // search the saved chats, or choose a repository
   repo: string; repos: Repo[]; accounts: Account[]; loading: boolean;
   onClose: () => void; onRepo: (repo: string) => void; onChat: (c: ConversationMeta) => void;
+  reposFooter?: ReactNode; // under the list of repositories
 };
 
 /* One small palette, used two ways: find a chat (by its title or its repository), and choose a repository, which is the
    only place a repository is chosen. Type, arrow keys, Enter. A full owner/name opens any repository. */
-export function Palette({ mode, repo, repos, accounts, loading, onClose, onRepo, onChat }: Props) {
+export function Palette({ mode, repo, repos, accounts, loading, onClose, onRepo, onChat, reposFooter }: Props) {
   const { list } = useConversations();
   const place = useWorkspace();
   const sessions = useChatSessions();
@@ -120,6 +121,7 @@ export function Palette({ mode, repo, repos, accounts, loading, onClose, onRepo,
           ))}
           {!options.length && <p className="px-2.5 py-6 text-center text-[13px] text-muted-foreground">{loading ? "Loading repositories…" : mode === "repos" ? "Nothing found. Type a full owner/name to open any repository." : f ? "No chat matches that." : "No chats yet."}</p>}
         </div>
+        {mode === "repos" && reposFooter}
       </DialogContent>
     </Dialog>
   );

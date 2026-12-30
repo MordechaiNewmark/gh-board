@@ -21,9 +21,10 @@ import { replayHistory } from './history.mjs';
 import { scope, perUser, currentMember } from './tenancy.mjs';
 import { createUsers, MEMBER_ROUTES, checkMemberBody } from './users.mjs';
 import { googleCookie, isGoogleUser } from './google.mjs';
-import { locked, setPassword, readForm, privacy } from './signin.mjs';
+import { locked, setPassword, readForm, privacy, repositoriesChosen } from './signin.mjs';
 import { createPasswords, fileUsers, redisUsers, isPasswordUser, checkPassword } from './passwords.mjs';
 import { createGithubUsers, isGithubId, signupDefault, memberCap, FULL } from './github-users.mjs';
+import { redisCells } from './github-app.mjs';
 import { createLimits, memoryCounters, redisCounters, readLimits, SIGNIN_WINDOW_S } from './limits.mjs';
 import { createVault } from './vault.mjs';
 import { securityHeaders, allowInlineScripts, issueNumber } from './security.mjs';
@@ -85,6 +86,7 @@ const ownerAccounts = createAccounts({
   envToken: process.env.GITHUB_TOKEN || '',
   // The GitHub CLI session belongs to github.com: never send it to an overridden API host.
   cliToken: () => (!HOSTED && GITHUB_API === 'https://api.github.com' ? execFileSync('gh', ['auth', 'token'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], windowsHide: true }).trim() : ''),
+  app: () => (users.app.enabled ? users.app.cells(DATA_DIR) : null), // the owner's own sign-in through the GitHub App (github-app.mjs)
 });
 // The user's own clones (Settings > Remote access). Never on the hosted board, and never for members.
 const links = HOSTED ? null : createRepoLinks({ dir: DATA_DIR, appDir: __dirname, remoteBase: process.env.RUNNER_GIT_REMOTE_BASE || 'https://github.com' });
@@ -129,7 +131,8 @@ async function connectToken(token) {
 }
 async function disconnect(login) {
   const before = accounts.snapshot().accounts;
-  const { removed, orphaned } = await accounts.remove(login);
+  const { removed, orphaned, appToken } = await accounts.remove(login);
+  if (appToken) await users.revoke(appToken);
   // A token GitHub gave this board at a sign-in is taken back there too. Best effort: the account is disconnected either way.
   const gone = before.find((a) => String(a.login).toLowerCase() === String(removed).toLowerCase());
   if (gone?.source === 'device' && gone.token && users.enabled) await users.revoke(gone.token);
@@ -1229,6 +1232,8 @@ const routes = {
   'POST /api/login/claude/cancel': (u, b, req) => { atThisComputer(req); return login.cancel(); },
   'POST /api/login/openrouter': async (u, b) => connectOpenRouter(await login.openrouterKey(b)),
   'GET /api/repos': () => listRepos(),
+  // Sign-in through the GitHub App: where it is installed for this person, and GitHub's page for adding or removing repositories.
+  'GET /api/github/access': async () => ({ ...(await accounts.access()), ...(users.app.enabled && { manageUrl: users.app.manageUrl }) }),
   'GET /api/issues': (u) => listIssues(q(u, 'repo'), 'all').then((issues) => ({ columns: COLUMNS, prefix: PREFIX, issues })),
   'GET /api/issue': (u) => getIssue(q(u, 'repo'), Number(q(u, 'number'))),
   'GET /api/labels': (u) => listLabels(q(u, 'repo')),
@@ -1357,6 +1362,8 @@ const githubPeople = createGithubUsers({
   isOwner: (u) => users.isOwner(u) || users.isOwnerLogin(u.login), isBlocked: (u) => users.isBlocked(u),
   mode: SIGNUP_DEFAULT, cap: memberCap(),
 });
+// Sign-in through the GitHub App: hosted, its renewing tokens live in the database; a renewal written for someone who has left is taken out again.
+if (users.app.enabled) users.app.attach({ ...(vault && { store: redisCells(dbCommand, vault.seal, vault.open) }), stillHere: async (cell) => users.isOwner({ id: cell.uid, login: cell.login }) || !!(await githubPeople.has(cell.uid)) });
 // What every member is held to (limits.mjs). Hosted the counts live in the database, so every instance adds to the same ones.
 const LIMITS = readLimits();
 const MEMBER_CHATS = HOSTED ? 300 : 500; // saved chats kept per member
@@ -1396,6 +1403,7 @@ async function forgetData(id) {
   for (const a of liveChats.get(id) || []) a.abort(); // a reply still being written stops here
   await conversations.forget(id);
   inbox.forget(id);
+  if (users.app.enabled) await users.app.forget(id);
   if (vault) {
     await vault.forget(id);
     await vaultPrefs(vault, id).clear();
@@ -1472,7 +1480,7 @@ async function revokeTokensOf(id, { grant = false } = {}) {
   if (!users.enabled) return; // only this board's own GitHub app can take back what it was given
   try {
     const member = users.member({ id, login: '' });
-    const tokens = await scope.run({ member }, async () => { if (vault) await useStored(); else await accounts.init(); return accounts.snapshot().accounts.filter((a) => a.source === 'device').map((a) => a.token); });
+    const tokens = await scope.run({ member }, async () => { if (vault) await useStored(); else await accounts.init(); return [...accounts.snapshot().accounts.filter((a) => a.source === 'device').map((a) => a.token), await accounts.appToken()].filter(Boolean); });
     // `grant`: everything GitHub gave this board for them, not only the token it holds (they are leaving for good).
     await Promise.all(tokens.map((t) => (grant ? users.revokeGrant(t) : users.revoke(t))));
   } catch { /* their stored copy goes either way */ }
@@ -1483,15 +1491,16 @@ async function revokeTokensOf(id, { grant = false } = {}) {
  * change saved only over that same state: if another server saved something meanwhile, it starts again from there. An
  * entry this ACCESS_KEY cannot open is left alone, because the right key may still open it. Resolves to whether the token is now kept. Signing in never depends on it.
  */
-async function adoptOwnerToken(user, token) {
+async function adoptOwnerToken(user, token, grant) {
   if (vault && !vault.configured) return false;
+  const adopt = () => (grant ? ownerAccounts.adoptApp(user, grant) : ownerAccounts.adopt(token, user.login)); // through the GitHub App, the tokens go to their own cell
   return scope.run({ member: null, user, signedIn: true }, async () => {
     try {
-      if (!vault) return !!(await ownerAccounts.adopt(token, user.login));
+      if (!vault) return !!(await adopt());
       for (let i = 0; i < 3; i++) {
         const before = await useStored();
         if (before && !vault.openState(before)) return false;
-        if (!(await ownerAccounts.adopt(token, user.login))) return false;
+        if (!(await adopt())) return false;
         const sealed = sealState();
         if (await vault.swap(sealed, before)) { remember(sealed); return true; }
         remember(null);
@@ -1532,7 +1541,7 @@ async function saveStored() {
 
 /* ---- "Sign in with GitHub" (users.mjs) and "Sign in with Google" (google.mjs) ---- */
 // Only what is listed in LOGIN_METHODS and set up: `enabled` and `available` are false for a way that is switched off.
-const signInPage = () => ({ github: users.enabled, google: users.google.enabled, password: passwords.available, open: users.enabled && shown.open, encrypted: !!HOSTED });
+const signInPage = () => ({ github: users.enabled, google: users.google.enabled, password: passwords.available, open: users.enabled && shown.open, encrypted: !!HOSTED, app: users.app.enabled });
 const addressCode = (req) => createHash('sha256').update(`signin:${clientAddress(req, !!HOSTED)}`).digest('hex').slice(0, 32); // what a count is kept under: not the address
 // A page, not a redirect: the browser is still arriving from the other site, and would withhold a Strict cookie.
 function signedInPage(res, cookies) {
@@ -1567,7 +1576,7 @@ async function githubSignIn(req, res, url, secure) {
     token = got.token;
     const user = got.user;
     if (users.isBlocked(user)) problem = 'This account cannot use this board.';
-    else if (users.isOwner(user)) keep = await adoptOwnerToken(user, token);
+    else if (users.isOwner(user)) keep = await adoptOwnerToken(user, token, got.grant);
     else {
       const notAdded = `${user.login} has not been added to this board. Ask the owner of this board to add the GitHub username ${user.login}.`;
       // Asked of the stored list, by id, before anything is made for them. A store that cannot answer throws: nobody comes in.
@@ -1582,14 +1591,17 @@ async function githubSignIn(req, res, url, secure) {
       }
       if (!problem) {
         const member = users.member(user);
+        let stale = []; // tokens of an earlier sign-in that this one replaces
         try {
           await scope.run({ member, user }, async () => {
             if (vault) { vault.needDb(); await useStored(); }
-            await accounts.addToken(token, 'device');
+            if (got.grant) stale = (await accounts.addApp(user, got.grant, { replaceDevice: true })).gone; else await accounts.addToken(token, 'device');
             if (vault) await saveStored();
           });
         } catch (e) { users.drop(user.id); throw e; } // what is in memory may not be what was saved: read it again next time
         keep = true;
+        // Taken back at GitHub: the last App token alone, and the whole of the wider access an older OAuth sign-in gave.
+        await Promise.all(stale.map((t) => (users.app.owns(t) ? users.revoke(t) : users.revokeGrant(t))));
         // Removed while this was going on: the removal may have cleared their data before the token was saved, so clear it again.
         // Or their place was another sign-in of theirs, at the same moment, that found the board full and stepped back: then it is full.
         if (!(await githubPeople.has(user.id))) {
@@ -1712,7 +1724,8 @@ export async function handler(req, res) {
   if (key === 'GET /oauth/openrouter') return openrouterLanding(url, res);
   if (req.method === 'GET' && APP_FILES.has(url.pathname) && await serveBuilt(url.pathname, res)) return;
   // Public, and the same for everyone: what the board keeps about a person who signs in.
-  if (key === 'GET /privacy') return privacy(res, { hosted: !!HOSTED, github: users.methods.has('github'), others: users.methods.has('google') || users.methods.has('password'), computerDays: COMPUTER_S / 86400, contact: process.env.PRIVACY_CONTACT, idleHours: IDLE_S / 3600, maxDays: MAX_S / 86400, chats: MEMBER_CHATS, storageMb: LIMITS.storageMb, chatKb: CHAT_BYTES / 1000, sweepMinutes: Math.ceil(SWEEP_MS / 60000), signInMinutes: SIGNIN_WINDOW_S / 60 });
+  if (key === 'GET /auth/github/setup' && users.app.enabled) return repositoriesChosen(res, url.searchParams.get('setup_action')); // GitHub sends people here after they chose repositories
+  if (key === 'GET /privacy') return privacy(res, { app: users.app.enabled, oauthToo: users.oauth, hosted: !!HOSTED, github: users.methods.has('github'), others: users.methods.has('google') || users.methods.has('password'), computerDays: COMPUTER_S / 86400, contact: process.env.PRIVACY_CONTACT, idleHours: IDLE_S / 3600, maxDays: MAX_S / 86400, chats: MEMBER_CHATS, storageMb: LIMITS.storageMb, chatKb: CHAT_BYTES / 1000, sweepMinutes: Math.ceil(SWEEP_MS / 60000), signInMinutes: SIGNIN_WINDOW_S / 60 });
   void sweepGone();
   const who = { member: null, user: null, signedIn: false };
   if (KEY || isRemote(req, PORT)) {
