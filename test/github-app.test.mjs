@@ -263,3 +263,38 @@ test('on your own computer the pair is a file in the person\'s own folder, and g
   assert.equal(out.appToken, t1, 'given to the caller to cancel at GitHub');
   assert.equal(existsSync(file), false);
 });
+
+test('the setup script: one button, GitHub\'s answer saved where the board reads it, and the secret printed nowhere', async () => {
+  const { spawn } = await import('node:child_process');
+  const { fileURLToPath } = await import('node:url');
+  const dir = mkdtempSync(join(tmp, 'setup-'));
+  const envFile = join(dir, '.env');
+  writeFileSync(envFile, 'ACCESS_KEY=keep-me-0123456789\r\nGITHUB_APP_SLUG=old-one\r\nPORT=3000\r\n');
+  const child = spawn(process.execPath, [fileURLToPath(new URL('../scripts/github-app-setup.mjs', import.meta.url)), '--url', 'http://localhost:3000', '--name', 'gh-board-test', '--no-open', '--env-file', envFile],
+    { env: { ...process.env, GITHUB_OAUTH_URL: gh.base, GITHUB_API_URL: gh.base }, stdio: ['ignore', 'pipe', 'pipe'] });
+  let out = ''; child.stdout.on('data', (d) => (out += d)); child.stderr.on('data', (d) => (out += d));
+  const exited = new Promise((r) => child.on('exit', r));
+  try {
+    for (let i = 0; i < 100 && !/http:\/\/127\.0\.0\.1:\d+\//.test(out); i++) await new Promise((r) => setTimeout(r, 50));
+    const start = /http:\/\/127\.0\.0\.1:\d+\//.exec(out)[0];
+    const page = await (await fetch(start)).text();
+    const action = /<form method="post" action="([^"]+)"/.exec(page)[1].replace(/&amp;/g, '&');
+    assert.ok(action.startsWith(`${gh.base}/settings/apps/new?state=`), 'the form goes to GitHub and nowhere else');
+    const manifest = JSON.parse(/name="manifest" value="([^"]+)"/.exec(page)[1].replace(/&quot;/g, '"').replace(/&amp;/g, '&'));
+    assert.deepEqual([manifest.name, manifest.default_permissions, manifest.redirect_url, manifest.callback_urls], ['gh-board-test', PERMISSIONS, `${start}created`, ['http://localhost:3000/auth/github/callback']]);
+    assert.ok(!/<script/i.test(page));
+    const state = new URL(action).searchParams.get('state');
+    assert.equal((await fetch(`${start}created?code=good-code&state=wrong-state-wrong-state-wrong-st1`)).status, 400, 'an answer that is not to this run is refused');
+    assert.equal(readFileSync(envFile, 'utf8').includes(APP.clientId), false);
+    const done = await fetch(`${start}created?code=good-code&state=${state}`);
+    assert.equal(done.status, 200);
+    const shown = await done.text();
+    assert.equal(await exited, 0);
+    const saved = readFileSync(envFile, 'utf8');
+    assert.equal(saved, `ACCESS_KEY=keep-me-0123456789\r\nPORT=3000\r\nGITHUB_APP_CLIENT_ID=${APP.clientId}\r\nGITHUB_APP_CLIENT_SECRET=${APP.secret}\r\nGITHUB_APP_SLUG=${APP.slug}\r\n`, 'the three settings, the old one replaced, every other line as it was');
+    for (const secret of [APP.secret, 'whsec-FAKE-NEVER-KEPT', 'FAKE-NEVER-KEPT']) assert.ok(!out.includes(secret) && !shown.includes(secret), 'not printed, not shown');
+    assert.ok(!saved.includes('NEVER-KEPT'), 'the private key and the webhook secret are thrown away');
+    assert.match(out, /Restart the board\./);
+    assert.match(out, /Everyone who signed in with GitHub before signs in once more\. Their chats, keys and place on the list stay\./);
+  } finally { child.kill(); }
+});

@@ -4,6 +4,7 @@
 .triggers.json
 .gh-token
 .gh-accounts.json*
+.gh-app.json*
 .claude-auth.json*
 node_modules
 web/dist

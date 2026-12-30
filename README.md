@@ -45,6 +45,7 @@ To host your own, import the repository into Vercel and set:
 | `AI_GATEWAY_API_KEY` | No | Chat through Vercel AI Gateway, which asks for a card on the Vercel team. |
 | `CLAUDE_CODE_OAUTH_TOKEN` and `VERCEL_SUPPORT_LARGE_FUNCTIONS=1` | No | Claude chat on your own subscription instead ([details](docs/PLATFORM.md#claude-on-your-subscription-opt-in)). |
 | `GITHUB_CLIENT_ID`, `GITHUB_CLIENT_SECRET` and `OWNER_GITHUB_LOGIN` | No | Sign in with GitHub: you, and the people you add ([details](docs/PLATFORM.md#sign-in-with-github)). |
+| `GITHUB_APP_CLIENT_ID`, `GITHUB_APP_CLIENT_SECRET` and `GITHUB_APP_SLUG` | No | People who sign in with GitHub choose single repositories instead of giving access to all of them. `node scripts/github-app-setup.mjs` prepares it ([details](docs/PLATFORM.md#choosing-single-repositories-sign-in-through-a-github-app)). |
 | `LOGIN_METHODS` | No | Which ways of signing in are on: `github`, `google`, `password`, comma separated. Not set means `github` alone. |
 
 Connect an Upstash Redis database under the project's **Storage** tab: sign-in needs it, and it keeps the accounts and
