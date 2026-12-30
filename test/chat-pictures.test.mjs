@@ -251,3 +251,14 @@ test('deleting a chat takes its pictures; deleting the account takes everything,
   assert.deepEqual(keys(':u:4'), [], 'nothing of dave is left');
   assert.ok(keys('gh-board:pic:owner:').length === 1, 'the owner\'s is untouched');
 });
+
+test('the page may ask for the microphone for itself only, and the planner is told about pictures and spoken notes', async () => {
+  const policy = (await h.send('/')).headers['permissions-policy'];
+  assert.match(policy, /microphone=\(self\)/, 'the browser\'s speech recognition needs the microphone');
+  assert.match(policy, /camera=\(\)/); assert.match(policy, /geolocation=\(\)/);
+  const { plannerPrompt } = await import('../loop/planner-prompt.mjs');
+  const text = plannerPrompt({ repo: 'shared/lib' });
+  assert.match(text, /A marked screenshot was given in the gh-board chat/);
+  assert.match(text, /Never write that a picture is attached/);
+  assert.match(text, /<spoken_notes>/); assert.match(text, /Not clear/);
+});

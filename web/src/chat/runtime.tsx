@@ -10,6 +10,7 @@ import {
   type ThreadMessageLike,
 } from "@assistant-ui/react";
 import { readConversation, refreshConversations, type Conversation } from "./conversations";
+import { isPicture, keptPictures, pictureSrc, reencode } from "./picture";
 
 /* Small keyed stores the tool cards subscribe to (approvals and generated files). */
 function createStore<T>() {
@@ -40,6 +41,8 @@ export const progress = createStore<string>();
 /* The repo of the chat a component is in. */
 const SlotContext = createContext<ChatSlot | null>(null);
 export const useChatRepo = () => { useChatSessions(); return useContext(SlotContext)?.repo ?? ""; };
+/* The id the chat a component is in is saved under. */
+export const useChatId = () => useContext(SlotContext)?.chatId ?? "";
 export const useApprovals = () => useSyncExternalStore(approvals.subscribe, approvals.snapshot);
 export const useProgress = (toolCallId: string) => useSyncExternalStore(progress.subscribe, progress.snapshot).get(toolCallId);
 export const useApproval = (toolCallId: string) => useSyncExternalStore(approvals.subscribe, approvals.snapshot).get(toolCallId);
@@ -132,9 +135,11 @@ export async function openConversation(id: string) {
   emit({ opening: id });
   try {
     const c = await readConversation(id);
+    // The pictures kept with it, so they show again where they were sent. The chat opens without them if they cannot be had.
+    const shown = c.messages.some((m) => m.role === "user" && m.files?.some((f) => f.type.startsWith("image/"))) ? await keptSrcs(id) : new Map<string, string>();
     if (mine !== opening) return;
     if (sessions.list.some((s) => s.chatId === id)) return show(sessions.list.find((s) => s.chatId === id)!);
-    show(restore(c), true);
+    show(restore(c, shown), true);
   } finally { if (mine === opening && sessions.opening) emit({ opening: "" }); }
 }
 /** Choosing a repo: a chat with nothing sent takes it and keeps its text; a started chat keeps its own, so a new one begins. */
@@ -154,7 +159,13 @@ export function closeConversation(id: string) {
 }
 export const activeRepo = () => activeSlot().repo;
 
-function restore(c: Conversation): ChatSlot {
+async function keptSrcs(chat: string) {
+  const out = new Map<string, string>();
+  await Promise.all((await keptPictures(chat)).slice(-12).map(async (p) => { try { out.set(`${p.message}\n${p.name}`, await pictureSrc(p.id)); } catch { /* shown as a name only */ } }));
+  return out;
+}
+
+function restore(c: Conversation, shown = new Map<string, string>()): ChatSlot {
   const slot = makeSlot(c.repo, { chatId: c.id, sessionId: c.sessionId ?? null, blank: false });
   slot.initial = c.messages.map((m, i): ThreadMessageLike => {
     const createdAt = new Date(m.at);
@@ -162,7 +173,7 @@ function restore(c: Conversation): ChatSlot {
       slot.sentTo.set(m.id, `${c.repo}|${m.claude}`);
       return {
         role: "user", id: m.id, createdAt, content: [{ type: "text", text: m.text }],
-        attachments: (m.files ?? []).map((f, k) => ({ id: `${m.id}-${k}`, type: f.type.startsWith("image/") ? "image" as const : "document" as const, name: f.name, contentType: f.type, status: { type: "complete" as const }, content: [] })),
+        attachments: (m.files ?? []).map((f, k) => ({ id: `${m.id}-${k}`, type: f.type.startsWith("image/") ? "image" as const : "document" as const, name: f.name, contentType: f.type, status: { type: "complete" as const }, content: shown.has(`${m.id}\n${f.name}`) ? [{ type: "image" as const, image: shown.get(`${m.id}\n${f.name}`)! }] : [] })),
       };
     }
     return {
@@ -198,8 +209,11 @@ const toBase64 = (file: File) =>
 
 const attachments: AttachmentAdapter = {
   accept: "*",
-  async add({ file }): Promise<PendingAttachment> {
-    if (file.size > 20e6) throw new Error("Attachments are limited to 20 MB.");
+  async add({ file: given }): Promise<PendingAttachment> {
+    if (given.size > 20e6) throw new Error("Attachments are limited to 20 MB.");
+    // A picture is drawn again here before it goes anywhere: smaller, and without what the camera wrote into the file.
+    let file = given;
+    if (isPicture(given)) try { file = await reencode(given); } catch (e) { chatNotices.onProblem(String((e as Error)?.message || e)); throw e; }
     return {
       id: `${Date.now()}-${Math.random().toString(36).slice(2)}`,
       type: file.type.startsWith("image/") ? "image" : "document",
@@ -304,6 +318,7 @@ const makeAdapter = (slot: ChatSlot): ChatModelAdapter => ({
           if (ev.type === "tool" || ev.type === "tool_result" || ev.type === "progress") ev.id = own(ev.id);
           if (ev.type === "approval") ev.toolUseId = own(ev.toolUseId);
           if (ev.type === "unsaved") chatNotices.onProblem(`This chat could not be saved: ${ev.error}`);
+          else if (ev.type === "pictures") { const s = Array.isArray(ev.skipped) ? ev.skipped[0] : null; if (s) chatNotices.onProblem(`The picture was sent, but it is not kept with this chat. ${String(s.why ?? "")}`.trim()); }
           else if (ev.type === "session") slot.sessionId = ev.sessionId;
           else if (ev.type === "text") { addText(ev.text); changed = true; }
           else if (ev.type === "delta") { // streamed text from non-Claude providers: append as-is

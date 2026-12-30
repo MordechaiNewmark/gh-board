@@ -12,6 +12,7 @@ import { StateRing, type RingState } from "@/components/state-ring";
 import { ErrorText } from "@/components/toasts";
 import { toneText, type Tone } from "./plain";
 import { CiChip, ConfirmDialog, Fact, Notice, StatusMark, chip, tone } from "./bits";
+import { Explain } from "@/chat/Explain";
 
 /* Only GitHub-hosted media is loaded inline; anything else in a PR comment is shown as a link the user can choose to open. */
 const INLINE_HOST = /^https:\/\/(github\.com\/user-attachments\/|github\.com\/[^/]+\/[^/]+\/assets\/|[\w.-]+\.githubusercontent\.com\/)/i;
@@ -119,6 +120,7 @@ export function Review({ repo, number, readOnly, onBack, onDone, onOpenIssue }: 
               <span>· <span className="font-mono">{r.pr.head.ref}</span> → <span className="font-mono">{r.pr.base}</span></span>
               <span>· by @{r.pr.by}</span>
             </p>
+            <Explain key={r.pr.number} kind="pr" repo={repo} number={r.pr.number} className="mt-1.5" />
           </header>
 
           <section aria-label="Can this be merged" className="rounded-xl bg-muted/60 px-3.5 py-3">
