@@ -8,8 +8,9 @@ import { extraHosts, fileKeys, vaultKeys } from './push.mjs';
 import { createWhatsNew, fileUpdates, vaultUpdates } from './whatsnew.mjs';
 import { pickRepos } from './loop/inbox.mjs';
 
-/** The daily run in vercel.json: once a day at this UTC hour, as the free plan allows (it comes some time within the hour). */
-export const CRON_UTC_HOUR = 5;
+/** The daily run in vercel.json: once a day at this UTC hour, as the free plan allows (it comes some time within the hour).
+    11:00 UTC is early morning in the Americas and midday in Europe; a test holds this and vercel.json together. */
+export const CRON_UTC_HOUR = 11;
 
 /** What every member may call of this. Listed in MEMBER_ROUTES (users.mjs). */
 export const DAILY_MEMBER_ROUTES = [

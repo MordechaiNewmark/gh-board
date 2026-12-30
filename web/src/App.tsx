@@ -259,6 +259,8 @@ export default function App() {
   useEffect(() => { chatCtx.chatShown = chat; if (chat) markSeen(); }, [chat]);
   /* From inside the board (a card's "review", a tab): stay beside the chat when the board is in the side panel. */
   const showView = (v: BoardView) => { setBoardView(v); if (!paneled) setMode("board"); };
+  // A tap on the morning brief's notification lands on the Inbox, where the brief is.
+  useEffect(() => { if (new URLSearchParams(window.location.search).has("brief")) { showView("inbox"); window.history.replaceState(null, "", window.location.pathname); } }, []); // eslint-disable-line react-hooks/exhaustive-deps
   // The picker: an unsent chat takes the repo, a started chat keeps its own and a new one begins. In Board mode only the board changes.
   const pickRepo = (name: string) => { setBoardRepo(name); if (chat) { chooseRepo(name); focusChat(); } };
   const openChat = (id: string, name: string) => { setDrawer(false); setMode("chat"); if (name) setBoardRepo(name); openConversation(id).catch(failed); };

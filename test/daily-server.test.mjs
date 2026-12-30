@@ -107,7 +107,7 @@ test('a push address inside a network, or anywhere but a push service, is refuse
   assert.equal((await send('/api/brief/device', { cookie: dave, body: { subscription: { endpoint: good.endpoint, keys: { p256dh: 'AAAA', auth: 'BBBB' } } } })).status, 400);
   assert.equal((await send('/api/brief/device', { cookie: dave, body: {} })).status, 400);
   const v = (await send('/api/brief/settings', { cookie: dave })).json;
-  assert.deepEqual([v.on, v.devices, v.push.ok, v.schedule], [false, [], true, { kind: 'daily', utcHour: 5 }]);
+  assert.deepEqual([v.on, v.devices, v.push.ok, v.schedule], [false, [], true, { kind: 'daily', utcHour: 11 }]);
   assert.equal(pushes.length, at, 'nothing was sent anywhere');
   assert.deepEqual(keys('gh-board:brief:u:4'), [], 'and nothing kept');
 });

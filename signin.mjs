@@ -175,6 +175,7 @@ export function privacy(res, { hosted, contact = '', idleHours, maxDays, chats, 
 <li>Your chats: what you wrote, the answers, the changes the assistant proposed, the names of files you attached, and which repository each chat is about.</li>
 ${hosted ? '<li>If you connect your computer: its name, the folder and the list of repositories it reports, and the key it proves itself with. They are kept until you disconnect the computer or delete your account, or until ${computerDays} days after the computer last asked the board for work. What the board asks your computer to do, and its answers, wait there for a few minutes at most.</li>\n' : ''}<li>Your sign-in: one record for each browser you are signed in on, with your account number and username and the times it was made and last used.</li>
 <li>Counts: how many requests and chat messages you sent in the current minute and hour${hosted ? ', and how often your connected computer asked' : ''}.${github ? ` When someone signs in with GitHub, the board also counts sign-ins from that network address for ${signInMinutes} minutes. It keeps a one-way code made from the address, not the address.` : ''}</li>
+<li>The morning brief: whether you want it, your time zone and hour, the counts and titles of the last one, and, for each device you turn notifications on for, the address and keys your browser gave. Updates you save under What's new are kept until you clear them.</li>
 </ul>
 <p>Files you attach to a chat, and files the assistant makes for you to download, are held in the server's memory and are not saved with the chat: a download for one hour, an attachment until newer chats push it out or the server stops.</p>
 <p>Your repositories, issues and code stay on GitHub. The board reads them when you look at them and does not keep a copy.</p>
@@ -204,6 +205,7 @@ ${hosted
 <li>To the AI provider whose key you added: what you write in a chat, the text and pictures you attach, and what the assistant reads from your repositories and issues to answer. It goes under your own key and account there, and that provider's terms apply. Without a key of your own the chat does not answer.</li>
 <li>To GitHub: everything the board shows or changes there is done with your GitHub access, as you.</li>
 <li>Your browser loads profile pictures and images in issues straight from GitHub.</li>
+<li>To your browser's notification service (Google, Mozilla, Microsoft or Apple), only if you turn notifications on for a device: the morning brief, encrypted so that only that device can read it.</li>
 </ul>
 <p>The board has no analytics, no advertising and sends no email. It sets one cookie that keeps you signed in, and a short one while you sign in. Your browser also remembers a few choices, such as the last chat you had open.</p>
 

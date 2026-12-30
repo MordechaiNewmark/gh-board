@@ -168,6 +168,9 @@ export function buildBrief({ repos, since, now }) {
       else if (c.reason === 'not_planned' || c.reason === 'duplicate') other += 1;
       else mine.push({ repo: r.repo, id: '', issue: c.number, pr: null, title: clip(c.title, 200), note: 'Closed', at: c.at });
     }
+    // A merged pull request is named by the issue it closed when that is known: the issue says what was wanted.
+    const named = new Map((r.closed || []).filter((c) => !c.pr).map((c) => [c.number, c.title]));
+    for (const m of mine) if (m.pr && named.has(m.issue)) m.title = clip(named.get(m.issue), 200);
     // An issue closed by a pull request that was merged in the same window is one thing, not two.
     const carried = new Set(mine.filter((m) => m.pr && m.issue).map((m) => m.issue));
     finished.push(...mine.filter((m) => m.pr || !carried.has(m.issue)));

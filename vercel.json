@@ -11,6 +11,6 @@
       "excludeFiles": "node_modules/@anthropic-ai/claude-agent-sdk-linux-x64-musl/**"
     }
   },
-  "crons": [{ "path": "/api/cron/brief", "schedule": "0 5 * * *" }],
+  "crons": [{ "path": "/api/cron/brief", "schedule": "0 11 * * *" }],
   "rewrites": [{ "source": "/(.*)", "destination": "/api" }]
 }

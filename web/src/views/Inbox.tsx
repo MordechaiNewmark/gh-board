@@ -10,6 +10,7 @@ import { rememberSnapshot, sayInbox, toneText, type AllInbox, type Suggestion } 
 import { api, errMsg, q } from "@/lib/api";
 import { ago, isActive, type InboxItem, type LoopData, type LoopHandle } from "@/lib/loop";
 import { cn } from "@/lib/utils";
+import { BriefCard } from "@/daily/BriefCard";
 
 /* Below this width the list and the review take turns (a phone, or the panel beside the chat). */
 const TWO_PANES = 720;
@@ -140,6 +141,7 @@ export function Inbox({ repo, data, readOnly, selected, onSelect, onOpenIssue, o
     <div ref={root} className="@container h-full min-h-0">
       <div className="flex h-full min-h-0">
         <div className={cn("scroll-thin min-h-0 w-full shrink-0 overflow-y-auto px-1.5 pb-3 @[720px]:w-[340px] @[720px]:border-r md:px-3", (pr || current) && "hidden @[720px]:block")}>
+          <BriefCard repo={repo} data={data} onPick={(i) => (i.id ? pick({ ...i, kind: "merge", rank: 0, detail: "" }) : i.repo !== repo ? window.open(`https://github.com/${i.repo}/${i.pr ? `pull/${i.pr}` : `issues/${i.issue}`}`, "_blank", "noopener") : i.pr ? onSelect(`pr-${i.pr}`) : i.issue && onOpenIssue(i.issue))} />
           <div className="flex items-center gap-2 px-1 pb-2">
             <div role="radiogroup" aria-label="Which repositories" className="flex items-center gap-0.5 rounded-lg bg-muted p-0.5">{tab(false, "This repository")}{tab(true, "All")}</div>
             <button type="button" aria-label="Refresh the inbox" title="Refresh" onClick={() => void load(true)}

@@ -451,3 +451,10 @@ test('drafting, saving and the release draft: each asks only for what it needs',
   assert.deepEqual(releases, [['acme/timesheet', { tag: 'v1.4.0', name: 'December', body: 'Body' }]]);
   assert.ok(existsSync(join(dir, 'u1', '.whatsnew.json')));
 });
+
+test('the hour the board says it sends at is the hour the scheduler is set for', async () => {
+  const { readFileSync } = await import('node:fs');
+  const { CRON_UTC_HOUR } = await import('../daily.mjs');
+  const crons = JSON.parse(readFileSync(new URL('../vercel.json', import.meta.url), 'utf8')).crons;
+  assert.deepEqual(crons, [{ path: '/api/cron/brief', schedule: `0 ${CRON_UTC_HOUR} * * *` }], 'once a day: what the free plan allows');
+});
