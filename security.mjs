@@ -19,7 +19,8 @@ export function securityHeaders(res, { https = false, api = false } = {}) {
   res.setHeader('Referrer-Policy', 'same-origin');
   res.setHeader('Cross-Origin-Opener-Policy', 'same-origin');
   res.setHeader('Cross-Origin-Resource-Policy', 'same-origin');
-  res.setHeader('Permissions-Policy', 'camera=(), microphone=(), geolocation=()');
+  // The microphone is for this page only: the browser's own speech recognition (dictation in the chat) asks for it.
+  res.setHeader('Permissions-Policy', 'camera=(), microphone=(self), geolocation=()');
   if (https) res.setHeader('Strict-Transport-Security', 'max-age=31536000');
   if (api) res.setHeader('Cache-Control', 'no-store');
 }

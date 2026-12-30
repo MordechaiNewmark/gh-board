@@ -24,6 +24,7 @@ import {
 } from "@/components/tool-group.aui";
 import { LiveDots } from "@/components/bits";
 import { TooltipIconButton } from "@/components/tooltip-icon-button";
+import { ComposerPictures } from "@/chat/Pictures";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
 import { cn } from "@/lib/utils";
@@ -571,6 +572,7 @@ const Composer: FC<{ autoFocus: boolean }> = ({ autoFocus }) => {
         >
           {ComposerDock && <ComposerDock />}
           <div className="px-2 pt-2 has-[.aui-composer-attachments:empty]:hidden"><ComposerAttachments /></div>
+          <ComposerPictures />
           {/* The message, roomy and growing with the text, over a row with add on the left and send or stop on the right. */}
           <ComposerPrimitive.Input
             placeholder={decision ? "Or say what to change" : isNew ? "Describe what you want to plan" : "Reply"}

@@ -6,6 +6,8 @@ import { cn } from "@/lib/utils";
 import { api } from "@/lib/api";
 import type { LintProblem } from "@/lib/loop";
 import { chatCtx, useApproval, useChatRepo, useCreated, useGenerated, useProgress, type CreatedIssue } from "./runtime";
+import { Explain } from "./Explain";
+import { PictureToIssue } from "./Pictures";
 
 /* What the check of a waiting create card found, by tool call: the line under the question at the message box. */
 let cardNotes = new Map<string, string>();
@@ -256,6 +258,7 @@ function Receipt({ toolName, args, made }: { toolName: string; args?: Args; made
           </li>
         ))}
       </ul>
+      <PictureToIssue repo={repo} made={made} />
       <details className="group/details ml-[23px] mt-1">
         <summary className={DETAILS}>Details<ChevronRightIcon aria-hidden className="size-3 transition-transform group-open/details:rotate-90 motion-reduce:transition-none" /></summary>
         <Raw toolName={toolName} args={args} />
@@ -338,6 +341,7 @@ export function ToolCard({ toolCallId, toolName, args, result, isError }: Props)
         {state && <span className="flex shrink-0 items-center gap-1.5 pt-0.5 text-xs text-muted-foreground">{state === "Running" && <StateRing state="running" />}{state === "Done" && <StateRing state="ready" />}{state}</span>}
       </div>
       {body}
+      {pending && hasArgs && <Explain kind="approval" tool={toolName} input={full} repo={str(full?.repo) || undefined} className="mt-2" />}
       {pending && <p className="mt-2.5 text-[13px] text-muted-foreground">Waiting for your answer at the message box.</p>}
       <details className="group/details mt-2.5">
         <summary className={DETAILS}>Details<ChevronRightIcon aria-hidden className="size-3 transition-transform group-open/details:rotate-90 motion-reduce:transition-none" /></summary>

@@ -41,6 +41,8 @@ export const MEMBER_ROUTES = new Set([
   'GET /api/readiness', 'GET /api/models/policy', 'GET /api/inbox', 'POST /api/inbox/pin', 'POST /api/inbox/dismiss', 'GET /api/tour', 'POST /api/tour',
   'POST /api/issues/similar', 'GET /api/notes', 'POST /api/notes',
   'GET /api/conversations', 'GET /api/conversation', 'POST /api/conversation/rename', 'POST /api/conversation/delete',
+  // Pictures a person sent in their own chats, and explanations they asked for: each reads and writes the caller's own store.
+  'GET /api/chat/pictures', 'GET /api/chat/picture', 'POST /api/chat/picture/delete', 'GET /api/chat/sees', 'POST /api/chat/picture/attach', 'POST /api/explain',
   'GET /api/workspace', 'GET /api/computer', 'POST /api/computer/code', 'POST /api/computer/unpair', 'POST /api/computer/clone',
   'GET /api/tunnel', 'GET /api/login/claude', 'GET /api/runner', 'GET /api/runner/status', 'GET /api/runner/agents',
   ...DAILY_MEMBER_ROUTES, // the morning brief and "What's new": each person's own

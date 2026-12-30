@@ -14,6 +14,7 @@ import { errorsOf, say, sizeWord, toneText, useSnapshot } from "@/loop/plain";
 import type { Dep, LoopCard, LoopData } from "@/lib/loop";
 import { cn } from "@/lib/utils";
 import { api, errMsg, hex, q, type Issue, type Label as GhLabel, type Meta, type RepoAccount } from "@/lib/api";
+import { Explain } from "@/chat/Explain";
 
 export type IssueTarget = { number: number | null; parent?: number | null; title?: string; body?: string; column?: string };
 type Props = {
@@ -246,6 +247,7 @@ export function IssueDialog({ repo, target, meta, actor, onActorChange, onClose,
                       {issue.body.trim() ? <Prose text={issue.body} /> : <p className="text-[13.5px] text-muted-foreground">No description yet.</p>}
                     </section>
                     {facts.length > 0 && <p className="-mt-1 text-[12.5px] text-muted-foreground">{facts.map((f, i) => <span key={i}>{i > 0 && " · "}{f}</span>)}</p>}
+                    <Explain key={issue.number} kind="issue" repo={repo} number={issue.number} className="-mt-2" />
                   </>
                 )}
                 {!reading && (<>

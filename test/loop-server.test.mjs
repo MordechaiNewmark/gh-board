@@ -14,7 +14,7 @@ import { startMock, TOK } from './mock.mjs';
 import { startMock as startLlm } from './mock-llm.mjs';
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
-const PORT = await freePort();
+const PORT = await freePort(); const RO = await freePort(); const CLASSIC = await freePort();
 const mock = await startMock();
 const LLM_KEY = 'sk-loop-MOCK-key-0123456789abcdWXYZ';
 const llm = await startLlm({ key: LLM_KEY });
@@ -33,8 +33,8 @@ function boot(port, extra = {}) {
   return child;
 }
 const child = boot(PORT);
-const ro = boot(PORT + 1, { READ_ONLY: '1', GH_BOARD_DATA_DIR: mkdtempSync(join(tmpdir(), 'ghb-lr-')) });
-const classic = boot(PORT + 2, { CHAT_MODE: 'classic', READ_ONLY: '1', GH_BOARD_DATA_DIR: mkdtempSync(join(tmpdir(), 'ghb-lc-')) });
+const ro = boot(RO, { READ_ONLY: '1', GH_BOARD_DATA_DIR: mkdtempSync(join(tmpdir(), 'ghb-lr-')) });
+const classic = boot(CLASSIC, { CHAT_MODE: 'classic', READ_ONLY: '1', GH_BOARD_DATA_DIR: mkdtempSync(join(tmpdir(), 'ghb-lc-')) });
 test.after(async () => { child.kill(); ro.kill(); classic.kill(); await mock.close(); await llm.close(); rmSync(data, { recursive: true, force: true }); });
 
 const bodies = [];
@@ -43,8 +43,8 @@ const call = (port) => async (path, body) => {
   const text = await r.text(); bodies.push(text);
   return { status: r.status, json: JSON.parse(text || '{}') };
 };
-const api = call(PORT); const apiRo = call(PORT + 1);
-for (const p of [PORT, PORT + 1, PORT + 2]) for (let i = 0; i < 100; i++) { try { await fetch(`http://127.0.0.1:${p}/api/auth/status`); break; } catch { await new Promise((r) => setTimeout(r, 100)); } }
+const api = call(PORT); const apiRo = call(RO);
+for (const p of [PORT, RO, CLASSIC]) for (let i = 0; i < 100; i++) { try { await fetch(`http://127.0.0.1:${p}/api/auth/status`); break; } catch { await new Promise((r) => setTimeout(r, 100)); } }
 await api('/api/auth/token', { token: TOK.bob });
 await apiRo('/api/auth/token', { token: TOK.alice });
 const writes = () => mock.writes().length;
@@ -184,7 +184,7 @@ test('planner chat: issues only. No commit tool, and create_issues builds a back
   assert.equal(tools.mode, 'planner');
   assert.ok(!tools.tools.includes('commit_file'), 'the planner is not offered commit_file');
   for (const t of ['create_issues', 'create_issue', 'update_issue', 'check_issues', 'generate_file', 'attach_to_issue', 'create_label', 'create_milestone', 'sync_repo']) assert.ok(tools.tools.includes(t), t);
-  const old = (await call(PORT + 2)('/api/chat/tools')).json;
+  const old = (await call(CLASSIC)('/api/chat/tools')).json;
   assert.deepEqual([old.mode, old.tools.includes('commit_file'), old.tools.includes('check_issues')], ['classic', true, true]);
 
   await api('/api/providers/save', { id: 'openai', apiKey: LLM_KEY, baseUrl: `${llm.origin}/v1`, models: ['mock-gpt'] });

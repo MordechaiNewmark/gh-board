@@ -1,6 +1,6 @@
 import { createContext, useContext, useMemo, useRef, type ReactNode } from "react";
-import { ComposerPrimitive, useAuiState } from "@assistant-ui/react";
-import { CheckIcon, ChevronDownIcon, FolderGit2Icon, LockIcon, PaperclipIcon, PlusIcon, ScanSearchIcon, ZapIcon } from "lucide-react";
+import { ComposerPrimitive, useAui, useAuiState } from "@assistant-ui/react";
+import { CameraIcon, CheckIcon, ChevronDownIcon, FolderGit2Icon, ImageIcon, LockIcon, MicIcon, PaperclipIcon, PlusIcon, ScanSearchIcon, ZapIcon } from "lucide-react";
 import { Menu, MenuChoice, MenuItem, MenuLabel, MenuSeparator } from "@/components/menu";
 import { Skeleton } from "@/components/ui/skeleton";
 import type { Auth, Repo, RepoAccount } from "@/lib/api";
@@ -12,7 +12,8 @@ import { CLAUDE, useProviders, useSelection } from "@/settings/providers";
 import { ANALYSES, useAnalyze } from "./Analyze";
 import { useConversations } from "./conversations";
 import { GITHUB, parseLogin, resolveTarget } from "./login";
-import { useChatSessions } from "./runtime";
+import { chatNotices, useChatId, useChatSessions } from "./runtime";
+import { TalkLeft, TalkMode, openTalk, useTalkOpen } from "./TalkMode";
 import { ProviderNotice, ProviderPicker } from "./ProviderPicker";
 
 type Controls = {
@@ -62,8 +63,22 @@ const QUIET = "flex h-7 min-w-0 items-center gap-1 rounded-md px-1.5 outline-non
 export function ComposerPlus() {
   const { repo, disabled, run } = useAnalyze();
   const attach = useRef<HTMLButtonElement>(null);
+  const picture = useRef<HTMLInputElement>(null);
+  const camera = useRef<HTMLInputElement>(null);
+  const aui = useAui();
+  const controls = useContext(ChatControlsContext);
+  const chatId = useChatId();
+  const talking = useTalkOpen(chatId);
+  // A picture from the gallery, the files or the camera goes the same way as one that is pasted or dropped.
+  const addPictures = async (input: HTMLInputElement) => {
+    const files = [...(input.files ?? [])]; input.value = "";
+    for (const f of files) try { await aui.composer().addAttachment(f); } catch (e) { chatNotices.onProblem(String((e as Error)?.message || e)); }
+  };
   return (
     <div className="flex min-w-0 items-center gap-0.5">
+    <input ref={picture} type="file" accept="image/*" multiple hidden tabIndex={-1} aria-hidden onChange={(e) => void addPictures(e.currentTarget)} />
+    <input ref={camera} type="file" accept="image/*" capture="environment" hidden tabIndex={-1} aria-hidden onChange={(e) => void addPictures(e.currentTarget)} />
+    <TalkMode open={talking} onClose={() => openTalk("")} person={controls?.auth.uid || controls?.auth.me || ""} />
     {/* The real attach control stays mounted: one inside the menu would be gone, with its file, as the menu closes. */}
     <ComposerPrimitive.AddAttachment ref={attach} hidden tabIndex={-1} aria-hidden />
     <Menu label="Add to the message" side="top" trigger={
@@ -71,7 +86,10 @@ export function ComposerPlus() {
         className="aui-composer-plus flex size-8 shrink-0 items-center justify-center rounded-full text-muted-foreground outline-none transition-colors hover:bg-accent hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/60 data-[state=open]:bg-accent data-[state=open]:text-foreground">
         <PlusIcon aria-hidden className="size-[18px]" />
       </button>}>
+      <MenuItem icon={ImageIcon} onSelect={() => picture.current?.click()}>Add a screenshot or photo</MenuItem>
+      <MenuItem icon={CameraIcon} className="hidden pointer-coarse:flex" onSelect={() => camera.current?.click()}>Take a photo</MenuItem>
       <MenuItem icon={PaperclipIcon} onSelect={() => attach.current?.click()}>Attach files</MenuItem>
+      <MenuItem icon={MicIcon} onSelect={() => openTalk(chatId)}>Talk it through</MenuItem>
       <MenuSeparator />
       <MenuItem icon={ScanSearchIcon} disabled={disabled} onSelect={() => run(ANALYSES[1].prompt)}>Analyze repo</MenuItem>
       <MenuLabel>{repo ? "Other starting points" : "Choose a repository to use these"}</MenuLabel>
@@ -224,6 +242,7 @@ function ChatSettings() {
    started (this is where it is chosen), afterwards a short note; on the right the model, the approval mode and the account. */
 export function ComposerFooter() {
   const { auth, actor, openSettings, pickRepo } = useControls();
+  const chatId = useChatId();
   const { repo } = useAnalyze();
   const isNew = useAuiState((s) => s.thread.messages.length === 0);
   const opening = useChatSessions().opening;
@@ -233,6 +252,7 @@ export function ComposerFooter() {
   return (
     <div className="-mt-2 flex flex-col gap-1.5 empty:hidden">
       <ProviderNotice onOpenSettings={openSettings} />
+      <TalkLeft person={auth.uid || auth.me || ""} onOpen={() => openTalk(chatId)} />
       {typingCommand && <p className="px-1 text-xs text-muted-foreground"><span className="font-mono text-foreground/80">/login</span> signs in to the selected provider. Or name one: <span className="font-mono">/login openai</span>, <span className="font-mono">/login github</span>.</p>}
       <div className={cn("flex min-h-7 flex-wrap items-center justify-end gap-x-0.5 gap-y-1 text-xs text-muted-foreground", !isNew && "hidden @[30rem]:flex")}>
         {isNew && !opening ? (
