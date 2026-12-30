@@ -425,6 +425,7 @@ test('when the person is removed, their pages and buttons die at once and what t
   assert.equal((await send(link)).status, 200);
   const gone = await send('/api/users/github/remove', { cookie: owner, body: { id: 2 } });
   assert.equal(gone.status, 200, gone.text);
+  assert.deepEqual(shareKeys(), ['gh-board:share-index', 'gh-board:share:owner'], 'the removal itself deletes them, before anyone opens the link');
   const dead = await send(link);
   assert.equal(dead.status, 404);
   assert.doesNotMatch(dead.text, /Timesheet|CSV/);

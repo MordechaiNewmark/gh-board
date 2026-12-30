@@ -10,6 +10,7 @@ import { rememberSnapshot, sayInbox, toneText, type AllInbox, type Suggestion } 
 import { api, errMsg, q } from "@/lib/api";
 import { ago, isActive, type InboxItem, type LoopData, type LoopHandle } from "@/lib/loop";
 import { cn } from "@/lib/utils";
+import { VisitorInbox } from "@/share/VisitorInbox";
 
 /* Below this width the list and the review take turns (a phone, or the panel beside the chat). */
 const TWO_PANES = 720;
@@ -190,6 +191,8 @@ export function Inbox({ repo, data, readOnly, selected, onSelect, onOpenIssue, o
               </ul>
             </section>
           )}
+
+          <VisitorInbox repo={repo} all={all} readOnly={readOnly} onToast={onToast} />
 
           {boxErr && <p role="alert" className="mx-2 mt-3 rounded-lg bg-destructive/10 px-3 py-2 text-[13px] text-destructive"><ErrorText error={boxErr} /></p>}
 

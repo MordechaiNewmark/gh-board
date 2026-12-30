@@ -292,6 +292,8 @@ export function createShare({ store, counters, secret, alive = async () => true,
     return f;
   }
   const savePage = (who, p) => store.set(HASH.mine(who), `p:${p.id}`, p);
+  /** The rows of a page for its own person: with the issue number, so they can put it in their own words. */
+  const rows = (shown) => (shown?.snap ? shown.snap.items.map((i) => ({ n: i.n, text: i.text, group: i.group })) : []);
   const html = (shown, comments) => clientPage({ title: shown.conf.title, intro: shown.conf.intro, snap: shown.snap, comments, now: now() });
   /** A new record of `kind` ('p' or 'f'), unless this person has as many as they may keep. Counted again after it is written: of several made at once, those past the limit step back. */
   async function add(who, kind, record, max, full) {
@@ -331,7 +333,7 @@ export function createShare({ store, counters, secret, alive = async () => true,
     /** One page with the exact HTML a client gets (and that of the draft, when there is one). */
     async show(who, id) {
       const p = await pageOf(who, id);
-      return { page: view(p), html: p.live?.snap ? html(p.live, p.comments !== false) : '', draftHtml: p.draft ? html(p.draft, p.comments !== false) : '' };
+      return { page: view(p), html: p.live?.snap ? html(p.live, p.comments !== false) : '', draftHtml: p.draft ? html(p.draft, p.comments !== false) : '', items: rows(p.draft || p.live) };
     },
     /** Read the chosen issues now and keep the result as a draft: the page as it would be, shown to nobody yet. */
     async preview(who, body, github) {
@@ -343,7 +345,7 @@ export function createShare({ store, counters, secret, alive = async () => true,
       catch (e) { throw unreachable(e) ? say(400, 'The repository could not be read with your GitHub account, so there is nothing to show yet.') : e; }
       p.draft = { conf, snap };
       if (body.id) await savePage(who, p); else await add(who, 'p', p, L.pages, `You can keep ${L.pages} client pages. Delete one you no longer use.`);
-      return { page: view(p), draftHtml: html(p.draft, p.comments !== false) };
+      return { page: view(p), draftHtml: html(p.draft, p.comments !== false), items: rows(p.draft) };
     },
     /** Make the draft the page. The first time, this makes the link, which is given once and never kept. */
     async publish(who, { id }) {

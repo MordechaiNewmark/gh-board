@@ -7,8 +7,8 @@ export const esc = (v) => String(v ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&a
 
 // The board's own tokens (web/src/index.css), as the sign-in page uses them.
 const CSS = `
-:root{color-scheme:light dark;--bg:#fff;--fg:#191919;--muted:#666;--line:#e4e4e4;--field:#8c8c8c;--ring:#6b6b6b;--primary:#191919;--on-primary:#fff;--soft:#f5f5f4;--bad:#c0271b;--good:#1a7f37;--work:#b45309}
-@media (prefers-color-scheme:dark){:root{--bg:#1f1f1e;--fg:#ececec;--muted:#a6a6a4;--line:#363635;--field:#757573;--ring:#a3a3a3;--primary:#ececec;--on-primary:#191919;--soft:#2b2b2a;--bad:#f4776b;--good:#4ac26b;--work:#f0b35a}}
+:root{color-scheme:light dark;--bg:#fff;--fg:#191919;--muted:#666;--line:#e4e4e4;--field:#8c8c8c;--ring:#6b6b6b;--primary:#191919;--on-primary:#fff;--soft:#f5f5f4;--bad:#c0271b;--good:#1a7f4b;--work:#b9532f}
+@media (prefers-color-scheme:dark){:root{--bg:#1f1f1e;--fg:#ececec;--muted:#a6a6a4;--line:#363635;--field:#757573;--ring:#a3a3a3;--primary:#ececec;--on-primary:#191919;--soft:#2b2b2a;--bad:#f4776b;--good:#4cc38a;--work:#e08a68}}
 *{box-sizing:border-box}
 html{-webkit-text-size-adjust:100%}
 body{margin:0;background:var(--bg);color:var(--fg);font:15px/1.55 Inter,ui-sans-serif,system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;-webkit-font-smoothing:antialiased}
@@ -128,7 +128,7 @@ var s=document.currentScript;if(!s||window.__ghbFeedback)return;window.__ghbFeed
 var key=s.getAttribute("data-key")||"";var base;try{base=new URL(s.src).origin}catch(e){return}
 if(!/^[A-Za-z0-9_-]{22}$/.test(key))return;
 var host=document.createElement("div");host.style.cssText="position:fixed;right:16px;bottom:16px;z-index:2147483000";
-var root=host.attachShadow?host.attachShadow({mode:"closed"}):host;
+var root=host.attachShadow?host.attachShadow({mode:"open"}):host;
 function el(t,a,x){var e=document.createElement(t);for(var k in a)e.setAttribute(k,a[k]);if(x)e.textContent=x;return e}
 var css=el("style",{},":host{all:initial}[hidden]{display:none!important}*{box-sizing:border-box;font:14px/1.45 system-ui,-apple-system,Segoe UI,Roboto,sans-serif}"
 +"button{cursor:pointer;border-radius:8px;border:1px solid #8c8c8c;background:#fff;color:#191919;min-height:40px;padding:0 14px;font-weight:500}"
@@ -149,15 +149,16 @@ row.appendChild(close);row.appendChild(send);
 [lab,text,hp,small,say,row].forEach(function(n){panel.appendChild(n)});
 [css,panel,open].forEach(function(n){root.appendChild(n)});
 var stamp="";var busy=false;
-function show(on){panel.hidden=!on;open.hidden=on;if(on){say.textContent="";text.focus();if(!stamp)fetch(base+"/fb/"+key+"/start",{credentials:"omit",referrerPolicy:"no-referrer"}).then(function(r){return r.json()}).then(function(j){stamp=j.t||""}).catch(function(){})}else open.focus()}
+function ask(){stamp="";fetch(base+"/fb/"+key+"/start",{credentials:"omit",referrerPolicy:"no-referrer"}).then(function(r){return r.json()}).then(function(j){stamp=j.t||""}).catch(function(){})}
+function show(on){panel.hidden=!on;open.hidden=on;if(on){say.textContent="";text.focus();if(!stamp)ask()}else open.focus()}
 open.addEventListener("click",function(){show(true)});close.addEventListener("click",function(){show(false)});
 panel.addEventListener("keydown",function(e){if(e.key==="Escape")show(false)});
 send.addEventListener("click",function(){
 var v=text.value.trim();if(busy)return;if(!v){say.textContent="Write a few words first.";return}
 busy=true;send.disabled=true;say.textContent="Sending";
 fetch(base+"/fb/"+key,{method:"POST",credentials:"omit",referrerPolicy:"no-referrer",headers:{"Content-Type":"text/plain"},body:JSON.stringify({text:v,page:location.origin+location.pathname,hp:trap.value,t:stamp})})
-.then(function(r){return r.json().catch(function(){return{}}).then(function(j){if(!r.ok)throw new Error(j.error||"");text.value="";stamp="";say.textContent="Sent. Thank you."})})
-.catch(function(e){stamp="";say.textContent=(e&&e.message)||"Could not send. Try again later."})
+.then(function(r){return r.json().catch(function(){return{}}).then(function(j){if(!r.ok)throw new Error(j.error||"");text.value="";say.textContent="Sent. Thank you.";text.focus()})})
+.catch(function(e){ask();say.textContent=(e&&e.message)||"Could not send. Try again later."})
 .then(function(){busy=false;send.disabled=false})});
 (document.body||document.documentElement).appendChild(host);
 })();
