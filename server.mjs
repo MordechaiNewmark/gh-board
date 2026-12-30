@@ -14,7 +14,7 @@ import { createLogin, openrouterLanding } from './login.mjs';
 import { createTunnel, isRemote } from './tunnel.mjs';
 import { createConversations, fileConversations, vaultConversations, MAX_BYTES as CHAT_BYTES } from './conversations.mjs';
 import { createRepoLinks } from './repo-links.mjs';
-import { createRelay, RelayError } from './relay.mjs';
+import { createRelay, RelayError, COMPUTER_S } from './relay.mjs';
 import { createConnector } from './connector.mjs';
 import { grepLocal, readFileLocal } from './providers/local-tools.mjs';
 import { replayHistory } from './history.mjs';
@@ -643,7 +643,21 @@ const makeServer = (ctx, offered) => createSdkMcpServer({ name: 'gh', version: '
 const READ_TOOLS = READ_NAMES.map((t) => `mcp__gh__${t}`);
 // Approvals a reply is waiting for. Each is kept with whose it is: another person's answer to it is an answer to nothing.
 const pending = new Map(); // id -> resolve, with .owner
-const pendingOf = (owner) => ({ set: (id, resolve) => pending.set(id, Object.assign(resolve, { owner })), get: (id) => pending.get(id), has: (id) => pending.has(id), delete: (id) => pending.delete(id) });
+// A member's unanswered approval would hold one of their running places, and one of this instance's, for as long as
+// the page stays open: it ends as "no" after APPROVAL_MS, and at once when the reply is stopped (`signal`). The owner's wait as before.
+const APPROVAL_MS = Math.max(1, Number(process.env.MEMBER_APPROVAL_SECONDS) || 600) * 1000;
+const pendingOf = (owner, { signal, timed = false, onExpire } = {}) => ({
+  set: (id, resolve) => {
+    let timer = null;
+    const answer = Object.assign((v) => { clearTimeout(timer); signal?.removeEventListener('abort', stop); resolve(v); }, { owner });
+    const stop = () => { if (pending.get(id) === answer) pending.delete(id); answer(false); };
+    pending.set(id, answer);
+    if (signal?.aborted) return stop();
+    signal?.addEventListener('abort', stop, { once: true });
+    if (timed) { timer = setTimeout(() => { if (pending.get(id) !== answer) return; onExpire?.(id); stop(); }, APPROVAL_MS); timer.unref?.(); }
+  },
+  get: (id) => pending.get(id), has: (id) => pending.has(id), delete: (id) => pending.delete(id),
+});
 /**
  * What asks even with "Auto-approve writes" on. For everyone: starting agents. For a member also what cannot be taken
  * back or touches many things at once: deleting, closing, and creating a whole backlog.
@@ -795,7 +809,10 @@ async function chat(req, res) {
   const note = () => (member ? memberNote(repoName) : HOSTED ? hostedNote(repoName) : '') + (computer ? computerNote(computer) : '');
   const offered = (d) => !limited || !HOSTED_TOOLS_OFF.has(d.name);
 
-  const waiting = pendingOf(chatOwner());
+  const waiting = pendingOf(chatOwner(), {
+    signal: abort.signal, timed: !!member,
+    onExpire: () => send({ type: 'text', text: `\n\n_Nobody answered that request within ${APPROVAL_MS >= 60000 ? `${Math.round(APPROVAL_MS / 60000)} minutes` : `${Math.round(APPROVAL_MS / 1000)} seconds`}, so it was taken as no and nothing was changed. Ask again to do it._\n\n` }),
+  });
   const ctx = { ...filesFor(chatId), send, repo: repoName, checkout, signal: abort.signal, computer, member: member?.id };
   // The agent process gets one Claude credential (the method chosen in Settings) and no GitHub token at all:
   // GitHub calls happen in this process, through forRepo(), with the token of the account that owns the repo.
@@ -976,7 +993,15 @@ const localOnly = (req) => { if (isRemote(req, PORT)) throw new Error('Remote ac
 const memberStub = () => !!currentMember();
 const foldersHere = (req) => { if (isRemote(req, PORT)) throw new Error('Folders can only be chosen on the computer running gh-board.'); };
 const workspaceView = async (req, extra = false) => ({ ...links.view(), local: !isRemote(req, PORT), ...(extra && !isRemote(req, PORT) && { found: await links.found() }) });
-const relay = HOSTED ? createRelay({ vault: { get configured() { return vault.configured; }, needDb: () => vault.needDb(), command: (a) => vault.command(a), seal: (v) => vault.seal(v), open: (v) => vault.open(v) } }) : null; // its records name whose they are inside the sealed text
+const relay = HOSTED ? createRelay({
+  vault: { get configured() { return vault.configured; }, needDb: () => vault.needDb(), command: (a) => vault.command(a), seal: (v) => vault.seal(v), open: (v) => vault.open(v) }, // its records name whose they are inside the sealed text
+  // A member's computer is answered only while its person is on the board, and its calls are counted like theirs.
+  alive: (tag) => { const id = String(tag).replace(/^u:/, ''); return stillHere({ id: /^[1-9]\d*$/.test(id) ? Number(id) : id }); },
+  count: async (tag) => {
+    try { await limits.computer(String(tag).replace(/^u:/, '')); }
+    catch (e) { throw new RelayError(e?.http === 429 ? 429 : 503, e?.http === 429 ? e.message : 'The hosted board cannot check its limits right now. Trying again.'); }
+  },
+}) : null;
 const connector = HOSTED ? null : createConnector({
   dir: DATA_DIR, log: (m) => console.warn(m),
   info: () => { const v = links.view(); return { folder: v.root, repos: v.repos.map(({ repo, path, state, text }) => ({ repo, path, state, ...(text && { text }) })) }; },
@@ -1028,7 +1053,7 @@ const routes = {
     password: PASSWORD_ON,
     github: users.methods.has('github') ? {
       ready: users.enabled, missing: users.missing, owner: users.owner, available: githubPeople.available, reason: githubPeople.available ? '' : githubPeople.reason,
-      ...(githubPeople.available ? await peopleView() : { people: [], blocked: [], signup: { mode: 'invited', source: 'default', default: SIGNUP_DEFAULT, cap: githubPeople.cap, pinned: OWNER_PINNED } }),
+      ...(githubPeople.available ? await peopleView() : { people: [], blocked: [], signup: { mode: 'invited', source: 'default', default: SIGNUP_DEFAULT, cap: githubPeople.cap, storageMb: LIMITS.storageMb, pinned: OWNER_PINNED } }),
     } : null,
   }),
   // Who can join: anyone with a GitHub account, or only the people added here. The stored choice is what every server reads at the next sign-in.
@@ -1038,7 +1063,7 @@ const routes = {
     if (b.mode === 'open' && !OWNER_PINNED) throw Object.assign(new Error('Set OWNER_GITHUB_ID first. It is your GitHub account number (gh api user --jq .id): with it, nobody who takes over your username can become the owner. Add it to the settings of this board, restart or redeploy, then open sign-up.'), { http: 400 });
     const signup = await githubPeople.setSignup(b.mode);
     shown = { open: signup.mode === 'open' && OWNER_PINNED, at: Date.now() };
-    return { signup: { ...signup, default: SIGNUP_DEFAULT, cap: githubPeople.cap, pinned: OWNER_PINNED } };
+    return { signup: { ...signup, default: SIGNUP_DEFAULT, cap: githubPeople.cap, storageMb: LIMITS.storageMb, pinned: OWNER_PINNED } };
   },
   'POST /api/users/github/block': async (u, b) => { githubOn(); return blockGithubUser(b); },
   'POST /api/users/github/unblock': async (u, b) => { githubOn(); await githubPeople.unblock(b.id); return { ok: true }; },
@@ -1249,7 +1274,7 @@ async function refreshShown() {
 /** Settings > Users: the list, the blocked people and the choice, read together. */
 async function peopleView() {
   const [people, blocked, signup] = await Promise.all([githubPeople.list(), githubPeople.blocked(), githubPeople.signup()]);
-  return { people, blocked, signup: { ...signup, default: SIGNUP_DEFAULT, cap: githubPeople.cap, pinned: OWNER_PINNED } };
+  return { people, blocked, signup: { ...signup, default: SIGNUP_DEFAULT, cap: githubPeople.cap, storageMb: LIMITS.storageMb, pinned: OWNER_PINNED } };
 }
 const githubOn = () => { if (!users.methods.has('github')) throw Object.assign(new Error('Signing in with GitHub is switched off on this board. To use it, add "github" to LOGIN_METHODS.'), { http: 400 }); };
 /** Ends every session of one person the owner added. Never called without an id: that would sign the whole board out. */
@@ -1464,7 +1489,12 @@ async function githubSignIn(req, res, url, secure) {
         } catch (e) { users.drop(user.id); throw e; } // what is in memory may not be what was saved: read it again next time
         keep = true;
         // Removed while this was going on: the removal may have cleared their data before the token was saved, so clear it again.
-        if (!(await githubPeople.has(user.id))) { keep = false; await forgetData(user.id); problem = notAdded; }
+        // Or their place was another sign-in of theirs, at the same moment, that found the board full and stepped back: then it is full.
+        if (!(await githubPeople.has(user.id))) {
+          keep = false; await forgetData(user.id);
+          const gate = await githubPeople.gate(user.id);
+          problem = gate.blocked ? 'This account cannot use this board.' : gate.mode === 'open' && OWNER_PINNED ? FULL : notAdded; // open, and yet not on the list: only the cap does that
+        }
         // Blocked while they were joining: the note was written before their place on the list, which goes again with what was just saved.
         else if (joined && (await githubPeople.gate(user.id)).blocked) { keep = false; await githubPeople.remove(user.id); await forgetData(user.id); problem = 'This account cannot use this board.'; }
       }
@@ -1580,7 +1610,7 @@ export async function handler(req, res) {
   if (key === 'GET /oauth/openrouter') return openrouterLanding(url, res);
   if (req.method === 'GET' && APP_FILES.has(url.pathname) && await serveBuilt(url.pathname, res)) return;
   // Public, and the same for everyone: what the board keeps about a person who signs in.
-  if (key === 'GET /privacy') return privacy(res, { hosted: !!HOSTED, github: users.methods.has('github'), others: users.methods.has('google') || users.methods.has('password'), contact: process.env.PRIVACY_CONTACT, idleHours: IDLE_S / 3600, maxDays: MAX_S / 86400, chats: MEMBER_CHATS, storageMb: LIMITS.storageMb, chatKb: CHAT_BYTES / 1000, sweepMinutes: Math.ceil(SWEEP_MS / 60000), signInMinutes: SIGNIN_WINDOW_S / 60 });
+  if (key === 'GET /privacy') return privacy(res, { hosted: !!HOSTED, github: users.methods.has('github'), others: users.methods.has('google') || users.methods.has('password'), computerDays: COMPUTER_S / 86400, contact: process.env.PRIVACY_CONTACT, idleHours: IDLE_S / 3600, maxDays: MAX_S / 86400, chats: MEMBER_CHATS, storageMb: LIMITS.storageMb, chatKb: CHAT_BYTES / 1000, sweepMinutes: Math.ceil(SWEEP_MS / 60000), signInMinutes: SIGNIN_WINDOW_S / 60 });
   void sweepGone();
   const who = { member: null, user: null, signedIn: false };
   if (KEY || isRemote(req, PORT)) {

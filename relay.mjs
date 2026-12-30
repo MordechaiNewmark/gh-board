@@ -2,6 +2,11 @@
 // for the results. A computer signs every request with a key only it holds (connector.mjs); this side stores the public
 // half. Entries are encrypted by the vault, and jobs and results expire within minutes.
 //
+// A computer belongs to one person. Whoever is no longer on the board has no computer here: pairing, asking for work
+// and answering all ask `alive` about the person the record names (the owner always is), and a computer whose person is
+// gone is refused and forgotten with its rows. The calls of a member's computer are counted (`count`), never the
+// owner's. A computer's rows expire COMPUTER_S after it last asked, so nothing is kept for ever for one that never returns.
+//
 // The database cannot push, so the computer asks for work: seldom while nobody uses the hosted board, every second
 // while somebody does. An idle question costs two database commands.
 import { createHash, createPublicKey, randomBytes, randomUUID, verify } from 'node:crypto';
@@ -13,6 +18,8 @@ const CODE_S = 600;
 const CLOCK_MS = 60_000;
 const ONLINE_MS = (IDLE_POLL_S * 2 + 15) * 1000;
 const JOB_S = 90;
+export const COMPUTER_S = 90 * 86400; // a paired computer that has not asked for this long is forgotten
+const FRESH_S = 86400; // how often asking renews that
 export const MAX_RESULT = 700_000;
 const ALPHABET = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789'; // no look-alikes
 const PAIR_TRIES = 20;
@@ -31,7 +38,11 @@ const cleanInfo = (i) => ({
   repos: (Array.isArray(i?.repos) ? i.repos : []).slice(0, 300).map((r) => ({ repo: str(r?.repo, 140), path: str(r?.path, 400), state: str(r?.state, 20), text: str(r?.text, 300) })),
 });
 
-export function createRelay({ vault, now = Date.now, waitMs = 25_000 }) {
+/**
+ * @param o.alive  async (who) => is the person a record names ("u:<id>") still on the board? Throws when it cannot tell: the call is then refused and nothing forgotten.
+ * @param o.count  async (who) => count one call of a member's computer; throws a RelayError(429) over the limit.
+ */
+export function createRelay({ vault, now = Date.now, waitMs = 25_000, alive = async () => true, count = async () => {} }) {
   const K = (...p) => ['gh-board', ...p].join(':');
   const who = (user) => (user ? `u:${user}` : 'owner');
   const cmd = (...args) => { vault.needDb(); return vault.command(args.map(String)); };
@@ -59,14 +70,33 @@ export function createRelay({ vault, now = Date.now, waitMs = 25_000 }) {
   async function newCode(user) {
     let code = '';
     while (code.length < 12) for (const b of randomBytes(24)) if (b < 248 && code.length < 12) code += ALPHABET[b % ALPHABET.length];
+    // One code a person at a time: a new one replaces the last, and `unpair` (removal, deletion, block) ends it.
+    const old = await cmd('GET', K('pair-of', who(user)));
+    if (old) await cmd('DEL', K('pair', old));
     await cmd('SET', K('pair', sha(code)), vault.seal({ user: who(user) }), 'EX', CODE_S);
+    await cmd('SET', K('pair-of', who(user)), sha(code), 'EX', CODE_S);
     return { code: code.match(/.{4}/g).join('-'), minutes: CODE_S / 60 };
   }
   async function forget(id, user) {
-    await cmd('DEL', K('computer', id), K('computer-info', id), K('computer-seen', id), K('computer-wanted', id), K('jobs', id));
+    await cmd('DEL', K('computer', id), K('computer-info', id), K('computer-seen', id), K('computer-wanted', id), K('computer-fresh', id), K('jobs', id));
     if ((await cmd('GET', K('computer-of', user))) === id) await cmd('DEL', K('computer-of', user));
   }
-  async function unpair(user) { const id = await cmd('GET', K('computer-of', who(user))); if (id) await forget(id, who(user)); return { paired: false }; }
+  /** The person's computer and any pairing code they were given and have not used. */
+  async function unpair(user) {
+    const [id, code] = await cmd('MGET', K('computer-of', who(user)), K('pair-of', who(user)));
+    if (code) await cmd('DEL', K('pair', code), K('pair-of', who(user)));
+    if (id) await forget(id, who(user));
+    return { paired: false };
+  }
+  const isOwner = (user) => user === 'owner';
+  /** Is the person this record names still here? The owner always. Gone: their computer is forgotten. Not knowing refuses, and forgets nothing. */
+  async function here(id, rec) {
+    if (isOwner(rec.user)) return;
+    let ok = false;
+    try { ok = await alive(rec.user); } catch { throw new RelayError(503, 'The hosted board cannot check this computer right now. Trying again.'); }
+    if (!ok) { await forget(id, rec.user); throw gone(); }
+    await count(rec.user);
+  }
 
   /** Ask the user's computer to do one of the listed actions, and wait for the answer. */
   async function ask(user, action, args = {}, { signal } = {}) {
@@ -106,13 +136,18 @@ export function createRelay({ vault, now = Date.now, waitMs = 25_000 }) {
     try { key = createPublicKey({ key: Buffer.from(String(body?.publicKey ?? ''), 'base64url'), format: 'der', type: 'spki' }); } catch { /* refused below */ }
     if (key?.asymmetricKeyType !== 'ed25519') throw new RelayError(400, 'That request is not from a gh-board computer.');
     const claim = code.length === 12 ? open(await cmd('GETDEL', K('pair', sha(code)))) : null; // read and removed at once: a code works once
-    if (!claim) throw new RelayError(403, 'That code is wrong or has expired. Get a new one from the hosted board.');
+    const refused = () => new RelayError(403, 'That code is wrong or has expired. Get a new one from the hosted board.');
+    if (!claim) throw refused();
+    // A code handed out before its person left the board pairs nothing.
+    if (!isOwner(claim.user)) { let ok = false; try { ok = await alive(claim.user); } catch { /* refused */ } if (!ok) throw refused(); }
+    await cmd('DEL', K('pair-of', claim.user));
     const old = await cmd('GET', K('computer-of', claim.user));
     if (old) await forget(old, claim.user);
     const id = randomUUID();
-    await cmd('SET', K('computer', id), vault.seal({ user: claim.user, key: key.export({ format: 'der', type: 'spki' }).toString('base64url') }));
-    await cmd('SET', K('computer-info', id), vault.seal(cleanInfo(body.info)));
-    await cmd('SET', K('computer-of', claim.user), id);
+    await cmd('SET', K('computer', id), vault.seal({ user: claim.user, key: key.export({ format: 'der', type: 'spki' }).toString('base64url') }), 'EX', COMPUTER_S);
+    await cmd('SET', K('computer-info', id), vault.seal(cleanInfo(body.info)), 'EX', COMPUTER_S);
+    await cmd('SET', K('computer-of', claim.user), id, 'EX', COMPUTER_S);
+    await cmd('SET', K('computer-fresh', id), '1', 'EX', FRESH_S);
     await cmd('SET', K('computer-wanted', id), '1', 'EX', WANTED_S); // somebody is clearly at the hosted board
     return { computer: id };
   }
@@ -131,14 +166,20 @@ export function createRelay({ vault, now = Date.now, waitMs = 25_000 }) {
 
   async function poll(req) {
     const id = idOf(req.headers);
-    const [c, seen, wanted] = await cmd('MGET', K('computer', id), K('computer-seen', id), K('computer-wanted', id));
+    const [c, seen, wanted, fresh] = await cmd('MGET', K('computer', id), K('computer-seen', id), K('computer-wanted', id), K('computer-fresh', id));
     const rec = open(c);
     if (!rec) throw gone();
     const ts = authentic(rec, req);
     if (ts <= Number(seen || 0)) throw new RelayError(401, 'That request was already used.');
+    await here(id, rec);
     await cmd('SET', K('computer-seen', id), ts, 'EX', 3600);
     const body = JSON.parse(req.raw || '{}');
-    if (body.info) await cmd('SET', K('computer-info', id), vault.seal(cleanInfo(body.info)));
+    if (body.info) await cmd('SET', K('computer-info', id), vault.seal(cleanInfo(body.info)), 'EX', COMPUTER_S);
+    // Once a day of use, the computer's rows are given their full time again (also those written before they had one).
+    if (!fresh) {
+      await cmd('SET', K('computer-fresh', id), '1', 'EX', FRESH_S);
+      for (const k of [K('computer', id), K('computer-info', id), K('computer-of', rec.user)]) await cmd('EXPIRE', k, COMPUTER_S);
+    }
     const jobs = [];
     if (wanted) for (let i = 0; i < 4; i++) {
       const j = open(await cmd('RPOP', K('jobs', id)));
@@ -153,6 +194,7 @@ export function createRelay({ vault, now = Date.now, waitMs = 25_000 }) {
     const rec = open(await cmd('GET', K('computer', id)));
     if (!rec) throw gone();
     authentic(rec, req);
+    await here(id, rec);
     const body = JSON.parse(req.raw);
     const job = String(body.id || '');
     // Only a job this computer was given, and only once.

@@ -17,7 +17,7 @@ type Person = { id: number; login: string; avatar: string; addedAt: string | nul
 /* Someone the owner blocked: only the id and the name are kept. */
 type Blocked = { id: number; login: string; blockedAt: string | null };
 /* Who can join. source: "saved" is the choice made here, "default" comes from GITHUB_SIGNUP, "unreadable" means the saved choice could not be read (closed). pinned: OWNER_GITHUB_ID is set. */
-type Signup = { mode: "open" | "invited"; source: "saved" | "default" | "unreadable"; default: "open" | "invited"; cap: number; pinned: boolean };
+type Signup = { mode: "open" | "invited"; source: "saved" | "default" | "unreadable"; default: "open" | "invited"; cap: number; storageMb?: number; pinned: boolean };
 /* ready: GitHub sign-in is set up (missing: the settings it lacks). available: there is somewhere to keep the list. */
 type Github = { ready: boolean; missing: string[]; owner: string; available: boolean; reason: string; people: Person[]; blocked: Blocked[]; signup: Signup };
 /* github and password say which ways of signing in are switched on (LOGIN_METHODS); the rest is about email users. */
@@ -181,7 +181,7 @@ export function UsersSection({ open }: { open: boolean }) {
             <div className="flex flex-col gap-2">
               <SubHead>Who can join</SubHead>
               <div role="radiogroup" aria-label="Who can join" className="flex flex-col border-y">
-                {([["invited", "Only people I add", "Nobody else can sign in with GitHub."], ["open", "Anyone with a GitHub account", `They join by signing in, up to ${gh.signup.cap} people. You can still add people beyond that.`]] as const).map(([mode, title, body]) => {
+                {([["invited", "Only people I add", "Nobody else can sign in with GitHub."], ["open", "Anyone with a GitHub account", `They join by signing in, up to ${gh.signup.cap} people${gh.signup.storageMb ? `, each keeping at most ${gh.signup.storageMb} MB of chats` : ""}. You can still add people beyond that.`]] as const).map(([mode, title, body]) => {
                   const on = gh.signup.mode === mode;
                   return (
                     <button key={mode} type="button" role="radio" aria-checked={on} disabled={!!busy || (mode === "open" && !gh.signup.pinned && !on)} onClick={() => setMode(mode)}

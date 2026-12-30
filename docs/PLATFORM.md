@@ -606,7 +606,7 @@ once in the server log). If the stored choice cannot be read, sign-up is closed.
   numeric id, marked as having joined by themselves, with the date. The write only succeeds if there is no entry yet
   (`HSETNX`), so two sign-ins at once on two instances lose nobody and overwrite nobody. Every later request is checked
   against that list exactly as for an added person.
-- **`MAX_MEMBERS`** (default 200) is the most people on the list. When it is reached, a new person is told the board
+- **`MAX_MEMBERS`** (default 20) is the most people on the list. When it is reached, a new person is told the board
   is full and nothing is stored for them; the owner can still add people by name.
 - **Closing sign-up** keeps everyone who joined and stops new people at their next attempt. Settings says so.
 - **Removing** someone while sign-up is open deletes what they stored, and they can join again, empty. To keep someone
@@ -633,7 +633,9 @@ request is refused with a 503: an outage opens nothing, and the owner is not aff
 | Chat messages per hour | 60 | `MEMBER_CHATS_PER_HOUR` |
 | Replies being written at once, per person | 2 | `MEMBER_RUNNING_CHATS` |
 | Members' replies being written at once, per server instance | 8 | `MEMBER_RUNNING_CHATS_PER_INSTANCE` |
-| Saved chats, total size (oldest deleted first) | 25 MB | `MEMBER_STORAGE_MB` |
+| Saved chats, total size (oldest deleted first) | 5 MB | `MEMBER_STORAGE_MB` |
+| Calls from a member's paired computer, per minute | 180 | `MEMBER_COMPUTER_CALLS_PER_MINUTE` |
+| An approval left unanswered is taken as no after | 10 minutes | `MEMBER_APPROVAL_SECONDS` |
 | Saved chats, number | 300 hosted, 500 local | |
 | One chat message, attachments included | 4 MB | |
 | Any other request | 256 KB | |
@@ -644,10 +646,15 @@ Hosted, a person removed through one server instance may still have working copi
 each instance asks the list about everyone it holds every `MEMBER_SWEEP_SECONDS` (default 600) and drops those who
 are gone. Their sessions are refused everywhere from the moment they are removed.
 
+The defaults fit a small free database: 20 people at 5 MB of chats each is 100 MB at most. Raise `MAX_MEMBERS` and
+`MEMBER_STORAGE_MB` together with the database. A paired computer is answered only while its person is on the board:
+pairing, asking for work and answering all check, and a computer whose person was removed, blocked or deleted is
+refused and forgotten, as is a pairing code they had not used. A computer's rows expire 90 days after it last asked.
+
 A member's chat is the member's own cost: it runs on the key they saved, never on the owner's key, Claude sign-in or
 AI Gateway. What the owner pays for is the server and the database. Hosted, each request of a member costs 5 database
-commands (4 before the limits: the session, the list entry, their saved state; 1 for the count, 2 on the first request
-of each minute), and a refused one 3. With Auto-approve on, a member's chat still asks before deleting an issue or a
+commands (4 before the limits: the session, the list entry, their saved state; 1 for the count, 2 on an instance's first
+request of each minute), and a refused one 3. With Auto-approve on, a member's chat still asks before deleting an issue or a
 label, closing, committing a file, or creating several issues at once.
 
 #### Creating the GitHub OAuth app
@@ -744,8 +751,9 @@ pages: `Origin` equal to the host, or `Sec-Fetch-Site: same-origin`; a script ca
 its address changes; the hosted board also refuses chosen environment variable names and non-public provider addresses.
 
 Between people on a shared board: every sealed value is bound to the place it is stored in (`vault.mjs`), so an entry
-copied to another person's place opens as nothing; the owner's entries from before that still open and are rewritten
-bound at the next save, a member's never. A member's folder on a hosted instance is emptied when their context is
+copied to another person's place opens as nothing. That holds for members' entries, which are never accepted
+unbound. The owner's own state and chats are still written unbound in this release and read in both forms, so that
+the code before it can still read them after a rollback (`BIND_OWNER_ENTRIES` in `vault.mjs` says when to turn it on). A member's folder on a hosted instance is emptied when their context is
 made and filled from the database. An approval and a generated file answer only to the person whose chat made them;
 anyone else gets the answer for an id that does not exist. The platform's gateway credential (`x-vercel-oidc-token`)
 is taken only from a request already known to be the owner's and lives with that request alone. Attached and

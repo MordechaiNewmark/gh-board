@@ -12,16 +12,17 @@ export const DEFAULTS = {
   requestsPerMinute: 120, // every request of a member, pages and files included
   chatsPerHour: 60, // chat messages sent
   runningChats: 2, // replies being written at once
-  storageMb: 25, // saved chats, all together; the oldest go first
+  storageMb: 5, // saved chats, all together; the oldest go first
   chatBody: 4_000_000, // bytes of one chat message, attachments included
   body: 256_000, // bytes of any other request
   signInsPerAddress: 20, // GitHub sign-ins from one address per SIGNIN_WINDOW_S, whoever they are
+  computerCalls: 180, // calls a minute from a member's paired computer: it asks once a second while its person is at the board, and answers
 };
 export const SIGNIN_WINDOW_S = 15 * 60;
 const LEASE_S = 150; // how long a running chat's place lasts without being renewed
 const RENEW_MS = 60_000;
 
-const VARS = { signInsPerAddress: 'GITHUB_SIGNINS_PER_ADDRESS', requestsPerMinute: 'MEMBER_REQUESTS_PER_MINUTE', chatsPerHour: 'MEMBER_CHATS_PER_HOUR', runningChats: 'MEMBER_RUNNING_CHATS', storageMb: 'MEMBER_STORAGE_MB' };
+const VARS = { computerCalls: 'MEMBER_COMPUTER_CALLS_PER_MINUTE', signInsPerAddress: 'GITHUB_SIGNINS_PER_ADDRESS', requestsPerMinute: 'MEMBER_REQUESTS_PER_MINUTE', chatsPerHour: 'MEMBER_CHATS_PER_HOUR', runningChats: 'MEMBER_RUNNING_CHATS', storageMb: 'MEMBER_STORAGE_MB' };
 /** The limits in force: the defaults, changed by the variables above. A value that is not a whole number of 1 or more is ignored, with a warning. */
 export function readLimits(env = process.env, warn = console.warn) {
   const out = { ...DEFAULTS };
@@ -59,17 +60,27 @@ export function memoryCounters(now = Date.now) {
 }
 
 /** Hosted: every instance counts in the same database. `command` runs one Redis command and throws when it cannot. */
-export const redisCounters = (command) => ({
+export const redisCounters = (command) => {
+  // A count is made with its expiry in one command (SET 0 EX NX) and only then added to, so no key can be left without
+  // one whatever fails in between. The keys this process has made are remembered, so the making is not repeated: a
+  // key is named by its window and is not added to after it. One command a count, two for the first of a window here.
+  let made = new Set();
+  return {
   hit: async (k, ttl) => {
+    if (!made.has(k)) {
+      await command(['SET', k, '0', 'EX', String(ttl), 'NX']);
+      if (made.size > 20_000) made = new Set();
+      made.add(k);
+    }
     const n = Number(await command(['INCR', k]));
     if (!Number.isFinite(n) || n < 1) throw new Error('The database gave no count.');
-    if (n === 1) await command(['EXPIRE', k, String(ttl)]);
     return n;
   },
   take: async (k, v, ttl) => (await command(['SET', k, v, 'NX', 'EX', String(ttl)])) === 'OK',
   renew: async (k, ttl) => { await command(['EXPIRE', k, String(ttl)]); },
   give: async (k) => { await command(['DEL', k]); },
-});
+  };
+};
 
 /* -------------------------------- limits -------------------------------- */
 
@@ -93,6 +104,8 @@ export function createLimits({ counters, limits = DEFAULTS, now = Date.now }) {
     limits,
     /** One request of a member. */
     request: (id) => count('req', id, 60, limits.requestsPerMinute, (s) => `Too many requests: this board takes ${limits.requestsPerMinute} a minute from one person. Try again ${wait(s)}.`),
+    /** One call of a member's paired computer. */
+    computer: (id) => count('pc', id, 60, limits.computerCalls, (s) => `This computer is asking too often. It will try again ${wait(s)}.`),
     /** One chat message of a member. */
     message: (id) => count('chat', id, 3600, limits.chatsPerHour, (s) => `You have sent ${limits.chatsPerHour} chat messages this hour, the most this board takes from one person. Try again ${wait(s)}.`),
     /** One GitHub sign-in from an address (given already scrambled). */

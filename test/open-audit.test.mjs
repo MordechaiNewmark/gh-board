@@ -8,7 +8,9 @@ import assert from 'node:assert/strict';
 import { mkdirSync, writeFileSync, readdirSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { boot, TOK, SCRIPTS, sleep, HOST } from './open-harness.mjs';
+import { boot, TOK, SCRIPTS, sleep, HOST, KEY } from './open-harness.mjs';
+import { oldVaultModule } from './old-vault.mjs';
+import { BIND_OWNER_ENTRIES } from '../vault.mjs';
 
 SCRIPTS.genmany = (step) => [{ calls: Array.from({ length: 35 }, (_, i) => ({ name: 'generate_file', args: { filename: `flood-${i}.md`, content: `flood ${i}` } })) }, { text: 'made many.' }][step];
 const h = await boot({ GITHUB_SIGNUP: 'open', AI_GATEWAY_API_KEY: undefined, MEMBER_REQUESTS_PER_MINUTE: '100000', MEMBER_CHATS_PER_HOUR: '100000', GITHUB_SIGNINS_PER_ADDRESS: '100000' });
@@ -168,31 +170,38 @@ test('disconnecting the account you signed in with also takes its token back at 
   assert.equal((await send('/api/auth/status', { cookie: dave })).json.connected, false);
 });
 
-test('sealed values are bound to where they are stored: the owner\'s entries from before still open and are rewritten bound; a member\'s entry is never accepted unbound or moved', async () => {
+test('sealed values are bound to where they are stored for members, who are never given an unbound or moved entry; the owner\'s are read in both forms and, for this release, written in the old one, which the code before this can still read', async (t) => {
   const { db, vault } = h;
   const row = (k) => db.raw().get(k)?.v;
   const put = (k, v) => db.raw().set(k, { v, x: 0 });
   const OWNERKEY = 'sk-OWNER-SAVED-OPENAI-KEY-00000001';
   assert.equal((await send('/api/providers/save', { cookie: owner, body: { id: 'openai', apiKey: OWNERKEY } })).status, 200);
-  assert.ok(row('gh-board:state').startsWith('v2.'), 'new values are bound');
-  assert.ok(row('gh-board:state:u:2').startsWith('v2.'));
-  // The same value does not open anywhere else, or without its place.
-  assert.equal(vault.open(row('gh-board:state')), null);
+  const old = (await oldVaultModule())?.createVault(KEY, { KV_REST_API_URL: db.url, KV_REST_API_TOKEN: db.token }); // the code before this, from git
+  if (!old) t.diagnostic('the older vault.mjs is not in this checkout\'s history: its part of this test did not run');
+  assert.equal(BIND_OWNER_ENTRIES, false, 'for this release');
+  assert.ok(!row('gh-board:state').startsWith('v2.'), 'the owner\'s entry is in the form the code before this reads');
+  if (old) assert.deepEqual(old.open(row('gh-board:state')), vault.openState(row('gh-board:state')), 'and that code opens it, whole');
+  assert.ok(JSON.stringify(vault.openState(row('gh-board:state'))).includes(OWNERKEY));
+  assert.ok(row('gh-board:state:u:2').startsWith('v2.'), 'a member\'s is bound');
+  // A member's value does not open anywhere else, or without its place; the owner's does not open as a member's.
+  assert.equal(vault.open(row('gh-board:state:u:2')), null);
   assert.equal(vault.openState(row('gh-board:state'), 2), null);
   assert.equal(vault.openState(row('gh-board:state:u:2'), 4), null);
   assert.equal(vault.openState(row('gh-board:state:u:2')), null);
   assert.ok(vault.openState(row('gh-board:state:u:2'), 2));
 
-  // 1. The owner's entry as the code before this wrote it: it opens, and the next save writes it bound, nothing lost.
+  // 1. The owner's entry as the code before this wrote it (a rollback, or an old instance, saved it): it opens, and the next save loses nothing.
   const state = vault.openState(row('gh-board:state'));
-  const old = vault.seal(state);
-  assert.ok(!old.startsWith('v2.'));
-  put('gh-board:state', old);
+  put('gh-board:state', (old || vault).seal(state));
   const p = (await send('/api/providers', { cookie: owner })).json.providers.find((x) => x.id === 'openai');
   assert.ok(p.hasKey && p.keyTail.endsWith(OWNERKEY.slice(-4)), 'read though it is in the old form');
   assert.equal((await send('/api/auth/token', { cookie: owner, body: { token: TOK.bob } })).status, 200);
-  assert.ok(row('gh-board:state').startsWith('v2.'));
   assert.ok(J(vault.openState(row('gh-board:state'))).includes(OWNERKEY) && J(vault.openState(row('gh-board:state'))).includes(TOK.bob));
+  if (old) assert.ok(J(old.open(row('gh-board:state'))).includes(TOK.bob), 'and the code before this reads what was just saved');
+  // An entry already written bound (by a build that did) is read too, and nothing is lost when it is saved again.
+  put('gh-board:state', vault.seal(vault.openState(row('gh-board:state')), 'gh-board:state'));
+  assert.ok(row('gh-board:state').startsWith('v2.'));
+  assert.ok((await send('/api/providers', { cookie: owner })).json.providers.find((x) => x.id === 'openai').hasKey);
 
   // 2. The same through the compare-and-set the owner's GitHub sign-in uses: over an old entry, written by another instance.
   put('gh-board:state', vault.seal(vault.openState(row('gh-board:state'))));
@@ -200,14 +209,15 @@ test('sealed values are bound to where they are stored: the owner\'s entries fro
   mock.revoke(TOK.alice);
   try { assert.ok((await signIn('alice2')).session); } finally { mock.restore(TOK.alice); }
   const after = row('gh-board:state');
-  assert.ok(after !== before && after.startsWith('v2.'));
+  assert.ok(after !== before && !after.startsWith('v2.'));
   const s = vault.openState(after);
+  if (old) assert.deepEqual(old.open(after), s);
   assert.deepEqual(s.accounts.accounts.map((a) => a.login).sort(), ['alice', 'bob']);
   assert.ok(J(s).includes(OWNERKEY), 'what was saved before is still there');
 
   // 3. A member's place takes nothing unbound and nothing sealed for another place: not the owner's entry, old or new, nor another member's.
   const bobs = row('gh-board:state:u:2');
-  for (const planted of [vault.seal(s), after, vault.seal(vault.openState(bobs, 2)), row('gh-board:state:u:5')]) {
+  for (const planted of [vault.seal(s), after, vault.seal(s, 'gh-board:state'), vault.seal(vault.openState(bobs, 2)), row('gh-board:state:u:5')]) {
     put('gh-board:state:u:2', planted);
     const acc = await send('/api/auth/accounts', { cookie: bob });
     const prov = await send('/api/providers', { cookie: bob });
@@ -217,18 +227,22 @@ test('sealed values are bound to where they are stored: the owner\'s entries fro
   put('gh-board:state:u:2', bobs);
   assert.deepEqual((await send('/api/auth/accounts', { cookie: bob })).json.accounts.map((a) => a.login), ['bob']);
 
-  // 4. Chats: the owner's from before open and are bound at the next save; a member's are not accepted unbound, nor from another chat's place.
+  // 4. Chats: the owner's are written in the old form and read in both; a member's are not accepted unbound, nor from another chat's place.
   const chatKey = (who, id) => `gh-board:chat:${who}:${id}`;
   const ownerChat = 'owner-gen-chat-0001';
-  const rec = vault.open(row(chatKey('owner', ownerChat)), chatKey('owner', ownerChat));
-  assert.ok(rec && rec.id === ownerChat);
-  put(chatKey('owner', ownerChat), vault.seal(rec));
   const index = db.raw().get('gh-board:chats:owner').v;
-  index.set(ownerChat, vault.seal(vault.open(index.get(ownerChat), `gh-board:chats:owner#${ownerChat}`)));
+  assert.ok(!row(chatKey('owner', ownerChat)).startsWith('v2.') && !index.get(ownerChat).startsWith('v2.'));
+  const rec = (old || vault).open(row(chatKey('owner', ownerChat)));
+  assert.ok(rec && rec.id === ownerChat, 'the code before this reads the owner\'s chat');
+  if (old) assert.equal(old.open(index.get(ownerChat)).id, ownerChat);
+  // Written bound by a build that did: still read, in the list and by itself, and renamed without loss.
+  put(chatKey('owner', ownerChat), vault.seal(rec, chatKey('owner', ownerChat)));
+  index.set(ownerChat, vault.seal(vault.open(index.get(ownerChat)), `gh-board:chats:owner#${ownerChat}`));
   assert.equal((await send(`/api/conversation?id=${ownerChat}`, { cookie: owner })).json.id, ownerChat);
   assert.ok((await send('/api/conversations', { cookie: owner })).text.includes(ownerChat));
   assert.equal((await send('/api/conversation/rename', { cookie: owner, body: { id: ownerChat, title: 'Renamed' } })).status, 200);
-  assert.ok(row(chatKey('owner', ownerChat)).startsWith('v2.') && index.get(ownerChat).startsWith('v2.'));
+  assert.ok(!row(chatKey('owner', ownerChat)).startsWith('v2.') && !index.get(ownerChat).startsWith('v2.'));
+  if (old) assert.equal(old.open(row(chatKey('owner', ownerChat))).title, 'Renamed');
   assert.equal((await send(`/api/conversation?id=${ownerChat}`, { cookie: owner })).json.title, 'Renamed');
   const mine = 'bob-gen-chat-000001', other = 'bob-write-chat-0001';
   const good = row(chatKey('u:2', mine));

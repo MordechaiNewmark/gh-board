@@ -19,7 +19,8 @@ const NOT_CONNECTED = 'Not connected to GitHub. Click Connect GitHub.';
  * @param {() => string} [o.cliToken] returns `gh auth token`, or throws / returns '' when unavailable
  * @param {boolean} [o.readOnly] block every non-GET request
  */
-export function createAccounts({ dir, apiBase = 'https://api.github.com', envToken = '', cliToken = () => '', readOnly = false, fetchImpl = fetch } = {}) {
+/** `maxOverrides`: how many per-repository account choices are kept (the oldest go first). For members, whose saved entry must not grow without end. */
+export function createAccounts({ dir, apiBase = 'https://api.github.com', envToken = '', cliToken = () => '', readOnly = false, fetchImpl = fetch, maxOverrides = Infinity } = {}) {
   const FILE = join(dir, '.gh-accounts.json');
   const LEGACY = join(dir, '.gh-token');
   apiBase = apiBase.replace(/\/+$/, '');
@@ -50,7 +51,7 @@ export function createAccounts({ dir, apiBase = 'https://api.github.com', envTok
       default: typeof j?.default === 'string' ? j.default : '',
       accounts: (Array.isArray(j?.accounts) ? j.accounts : []).filter((a) => a && typeof a.login === 'string' && typeof a.token === 'string' && a.token)
         .map((a) => ({ login: a.login, avatar: a.avatar || '', token: a.token, source: a.source === 'device' ? 'device' : 'token', addedAt: a.addedAt || new Date().toISOString() })),
-      overrides: j?.overrides && typeof j.overrides === 'object' ? { ...j.overrides } : {},
+      overrides: j?.overrides && typeof j.overrides === 'object' ? Object.fromEntries(Object.entries(j.overrides).slice(-Math.min(maxOverrides, 1e6))) : {},
       ignored: Array.isArray(j?.ignored) ? j.ignored.map(low) : [],
     };
   }
@@ -407,7 +408,9 @@ export function createAccounts({ dir, apiBase = 'https://api.github.com', envTok
     else {
       const a = find(login);
       if (!a) throw new Error(`@${login} is not connected.`);
+      delete store.overrides[key]; // so that it counts as the newest
       store.overrides[key] = a.login;
+      for (const old of Object.keys(store.overrides).slice(0, Math.max(0, Object.keys(store.overrides).length - maxOverrides))) { delete store.overrides[old]; choice.delete(old); }
     }
     choice.delete(key); save();
     return repoAccount(repo);
