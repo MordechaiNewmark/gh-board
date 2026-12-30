@@ -13,6 +13,8 @@ export type Shared = { pages: Page[]; projects: Project[]; used: { pages: number
 export type VisitorItem = {
   id: string; kind: "comment" | "approve" | "feedback"; src: string; srcName: string; repo: string; issue: number; about: string;
   text: string; name: string; page: string; pages?: string[]; browser: string; count: number; at: number; lastAt: number;
+  /** Feedback only: the start of what other reports in this group said, newest first. */
+  others?: { text: string; at: number }[];
 };
 export type VisitorBox = { items: VisitorItem[]; total: number; max: number };
 
@@ -33,23 +35,29 @@ export function quoted(text: string) {
   const fence = "`".repeat(longest + 1);
   return `${fence}text\n${text}\n${fence}`;
 }
+/* A visitor's name, the page address and the words all go inside the quoted block: a name such as "@someone" or
+   "![x](address)" then notifies nobody and draws nothing. Outside it stands only what the board or its person wrote. */
+const own = (s: string) => s.replace(/[`*_~<>[\]()!@#|\\]/g, " ").replace(/\s+/g, " ").trim(); // the person's own title, kept from being markup all the same
 export function asComment(i: VisitorItem) {
-  const who = i.name ? `, who gave the name “${i.name}”` : "";
-  const head = i.kind === "approve" ? `**A visitor of the client page “${i.srcName}” approved this**${who}.` : `**From a visitor of the client page “${i.srcName}”**${who}.`;
-  return `${head} They are not signed in, and what they wrote was not checked.${i.text ? `\n\n${quoted(i.text)}` : ""}`;
+  const head = i.kind === "approve" ? `**A visitor of the client page “${own(i.srcName)}” approved this.**` : `**From a visitor of the client page “${own(i.srcName)}”.**`;
+  const inside = [...(i.name ? [`Name given: ${i.name}`] : []), ...(i.text ? [i.text] : [])].join("\n\n");
+  return `${head} They are not signed in, and what they wrote was not checked.${inside ? `\n\n${quoted(inside)}` : ""}`;
 }
 export function asIssue(i: VisitorItem) {
-  const first = i.text.split("\n")[0].trim();
+  const first = i.text.split("\n")[0].trim().replace(/@(?=\w)/g, "@ "); // a title notifies nobody, and this keeps it so
   const title = (first.length > 80 ? `${first.slice(0, 77)}…` : first) || (i.about ? `Visitor approved: ${i.about}` : "From a visitor");
-  const from = i.kind === "feedback" ? `the feedback button “${i.srcName}”` : `the client page “${i.srcName}”`;
+  const from = i.kind === "feedback" ? `the feedback button “${own(i.srcName)}”` : `the client page “${own(i.srcName)}”`;
   const lines = [
     `**From a visitor**, sent with ${from}${i.count > 1 ? ` (${i.count} reports like this one)` : ""}. They are not signed in, and what they wrote was not checked.`,
-    ...(i.about ? [`About: ${i.about}${i.issue ? ` (#${i.issue})` : ""}`] : []),
-    ...((i.pages?.length ? i.pages : i.page ? [i.page] : []).map((p) => `Page: ${p}`)),
-    ...(i.browser ? [`Browser: ${i.browser}`] : []),
-    ...(i.name ? [`Name given: ${i.name}`] : []),
+    ...(i.about ? [`About: ${own(i.about)}${i.issue ? ` (#${i.issue})` : ""}`] : []),
+    ...(i.browser ? [`Browser: ${own(i.browser)}`] : []),
   ];
-  return { title, body: `${lines.join("\n")}${i.text ? `\n\n${quoted(i.text)}` : ""}` };
+  const inside = [
+    [...((i.pages?.length ? i.pages : i.page ? [i.page] : []).map((p) => `Page: ${p}`)), ...(i.name ? [`Name given: ${i.name}`] : [])].join("\n"),
+    i.text,
+    ...(i.others ?? []).map((o) => `Another report in this group:\n${o.text}`),
+  ].filter(Boolean).join("\n\n");
+  return { title, body: `${lines.join("\n")}${inside ? `\n\n${quoted(inside)}` : ""}` };
 }
 export const since = (ms: number, now = Date.now()) => {
   const m = Math.max(0, Math.floor((now - ms) / 60000));

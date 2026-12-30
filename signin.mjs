@@ -228,9 +228,9 @@ ${share ? `<h2>People who are not signed in</h2>
 <ul>
 <li>Opening a client page stores nothing about you. The page is a saved copy; it loads nothing from anywhere else, and has no script.</li>
 <li>If you send a comment or an approval from a client page: your words and, if you give it, your name.</li>
-<li>If you send a report with a feedback button: your words, the address of the page you were on without anything after the "?", and the name of your browser, such as "Chrome 126 on Windows". No screenshot is taken. Anything in your words or in that address that looks like a password or a key is removed before it is stored.</li>
-<li>Your network address is not stored. To limit how much one address can send, the board keeps a one-way code made from it beside a count, for at most one day.</li>
-<li>Cookies: none from a feedback button. A client page sets one only after you type its passcode, so that you need not type it again for ${share.passHours} hours; it works for that page alone.</li>
+<li>If you send a report with a feedback button: your words, the address of the page you were on without anything after the "?", and the name of your browser, such as "Chrome 126 on Windows". No screenshot is taken. Before it is stored, the board takes out what it can recognise as a password, a key, a card number or a one-time code, in your words and in that address, and parts of the address that look like a person's name. It cannot recognise everything: do not write a password or anything else private in a report or a comment.</li>
+<li>Your network address is not stored. To limit how much one address can send, the board keeps a code made from it with a secret of the board, beside a count, for at most one day. The address cannot be worked back from that code.</li>
+<li>Cookies: none from a feedback button. A client page sets one only after you type its passcode, so that you need not type it again for ${share.passDays} days; it works for that page alone.</li>
 </ul>
 <p>What you send goes to the person who made the page or the button, and to nobody else on this board. It stays in their inbox here until they clear it or their account is deleted${hosted ? ', encrypted like the rest' : ''}. If they choose to, they can copy it into a comment or an issue on GitHub, marked as coming from a visitor. To have it removed, ask the person who gave you the link or runs the site.</p>
 

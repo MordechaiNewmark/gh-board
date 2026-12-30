@@ -5,8 +5,11 @@
 // - Exact addresses only (`handles`). Whatever else is asked goes through the sign-in as before.
 // - No session is read here and no GitHub token is ever used here. A client page is drawn from a snapshot that its
 //   person made and stored while signed in; a stranger reloading it costs GitHub nothing.
-// - A link is 32 random bytes; the board keeps only its SHA-256. It can be switched off, replaced, given an end date
-//   and a passcode, and it stops by itself when it was not refreshed for STALE_DAYS, when its repository could not be
+// - A link is 24 random bytes and a mark only this board can make; the board keeps only its SHA-256. A made-up link
+//   is turned away by its mark, before the store is asked anything. Each link, and each person, has a count of its
+//   own: there is none the whole board shares, so nobody's flood closes another's page.
+// - It It can be switched off, replaced, given an end date
+//   and a passcode, and stops by itself when it was not refreshed for STALE_DAYS, when its repository could not be
 //   reached at a refresh, and at once when its person is removed (their entries are deleted, and each view asks again).
 // - What visitors write is kept as text for the person's Inbox. Nothing here writes to GitHub.
 // - Every count is kept where all servers see it; when it cannot be kept, the request is refused.
@@ -21,6 +24,8 @@ export const LIMITS = {
   pages: 5, // client pages one person keeps
   projects: 5, // feedback buttons one person keeps
   inbox: 200, // messages from visitors one person keeps; beyond it new ones are refused until some are cleared
+  inboxPerSource: 40, // of them, from one page or one button: one link cannot fill the inbox
+  merged: 5, mergedText: 300, // texts kept under a group of reports that look alike, and how much of each
   items: 60, // rows on one client page
   doneShown: 20, // of them, finished ones
   labels: 8, origins: 5,
@@ -29,13 +34,18 @@ export const LIMITS = {
   staleDays: 7, // a page not refreshed for this long stops showing
   autoMinutes: 60, // a page kept up to date is read again at most this often, and only while its person uses the board
   perAddressMinute: 90, // every public request of one address, on one server
-  viewsPerPageDay: 600, publicPerDay: 5000, // views of one page; everything public that reaches the store, whole board
-  triesPerAddress: 5, triesPerPage: 30, // wrong passcodes in TRY_S
+  viewsPerPageDay: 600, // requests one page's link is answered for in a day; counted for that link alone
+  postsPerKeyDay: 1000, // the same for one feedback button's key
+  publicPerPersonDay: 2000, // and for everything of one person together. There is no count the whole board shares: nobody can use up another's.
+  triesPerAddress: 5, // passcodes one address may try at one page in TRY_S
+  triesPerPage: 30, // tries at one page in TRY_S after which each address gets one try, not five
+  triesPerPageDay: 300, // tries at one page in a day, from wherever: the most guesses a passcode ever faces. Past it nobody new gets in that day; whoever is in stays in.
+  passMin: 8, passDays: 7, // a passcode's shortest length; how long a typed one lasts in that browser
+  readMs: 5000, // how long a visitor's request may take to arrive
   wordsPerAddress: 5, // comments or reports from one address in WORDS_S
   wordsPerPageDay: 40, reportsPerProjectDay: 100, visitorPerPersonDay: 300,
 };
 const TRY_S = 15 * 60; const WORDS_S = 10 * 60; const DAY_S = 86400;
-const PASS_S = 12 * 3600; // how long a typed passcode lasts in that browser
 const FORM_MIN_MS = 2000; const FORM_MAX_MS = 12 * 3600e3;
 
 const TOKEN = /^[A-Za-z0-9_-]{43}$/; const KEY = /^[A-Za-z0-9_-]{22}$/;
@@ -61,31 +71,70 @@ const scryptAsync = (pass, salt) => new Promise((resolve, reject) => scrypt(pass
 
 /* ------------------------------ what is removed ------------------------------ */
 
-const SECRETS = [
-  /\b(?:gh[pousr]|github_pat)_[A-Za-z0-9_]{20,}/g, /\bsk-[A-Za-z0-9_-]{16,}/g, /\b(?:AKIA|ASIA)[A-Z0-9]{16}\b/g, /\bxox[abprs]-[A-Za-z0-9-]{10,}/g,
-  /\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{6,}/g, /\b[0-9a-f]{32,}\b/gi, /\b(?=[A-Za-z0-9_+/-]*\d)(?=[A-Za-z0-9_+/-]*[a-z])(?=[A-Za-z0-9_+/-]*[A-Z])[A-Za-z0-9_+/-]{40,}={0,2}/g,
+// Every pattern here runs in time proportional to the text: no pattern can start a long scan from each character.
+const SCRUB_MAX = 8000;
+const KNOWN = [
+  /\b(?:gh[pousr]|github_pat)_[A-Za-z0-9_]{20,}/g, /\bglpat-[A-Za-z0-9_-]{16,}/g, /\b[spr]k[-_](?:live|test)[-_][A-Za-z0-9]{10,}/g, /\bsk-[A-Za-z0-9_-]{16,}/g,
+  /\bwhsec_[A-Za-z0-9]{16,}/g, /\bAIza[A-Za-z0-9_-]{30,}/g, /\b(?:AKIA|ASIA)[A-Z0-9]{16}\b/g, /\bxox[abeprs]-[A-Za-z0-9-]{10,}/g, /\bnpm_[A-Za-z0-9]{20,}/g,
+  /\bSG\.[A-Za-z0-9_-]{16,}\.[A-Za-z0-9_-]{16,}/g, /\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{6,}/g, /\b[0-9a-f]{32,}\b/gi,
+  /-----BEGIN [A-Z ]{0,30}PRIVATE KEY-----[\s\S]{0,4000}?(?:-----END [A-Z ]{0,30}PRIVATE KEY-----|$)/g, /\b\d{3}-\d{2}-\d{4}\b/g,
 ];
-/** Text from a visitor with what looks like a secret taken out: known token shapes, "password=...", long random strings, and whatever follows a ? or # in an address. */
+const WORD = 'pass(?:word|wd|code)?|pwd|pw|secret|token|api[ _-]?key|access[ _-]?key|private[ _-]?key|auth(?:orization)?|session(?:[ _-]?id)?|sid|cookie|otp|pin(?:[ _-]?code)?|credentials?|cvv|cvc';
+const GIVEN = new RegExp(`\\b(${WORD})(\\s*[=:]\\s*)("[^"\\n]*"|'[^'\\n]*'|[^\\s,;]+)`, 'gi'); // password=x, pwd: x
+const PHRASE = /\b(pass ?phrase)(\s*(?:[=:]|is)\s*)([^\n,;]{1,200})/gi; // several words: the rest of the line
+const SAID = new RegExp(`\\b(${WORD}|pass ?phrase)(\\s+(?:is|was|are)\\s+)(\\S+)`, 'gi'); // "my password is x"
+const BELOW = new RegExp(`\\b(${WORD}|pass ?phrase)([ \\t]*\\n[ \\t]*)(\\S+)(?=[ \\t]*(?:\\n|$))`, 'gi'); // the word, then the value alone on the next line
+const BESIDE = new RegExp(`\\b(${WORD})([ \\t]+)(\\S{4,})`, 'gi'); // "otp 493021": the word, then something with a digit in it
+const PAIR = /\b((?:log ?in|user(?:name)?|credentials?|account)\b[ \t:=]{0,3}[^\s/]{1,60}[ \t]{0,3}\/[ \t]{0,3})(\S+)/gi; // "login bob / x"
+// What follows "password is" when a person is describing a fault, not giving the password.
+const PLAIN = new Set('not wrong incorrect invalid required missing too being shown empty never always also still now the a an in on my your our correct right visible hidden rejected accepted refused broken long short weak ok fine saved reset expired sent displayed there here that this what it changed gone lost stored needed asked'.split(' '));
+const luhn = (digits) => { let sum = 0; for (let i = digits.length - 1, twice = false; i >= 0; i--, twice = !twice) { let d = digits.charCodeAt(i) - 48; if (twice) { d *= 2; if (d > 9) d -= 9; } sum += d; } return sum % 10 === 0; };
+const count = (s, re) => (s.match(re) || []).length;
+/**
+ * Text from a visitor with what looks like a secret taken out: known token shapes, "password=..." and "password is ...",
+ * a name and password in an address, card numbers, long random strings, and whatever follows a ? or # in an address.
+ * A best effort: a secret written in a way not thought of here stays. At most SCRUB_MAX characters are looked at; the rest is dropped.
+ */
 export function scrubSecrets(text) {
-  let t = String(text ?? '');
-  t = t.replace(/(https?:\/\/[^\s?#]+)[?#][^\s]*/gi, '$1');
+  let t = String(text ?? '').slice(0, SCRUB_MAX);
+  t = t.replace(/\b([a-z][a-z0-9+.-]{1,15}:\/\/)[^\s/@:]{1,100}:[^\s/@]{1,200}@/gi, '$1'); // https://name:password@host
+  t = t.replace(/(^|[\s(<"'])[^\s/@:]{1,60}:[^\s/@:]{1,100}@(?=[A-Za-z0-9-]{1,63}\.[A-Za-z0-9.-]{2,})/g, '$1[removed]@'); // name:password@host
+  t = t.replace(/https?:\/\/\S+/gi, (m) => { const at = m.search(/[?#]/); return at < 0 ? m : m.slice(0, at); });
   t = t.replace(/\b(bearer)\s+[A-Za-z0-9._~+/=-]{12,}/gi, '$1 [removed]');
-  t = t.replace(/\b(pass(?:word|wd|code)?|secret|token|api[_-]?key|access[_-]?key|auth(?:orization)?)(\s*[=:]\s*)("[^"]*"|'[^']*'|[^\s,;]+)/gi, '$1$2[removed]');
-  for (const p of SECRETS) t = t.replace(p, '[removed]');
+  t = t.replace(PHRASE, '$1$2[removed]').replace(GIVEN, '$1$2[removed]');
+  const unlessPlain = (m, word, gap, value) => (PLAIN.has(value.toLowerCase().replace(/[^a-z]/g, '')) ? m : `${word}${gap}[removed]`);
+  t = t.replace(SAID, unlessPlain).replace(BELOW, unlessPlain).replace(PAIR, '$1[removed]');
+  t = t.replace(BESIDE, (m, word, gap, value) => (/\d/.test(value) ? `${word}${gap}[removed]` : m));
+  for (const p of KNOWN) t = t.replace(p, '[removed]');
+  t = t.replace(/\b\d(?:[ -]?\d){12,18}\b/g, (m) => (luhn(m.replace(/\D/g, '')) ? '[removed]' : m)); // a card number
+  t = t.replace(/[A-Za-z0-9]{20,}/g, (m) => (count(m, /\d/g) >= 3 && count(m, /[A-Za-z]/g) >= 3 ? '[removed]' : m));
+  t = t.replace(/[A-Za-z0-9_+-]{32,}={0,2}/g, (m) => (/\d/.test(m) && /[a-z]/.test(m) && /[A-Z]/.test(m) ? '[removed]' : m));
   return t;
 }
-const secretPart = (seg) => {
+const GONE = '-removed-'; // in an address: no character that means something to GitHub's markup
+const AFTER_PERSON = /^(?:u|user|users|profile|profiles|account|accounts|member|members|people|~)$/i; // the next part is somebody's name
+const AFTER_SECRET = /^(?:reset|invite|invitation|invitations|token|verify|verification|confirm|activate|magic|auth|session|share|shared|key|password|unsubscribe|join|callback|otp|code|s|c)$/i; // the next part is often a one-time code
+const secretPart = (seg, before) => {
   let s = seg; try { s = decodeURIComponent(seg); } catch { /* as it is */ }
-  if (s.includes('@')) return true;
+  if (s.includes('@') || AFTER_PERSON.test(before)) return true;
+  if (AFTER_SECRET.test(before) && !/^[a-z-]{1,30}$/.test(s)) return true;
   if (scrubSecrets(s) !== s) return true;
-  return s.length >= 20 && /^[A-Za-z0-9_.~=-]+$/.test(s) && /\d/.test(s) && /[A-Za-z]/.test(s);
+  return s.length >= 10 && /^[A-Za-z0-9_.~=-]+$/.test(s) && count(s, /\d/g) >= 2 && count(s, /[A-Za-z]/g) >= 2;
 };
-/** A page address as it is kept: scheme, host and path only, with parts of the path that look like a secret replaced. '' when it is not a web address. */
+/**
+ * A page address as it is kept: scheme, host and path only. Parts of the path that look like a secret or a person's
+ * name are replaced, what follows a ";" is dropped, and every character that could be markup is written as %XX.
+ * '' when it is not a web address.
+ */
 export function scrubAddress(raw) {
   let u; try { u = new URL(String(raw ?? '').slice(0, 2000)); } catch { return ''; }
   if (u.protocol !== 'https:' && u.protocol !== 'http:') return '';
-  const path = u.pathname.split('/').map((seg) => (seg && secretPart(seg) ? '[removed]' : seg)).join('/');
-  return `${u.protocol}//${u.host}${path}`.slice(0, LIMITS.address);
+  let before = '';
+  const path = u.pathname.split('/').slice(0, 40).map((part) => {
+    const seg = part.split(';')[0]; const hide = !!seg && secretPart(seg, before); before = hide ? '' : seg;
+    return hide ? GONE : seg.replace(/[^A-Za-z0-9._~%-]/g, (c) => `%${c.charCodeAt(0).toString(16).toUpperCase().padStart(2, '0')}`);
+  }).join('/');
+  return `${u.protocol}//${u.host.replace(/[^A-Za-z0-9.:[\]-]/g, '')}${path}`.slice(0, LIMITS.address);
 }
 /** "Chrome 126 on Windows": the browser's name, not the long line it sends. */
 export function browserName(ua) {
@@ -180,10 +229,13 @@ export function cleanConf(b = {}) {
     showText: b.showText === true, names,
   };
 }
-/** An issue's own text as a client may read it, when the person asked for that: no code, no usernames, no addresses' tails, cut short. */
+/**
+ * An issue's own text as a client may read it, when the person asked for that: no code, no usernames, no addresses' tails, cut short.
+ * Only the start of the text is looked at, and each pattern runs in time proportional to it.
+ */
 export function excerpt(body) {
-  const t = String(body ?? '').replace(/\r\n?/g, '\n').replace(/```[\s\S]*?(```|$)/g, ' ').replace(/~~~[\s\S]*?(~~~|$)/g, ' ').replace(/`[^`\n]*`/g, ' ').replace(/<!--[\s\S]*?-->/g, ' ')
-    .replace(/!?\[([^\]]*)\]\([^)]*\)/g, '$1').replace(/(^|[^\w/])@[A-Za-z0-9][A-Za-z0-9-]{0,38}(\/[\w-]+)?/g, '$1someone').replace(/^[#>\s]+/gm, '').replace(/[ \t]+/g, ' ').replace(/\n{2,}/g, '\n').trim();
+  const t = String(body ?? '').slice(0, 6000).replace(/\r\n?/g, '\n').replace(/```[\s\S]*?(?:```|$)/g, ' ').replace(/~~~[\s\S]*?(?:~~~|$)/g, ' ').replace(/`[^`\n]*`/g, ' ').replace(/<!--[\s\S]*?(?:-->|$)/g, ' ')
+    .replace(/!?\[([^\][\n]*)\]\([^()\s]*\)/g, '$1').replace(/(^|[^\w/])@[A-Za-z0-9][A-Za-z0-9-]{0,38}(\/[\w-]{1,100})?/g, '$1someone').replace(/^[#>\s]+/gm, '').replace(/[ \t]+/g, ' ').replace(/\n{2,}/g, '\n').trim();
   const cut = scrubSecrets(t);
   return cut.length > LIMITS.body ? `${cut.slice(0, LIMITS.body).replace(/\s+\S*$/, '')}…` : cut;
 }
@@ -247,6 +299,15 @@ export function createShare({ store, counters, secret, alive = async () => true,
   const mac = (...parts) => createHmac('sha256', `gh-board share v1\n${secret}`).update(parts.join('\n')).digest('base64url');
   const same = (a, b) => { const x = Buffer.from(String(a)); const y = Buffer.from(String(b)); return x.length === y.length && timingSafeEqual(x, y); };
   const itemKey = (pageId) => (n) => mac('item', pageId, n).slice(0, 12);
+  // A link or key: random bytes, then a mark made from them with this board's secret. Checking the mark costs the store nothing.
+  const SHAPE = { p: [24, 8], f: [10, 6] };
+  const markOf = (kind, body) => createHmac('sha256', `gh-board share link v1\n${secret}`).update(`${kind}\n`).update(body).digest();
+  const mint = (kind) => { const [n, m] = SHAPE[kind]; const body = randomBytes(n); return Buffer.concat([body, markOf(kind, body).subarray(0, m)]).toString('base64url'); };
+  /** Was this link or key made by this board? One written in another way than the board writes it is not. */
+  const minted = (kind, token) => {
+    const [n, m] = SHAPE[kind]; const raw = Buffer.from(String(token), 'base64url');
+    return raw.length === n + m && raw.toString('base64url') === token && timingSafeEqual(raw.subarray(n), markOf(kind, raw.subarray(0, n)).subarray(0, m));
+  };
 
   /* ---- counts ---- */
   const over = new Map(); // a count already past its limit in its window: not asked of the store again
@@ -303,7 +364,7 @@ export function createShare({ store, counters, secret, alive = async () => true,
     if (await count() > max) { await store.del(HASH.mine(who), `${kind}:${record.id}`); throw say(400, full); }
   }
   const newLink = async (who, kind, id, old) => {
-    const token = randomBytes(kind === 'p' ? 32 : 16).toString('base64url');
+    const token = mint(kind);
     const hash = sha(`${kind}\n${token}`);
     await store.set(HASH.index, hash, { who, kind, id });
     if (old) await store.del(HASH.index, old);
@@ -376,7 +437,7 @@ export function createShare({ store, counters, secret, alive = async () => true,
         const code = String(b.passcode ?? '');
         if (!code) p.pass = null;
         else {
-          if (code.length < 6 || code.length > 64) throw say(400, 'A passcode has 6 to 64 characters.');
+          if (code.length < L.passMin || code.length > 64) throw say(400, `A passcode has ${L.passMin} to 64 characters.`);
           const salt = randomBytes(16);
           p.pass = { s: salt.toString('base64url'), h: (await scryptAsync(code, salt)).toString('base64url') };
         }
@@ -462,6 +523,16 @@ export function createShare({ store, counters, secret, alive = async () => true,
     },
   };
 
+  // A person removed while one of these was writing: what it wrote goes with the rest. Asked after every one of them,
+  // however it ended: one that saves and then fails (a refresh GitHub refused) has written all the same.
+  for (const name of ['preview', 'publish', 'set', 'replace', 'refresh', 'refreshDue', 'remove', 'saveProject', 'replaceProject', 'removeProject', 'dismiss']) {
+    const run = person[name];
+    person[name] = async (who, ...rest) => {
+      try { return await run(who, ...rest); }
+      finally { let here = true; try { here = await alive(who); } catch { /* cannot be told now: the removal's own deletion stands */ } if (!here) await forget(who).catch(() => {}); }
+    };
+  }
+
   /** Everything this person shared and was sent (they were removed, or deleted their account). Their links stop here. */
   async function forget(who) {
     for (const [, r] of await store.all(HASH.mine(who)).catch(() => [])) if (r?.hash) await store.del(HASH.index, r.hash).catch(() => {});
@@ -482,12 +553,23 @@ export function createShare({ store, counters, secret, alive = async () => true,
   const gone = (res) => page(res, 404, gonePage());
   const busy = (res, seconds = 60) => page(res, 429, gonePage('Too many requests right now. Try again in a little while.'), { 'Retry-After': String(seconds) });
   const json = (res, status, data, extra = {}) => { head(res, { csp: "default-src 'none'" }); res.writeHead(status, { 'Content-Type': 'application/json', ...extra }); res.end(JSON.stringify(data)); };
+  /** A visitor's request body: `max` bytes and L.readMs at most. One that is too large or too slow is not read to its end. */
   const readSmall = (req, max) => new Promise((resolve, reject) => {
+    if (Number(req.headers['content-length']) > max) return reject(say(413, 'That is too much to send.'));
     let size = 0; const parts = [];
-    req.on('data', (c) => { size += c.length; if (size > max) { reject(say(413, 'That is too much to send.')); req.resume(); } else parts.push(c); });
-    req.on('end', () => resolve(Buffer.concat(parts).toString('utf8')));
-    req.on('error', () => reject(say(400, 'Bad request.')));
+    const stop = (e) => { clearTimeout(timer); req.off('data', take); req.pause(); reject(e); };
+    const take = (c) => { size += c.length; if (size > max) stop(say(413, 'That is too much to send.')); else parts.push(c); };
+    const timer = setTimeout(() => stop(say(408, 'That took too long to arrive.')), L.readMs);
+    req.on('data', take);
+    req.on('end', () => { clearTimeout(timer); resolve(Buffer.concat(parts).toString('utf8')); });
+    req.on('error', () => stop(say(400, 'Bad request.')));
   });
+  /** After a body that was refused: the connection is closed once the answer is out. A little more is let through so the answer can arrive; the rest is never read. */
+  const hangUp = (req, res) => {
+    if (!res.headersSent) res.setHeader('Connection', 'close');
+    let room = 65536; req.on('data', (c) => { room -= c.length; if (room < 0) req.destroy(); }); req.on('error', () => {}); req.resume();
+    setTimeout(() => req.destroy(), 2000).unref();
+  };
   const stamp = (...scope) => { const t = String(now()); return `${t}.${mac('stamp', ...scope, t).slice(0, 32)}`; };
   /** How old a stamp is in ms, or -1 when it was not made here for this. */
   const stampAge = (given, ...scope) => { const [t, m] = String(given ?? '').split('.'); if (!/^\d{12,15}$/.test(t || '') || !same(m || '', mac('stamp', ...scope, t).slice(0, 32))) return -1; return now() - Number(t); };
@@ -499,8 +581,7 @@ export function createShare({ store, counters, secret, alive = async () => true,
   };
 
   /** The page a link leads to, with its person: null for a link that is unknown, off, ended, stopped, out of date, or whose person is gone. */
-  async function resolve(kind, token) {
-    const hash = sha(`${kind}\n${token}`);
+  async function resolve(kind, hash) {
     const at = await store.get(HASH.index, hash);
     if (!at || at.kind !== kind || !okId(at.id) || typeof at.who !== 'string') return null;
     const r = await store.get(HASH.mine(at.who), `${kind}:${at.id}`);
@@ -510,18 +591,23 @@ export function createShare({ store, counters, secret, alive = async () => true,
     if (!(await alive(at.who))) { await forget(at.who).catch(() => {}); return null; }
     return { who: at.who, record: r, hash };
   }
-  /** Keep what a visitor wrote in its person's inbox. False when the inbox is full. */
-  async function keep(who, item) {
+  /** Keep what a visitor wrote in its person's inbox. False when the inbox is full, or when its page or button has its share of it. */
+  async function keep(who, item, have) {
     const h = HASH.inbox(who);
-    if (await store.len(h) >= L.inbox) return false;
+    const all = have || (await store.all(h)).map(([, v]) => v);
+    if (all.length >= L.inbox || all.filter((i) => i.src === item.src).length >= L.inboxPerSource) return false;
     await store.set(h, item.id, item);
     if (await store.len(h) > L.inbox) { await store.del(h, item.id); return false; }
     // Removed while this was being written: it goes with the rest.
     if (!(await alive(who))) await forget(who).catch(() => {});
     return true;
   }
+  // Two reports look alike when lookAlikes says so (chat-extras.mjs) and, beyond that, most words of the longer one are
+  // in the shorter one too: a long list of likely words is not "like" every short report that uses a few of them.
+  const wordsOf = (t) => new Set(String(t).toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').split(' ').filter((w) => w.length > 1));
+  const bothWays = (a, b) => { const x = wordsOf(a); const y = wordsOf(b); if (!x.size || !y.size) return false; let n = 0; for (const w of x) if (y.has(w)) n += 1; return n / Math.max(x.size, y.size) >= 0.6; };
 
-  const passName = 'ghbc';
+  const passName = 'ghbc'; const PASS_S = L.passDays * DAY_S;
   const passCookie = (req, r, hash) => {
     const v = new RegExp(`(?:^|;\\s*)${passName}=([^;]+)`).exec(String(req.headers.cookie || ''))?.[1] || '';
     const [exp, m] = v.split('.');
@@ -530,17 +616,21 @@ export function createShare({ store, counters, secret, alive = async () => true,
 
   async function clientRoute(req, res, url, token, action, { addr, https }) {
     if (action && !fromPage(req)) return page(res, 403, gonePage('This was not sent from the page itself, so it was not accepted.'));
-    if (!(await under('all', 'board', DAY_S, L.publicPerDay))) return busy(res, 3600);
-    const found = await resolve('p', token);
+    if (!minted('p', token)) return gone(res); // made up: answered without asking the store anything
+    const hash = sha(`p\n${token}`); const link = hash.slice(0, 24);
+    // Counted for this link alone, before the store is read: a flood of one link closes that link for the day, and costs one count each.
+    // Passcode tries have a count of their own, so guessing cannot use up the views of those who are in already.
+    if (!(await (action === 'unlock' ? under('unlocks', link, DAY_S, L.triesPerPageDay) : under('view', link, DAY_S, L.viewsPerPageDay)))) return busy(res, 3600);
+    const found = await resolve('p', hash);
     if (!found) return gone(res);
-    const { who, record: p, hash } = found;
+    const { who, record: p } = found;
+    if (!(await under('person', sha(who).slice(0, 24), DAY_S, L.publicPerPersonDay))) return busy(res, 3600);
     const base = `/c/${token}`;
     const locked = !!p.pass && !passCookie(req, p, hash);
     const show = (status, o = {}) => page(res, status, clientPage({ title: p.live.conf.title, intro: p.live.conf.intro, snap: p.live.snap, comments: p.comments !== false, now: now(), action: `${base}/say`, t: stamp('say', hash), ...o }));
     const ask = (status, error = '') => page(res, status, passcodePage({ action: `${base}/unlock`, t: stamp('unlock', hash), error }));
 
     if (!action) {
-      if (!(await under('view', hash.slice(0, 24), DAY_S, L.viewsPerPageDay))) return busy(res, 3600);
       if (locked) return ask(401);
       return show(200, url.searchParams.get('sent') === '1' ? { sent: 'Sent. Thank you.' } : {});
     }
@@ -549,8 +639,12 @@ export function createShare({ store, counters, secret, alive = async () => true,
       if (!p.pass) return page(res, 303, '', { Location: base });
       const age = stampAge(form.get('t'), 'unlock', hash);
       if (age < 0 || age > FORM_MAX_MS) return ask(400, 'This form is too old. Type the passcode again.');
-      // Counted before the passcode is looked at, so guessing is limited whatever the guess.
-      if (!(await under('try', `${hash.slice(0, 24)}:${addr}`, TRY_S, L.triesPerAddress)) || !(await under('tries', hash.slice(0, 24), TRY_S, L.triesPerPage))) return page(res, 429, passcodePage({ action: `${base}/unlock`, t: stamp('unlock', hash), error: 'Too many tries. Wait 15 minutes, then try again.' }), { 'Retry-After': String(TRY_S) });
+      // Counted before the passcode is looked at, so guessing is limited whatever the guess. Each address has a few
+      // tries. Many tries at one page, from wherever, never close it: they leave each address one try instead of a
+      // few, so the client who types it right still gets in, and whoever is in already stays in.
+      const tooMany = () => page(res, 429, passcodePage({ action: `${base}/unlock`, t: stamp('unlock', hash), error: 'Too many tries. Wait 15 minutes, then try again.' }), { 'Retry-After': String(TRY_S) });
+      if (!(await under('try', `${link}:${addr}`, TRY_S, L.triesPerAddress))) return tooMany();
+      if (!(await under('tries', link, TRY_S, L.triesPerPage)) && !(await under('try1', `${link}:${addr}`, TRY_S, 1))) return tooMany();
       const given = await scryptAsync(String(form.get('passcode') || '').slice(0, 64), Buffer.from(p.pass.s, 'base64url'));
       if (!same(given.toString('base64url'), p.pass.h)) { await wait(600); return ask(401, 'That passcode is not right.'); }
       const exp = String(now() + PASS_S * 1000);
@@ -567,53 +661,67 @@ export function createShare({ store, counters, secret, alive = async () => true,
     const about = p.live.snap.items.find((i) => i.k === form.get('item')) || null;
     if (!text && act === 'comment') return show(400, { error: 'Write a comment first.' });
     if (act === 'approve' && !about) return show(400, { error: 'Choose what to approve.' });
-    if (!(await under('say', `${hash.slice(0, 24)}:${addr}`, WORDS_S, L.wordsPerAddress))) return show(429, { error: 'That is a lot at once. Wait ten minutes, then send again.' });
-    if (!(await under('says', hash.slice(0, 24), DAY_S, L.wordsPerPageDay)) || !(await under('visitor', sha(who).slice(0, 24), DAY_S, L.visitorPerPersonDay))) return show(429, { error: 'This page has received as many comments as it takes in a day. Try again tomorrow.' });
+    if (!(await under('say', `${link}:${addr}`, WORDS_S, L.wordsPerAddress))) return show(429, { error: 'That is a lot at once. Wait ten minutes, then send again.' });
+    if (!(await under('says', link, DAY_S, L.wordsPerPageDay)) || !(await under('visitor', sha(who).slice(0, 24), DAY_S, L.visitorPerPersonDay))) return show(429, { error: 'This page has received as many comments as it takes in a day. Try again tomorrow.' });
     const item = { id: newId(), kind: act, src: p.id, srcName: p.live.conf.title, repo: p.repo, issue: about?.n || 0, about: about?.text || '', text, name: line(form.get('name'), L.name), page: '', browser: '', count: 1, at: now(), lastAt: now() };
-    if (!(await keep(who, item))) return show(429, { error: 'The inbox of this page is full. Try again another day.' });
+    if (!(await keep(who, item))) return show(429, { error: 'This page has as many comments waiting as it can hold. Try again another day.' });
     return page(res, 303, '', { Location: `${base}?sent=1` });
   }
 
   const cors = (origin) => ({ 'Access-Control-Allow-Origin': origin, Vary: 'Origin' });
-  const webOrigin = (o) => (typeof o === 'string' && /^https?:\/\/[a-z0-9.-]+(:\d{1,5})?$/i.test(o) && o.length <= 300 ? o.toLowerCase() : '');
+  const webOrigin = (o) => (typeof o === 'string' && o.length <= 300 && /^https?:\/\/[a-z0-9.-]+(:\d{1,5})?$/i.test(o) ? o.toLowerCase() : '');
+  const text1 = (v) => v === undefined || typeof v === 'string';
   async function feedbackRoute(req, res, key, action, { addr }) {
     const origin = webOrigin(req.headers.origin);
     // A browser asking first whether it may send. Saying yes gives nothing away: the report itself is checked below.
     if (req.method === 'OPTIONS') { res.writeHead(204, { ...(origin && cors(origin)), 'Access-Control-Allow-Methods': 'POST', 'Access-Control-Allow-Headers': 'Content-Type', 'Access-Control-Max-Age': '600', 'Cache-Control': 'no-store' }); return res.end(); }
     // The stamp a report must carry: made here for this button and this address, and it costs the store nothing.
     if (action === 'start') return json(res, 200, { t: stamp('fb', key, addr) }, origin ? cors(origin) : {});
-    if (!origin) return json(res, 403, { error: 'This site is not on the list for this feedback button.' });
-    let b; try { b = JSON.parse(await readSmall(req, L.report)); } catch (e) { return json(res, e?.http === 413 ? 413 : 400, { error: e?.http === 413 ? 'That is too long. Keep it under 1,000 characters.' : 'That could not be read.' }); }
-    if (!b || typeof b !== 'object' || Array.isArray(b)) return json(res, 400, { error: 'That could not be read.' });
+    const refuse = () => { hangUp(req, res); return json(res, 403, { error: 'This site is not on the list for this feedback button.' }); };
+    if (!origin || !minted('f', key)) return refuse(); // a made-up key: answered without asking the store anything
+    const hash = sha(`f\n${key}`); const link = hash.slice(0, 24);
+    // Counted for this key alone, before the store is read and before anything of the report is.
+    if (!(await under('posts', link, DAY_S, L.postsPerKeyDay))) { hangUp(req, res); return json(res, 429, { error: 'Too many reports today. Try again tomorrow.' }, { 'Retry-After': '3600' }); }
+    const found = await resolve('f', hash);
+    // An origin that is not listed gets no permission to read the answer, and nothing is read or kept.
+    if (!found || !found.record.origins.includes(origin)) return refuse();
+    const { who, record: f } = found; const ok = cors(origin);
+    if (!(await under('person', sha(who).slice(0, 24), DAY_S, L.publicPerPersonDay))) { hangUp(req, res); return json(res, 429, { error: 'Too many reports today. Try again tomorrow.' }, { ...ok, 'Retry-After': '3600' }); }
+    let b;
+    try { b = JSON.parse(await readSmall(req, L.report)); }
+    catch (e) { if (e?.http === 413 || e?.http === 408) hangUp(req, res); return json(res, e?.http === 413 ? 413 : e?.http === 408 ? 408 : 400, { error: e?.http === 413 ? 'That is too long. Keep it under 1,000 characters.' : 'That could not be read.' }, ok); }
+    if (!b || typeof b !== 'object' || Array.isArray(b) || typeof b.t !== 'string' || typeof b.text !== 'string' || !text1(b.page) || !text1(b.hp)) return json(res, 400, { error: 'That could not be read.' }, ok);
     const age = stampAge(b.t, 'fb', key, addr);
-    if (!(await under('all', 'board', DAY_S, L.publicPerDay))) return json(res, 429, { error: 'Too many reports right now. Try again later.' }, { 'Retry-After': '3600' });
-    const found = await resolve('f', key);
-    // An origin that is not listed gets no permission to read the answer, and nothing is kept.
-    if (!found || !found.record.origins.includes(origin)) return json(res, 403, { error: 'This site is not on the list for this feedback button.' });
-    const { who, record: f, hash } = found; const ok = cors(origin);
     if (age < 0 || age > FORM_MAX_MS) return json(res, 400, { error: 'Close the form, open it again, then send.' }, ok);
     if (b.hp || age < FORM_MIN_MS) return json(res, 200, { ok: true }, ok); // filled in by a program: answered like the others, and not kept
     const text = scrubSecrets(clean(b.text, L.comment));
     if (!text) return json(res, 400, { error: 'Write a few words first.' }, ok);
-    if (!(await under('report', `${hash.slice(0, 24)}:${addr}`, WORDS_S, L.wordsPerAddress))) return json(res, 429, { error: 'That is a lot at once. Wait ten minutes, then send again.' }, { ...ok, 'Retry-After': String(WORDS_S) });
-    if (!(await under('reports', hash.slice(0, 24), DAY_S, L.reportsPerProjectDay)) || !(await under('visitor', sha(who).slice(0, 24), DAY_S, L.visitorPerPersonDay))) return json(res, 429, { error: 'Too many reports today. Try again tomorrow.' }, { ...ok, 'Retry-After': '3600' });
+    if (!(await under('report', `${link}:${addr}`, WORDS_S, L.wordsPerAddress))) return json(res, 429, { error: 'That is a lot at once. Wait ten minutes, then send again.' }, { ...ok, 'Retry-After': String(WORDS_S) });
+    if (!(await under('reports', link, DAY_S, L.reportsPerProjectDay)) || !(await under('visitor', sha(who).slice(0, 24), DAY_S, L.visitorPerPersonDay))) return json(res, 429, { error: 'Too many reports today. Try again tomorrow.' }, { ...ok, 'Retry-After': '3600' });
     // The page it was sent from, when it is a page of the listed site; never what follows a ? or #.
     const pageAt = scrubAddress(b.page); const at = pageAt && (() => { try { return new URL(pageAt).origin.toLowerCase() === origin; } catch { return false; } })() ? pageAt : '';
     const browser = browserName(req.headers['user-agent']);
-    // Reports that look alike are one row with a count (the same test as look-alike issue titles).
+    // Reports that look alike are one row with a count. What each of them said is kept under the row, so a report
+    // written to look like many others cannot make them disappear: the newest few, and the start of each.
     const h = HASH.inbox(who);
-    const have = (await store.all(h)).map(([, v]) => v).filter((i) => i.kind === 'feedback' && i.src === f.id);
+    const all = (await store.all(h)).map(([, v]) => v);
     const firstLine = (t) => t.split('\n')[0].slice(0, 200);
+    const have = all.filter((i) => i.kind === 'feedback' && i.src === f.id && bothWays(firstLine(text), firstLine(i.text)));
     const twin = lookAlikes([firstLine(text)], have.map((i, n) => ({ number: n, title: firstLine(i.text), state: 'open' })))[0];
     if (twin) {
       const i = have[twin.number];
-      Object.assign(i, { count: Math.min((i.count || 1) + 1, 99999), lastAt: now(), pages: uniq([...(i.pages || [i.page]), at].filter(Boolean)).slice(0, 5) });
+      const said = [i.text, ...(i.others || []).map((o) => o.text)];
+      const mine = text.slice(0, L.mergedText);
+      Object.assign(i, {
+        count: Math.min((i.count || 1) + 1, 99999), lastAt: now(), pages: uniq([...(i.pages || [i.page]), at].filter(Boolean)).slice(0, 5),
+        others: said.some((t) => t.slice(0, L.mergedText) === mine) ? i.others || [] : [{ text: mine, at: now() }, ...(i.others || [])].slice(0, L.merged),
+      });
       await store.set(h, i.id, i);
       if (!(await alive(who))) await forget(who).catch(() => {});
       return json(res, 200, { ok: true }, ok);
     }
     const item = { id: newId(), kind: 'feedback', src: f.id, srcName: f.name, repo: f.repo, issue: 0, about: '', text, name: '', page: at, pages: at ? [at] : [], browser, count: 1, at: now(), lastAt: now() };
-    if (!(await keep(who, item))) return json(res, 429, { error: 'Too many reports are waiting. Try again another day.' }, ok);
+    if (!(await keep(who, item, all))) return json(res, 429, { error: 'Too many reports are waiting. Try again another day.' }, ok);
     return json(res, 200, { ok: true }, ok);
   }
 
@@ -624,7 +732,7 @@ export function createShare({ store, counters, secret, alive = async () => true,
   async function handle(req, res, url, { hostOk, address, https = false }) {
     try {
       if (!hostOk) return page(res, 403, gonePage('This address is not one this board answers at.'));
-      const addr = sha(`pub:${address}`).slice(0, 24);
+      const addr = mac('addr', address).slice(0, 24); // made with the board's secret: an address cannot be worked back from it
       if (!knock(addr)) return busy(res);
       if (url.pathname === '/feedback.js') {
         // The one thing here another site may load: a fixed file with nothing of anyone in it.
@@ -638,8 +746,10 @@ export function createShare({ store, counters, secret, alive = async () => true,
     } catch (e) {
       // A store that cannot answer opens nothing: the request is refused.
       if (res.headersSent) return res.end();
-      if (url.pathname.startsWith('/fb/')) return json(res, e?.http === 413 ? 413 : 503, { error: e?.http === 413 ? e.message : 'Could not take that just now. Try again in a moment.' });
-      return page(res, e?.http === 413 ? 413 : 503, gonePage(e?.http === 413 ? 'That is too much to send at once.' : 'This page cannot be shown just now. Try again in a moment.'));
+      const http = e?.http === 413 || e?.http === 408 ? e.http : 503;
+      if (http !== 503) hangUp(req, res);
+      if (url.pathname.startsWith('/fb/')) return json(res, http, { error: http === 413 ? e.message : 'Could not take that just now. Try again in a moment.' });
+      return page(res, http, gonePage(http === 413 ? 'That is too much to send at once.' : http === 408 ? 'That took too long to arrive. Try again.' : 'This page cannot be shown just now. Try again in a moment.'));
     }
   }
 

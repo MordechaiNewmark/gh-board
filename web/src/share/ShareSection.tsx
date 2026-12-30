@@ -318,8 +318,8 @@ function LinkDialog({ page, staleDays, onClose, onChanged, onFresh, onDeleted, o
             </form>
             <form className={row} onSubmit={(e) => { e.preventDefault(); void set({ passcode: code }, "Passcode set.").then((ok) => { if (ok) setCode(""); }); }}>
               <label className="flex min-w-0 flex-1 basis-40 flex-col gap-1.5"><span className="font-medium">Passcode {page.passcode && <span className="font-normal text-muted-foreground">(set)</span>}</span>
-                <Input value={code} autoComplete="off" spellCheck={false} maxLength={64} placeholder={page.passcode ? "A new passcode" : "6 characters or more"} onChange={(e) => setCode(e.target.value)} />
-                <span className={hint}>Asked for before the page shows. After 5 wrong tries a visitor waits 15 minutes. Send it to your client apart from the link.</span>
+                <Input value={code} autoComplete="off" spellCheck={false} maxLength={64} placeholder={page.passcode ? "A new passcode" : "8 characters or more"} onChange={(e) => setCode(e.target.value)} />
+                <span className={hint}>Asked for before the page shows. After 5 wrong tries a visitor waits 15 minutes, and a page takes 300 tries a day at most. Whoever typed it stays in for 7 days. Send it to your client apart from the link.</span>
               </label>
               <span className="flex gap-1.5">
                 {page.passcode && <Button type="button" variant="ghost" disabled={busy} onClick={() => void set({ passcode: "" }, "Passcode removed.")}>Remove</Button>}

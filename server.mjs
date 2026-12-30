@@ -1860,7 +1860,7 @@ export async function handler(req, res) {
   if (req.method === 'GET' && APP_FILES.has(url.pathname) && await serveBuilt(url.pathname, res)) return;
   // Public, and the same for everyone: what the board keeps about a person who signs in.
   if (key === 'GET /auth/github/setup' && users.app.enabled) return repositoriesChosen(res, url.searchParams.get('setup_action')); // GitHub sends people here after they chose repositories
-  if (key === 'GET /privacy') return privacy(res, { app: users.app.enabled, oauthToo: users.oauth, hosted: !!HOSTED, github: users.methods.has('github'), others: users.methods.has('google') || users.methods.has('password'), computerDays: COMPUTER_S / 86400, contact: process.env.PRIVACY_CONTACT, idleHours: IDLE_S / 3600, maxDays: MAX_S / 86400, chats: MEMBER_CHATS, storageMb: LIMITS.storageMb, chatKb: CHAT_BYTES / 1000, sweepMinutes: Math.ceil(SWEEP_MS / 60000), signInMinutes: SIGNIN_WINDOW_S / 60, share: { ...share.limits, passHours: 12 } });
+  if (key === 'GET /privacy') return privacy(res, { app: users.app.enabled, oauthToo: users.oauth, hosted: !!HOSTED, github: users.methods.has('github'), others: users.methods.has('google') || users.methods.has('password'), computerDays: COMPUTER_S / 86400, contact: process.env.PRIVACY_CONTACT, idleHours: IDLE_S / 3600, maxDays: MAX_S / 86400, chats: MEMBER_CHATS, storageMb: LIMITS.storageMb, chatKb: CHAT_BYTES / 1000, sweepMinutes: Math.ceil(SWEEP_MS / 60000), signInMinutes: SIGNIN_WINDOW_S / 60, share: share.limits });
   void sweepGone();
   const who = { member: null, user: null, signedIn: false };
   if (KEY || isRemote(req, PORT)) {

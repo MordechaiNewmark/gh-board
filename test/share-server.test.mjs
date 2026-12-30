@@ -5,6 +5,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';
 import { readFileSync } from 'node:fs';
+import { randomBytes } from 'node:crypto';
 import { boot, sleep, HOST, TOK } from './open-harness.mjs';
 import { MEMBER_ROUTES } from '../users.mjs';
 
@@ -179,7 +180,7 @@ test('a passcode: asked before anything is shown, guesses are limited, and it op
   const good = await send(`${link}/unlock`, { form: { t, passcode: 'open sesame 42' }, ip: '10.60.0.2' });
   assert.equal(good.status, 303);
   const cookie = good.headers['set-cookie'][0];
-  assert.match(cookie, new RegExp(`^ghbc=[^;]+; HttpOnly; SameSite=Strict; Path=${link}; Max-Age=43200; Secure$`));
+  assert.match(cookie, new RegExp(`^ghbc=[^;]+; HttpOnly; SameSite=Strict; Path=${link}; Max-Age=604800; Secure$`));
   const pass = cookie.split(';')[0];
   assert.equal((await send(link, { cookie: pass })).status, 200);
   assert.equal((await send(link, { cookie: pass.replace(/.$/, 'x') })).status, 401);
@@ -189,9 +190,18 @@ test('a passcode: asked before anything is shown, guesses are limited, and it op
   await send('/api/share/page/set', { cookie: owner, body: { id: ownerPageId, passcode: 'another passcode' } });
   assert.equal((await send(ownerLink, { cookie: pass })).status, 401);
   await send('/api/share/page/set', { cookie: owner, body: { id: ownerPageId, passcode: '' } });
-  // The whole page stops taking guesses after thirty in a quarter of an hour, wherever they come from.
+  // Many guesses from many addresses never close the page: the client with the right passcode still gets in, and
+  // whoever is in stays in. What changes is that each address now has one try in a quarter of an hour, not five.
   await Promise.all(Array.from({ length: 30 }, (_, i) => send(`${link}/unlock`, { form: { t, passcode: 'x' }, ip: `10.61.0.${i + 1}` })));
-  assert.equal((await send(`${link}/unlock`, { form: { t, passcode: 'open sesame 42' }, ip: '10.61.9.9' })).status, 429);
+  assert.equal((await send(link, { cookie: pass })).status, 200, 'already in: stays in');
+  const client = await send(`${link}/unlock`, { form: { t, passcode: 'open sesame 42' }, ip: '10.61.9.9' });
+  assert.equal(client.status, 303, 'the right passcode from the client\'s own address opens the page under a flood of guesses');
+  assert.ok(client.headers['set-cookie']);
+  assert.equal((await send(`${link}/unlock`, { form: { t, passcode: 'x' }, ip: '10.61.9.8' })).status, 401, 'one try for a new address');
+  assert.equal((await send(`${link}/unlock`, { form: { t, passcode: 'open sesame 42' }, ip: '10.61.9.8' })).status, 429, 'and no second one');
+  assert.equal((await send(`${link}/unlock`, { form: { t, passcode: 'x' }, ip: '10.61.0.3' })).status, 401, 'one more for an address that guessed before');
+  assert.equal((await send(`${link}/unlock`, { form: { t, passcode: 'x' }, ip: '10.61.0.3' })).status, 429);
+  assert.equal((await set({ passcode: 'seven77' })).status, 400, 'eight characters at least');
   // A changed passcode ends what the old one opened.
   await set({ passcode: 'a newer passcode' });
   assert.equal((await send(link, { cookie: pass })).status, 401);
@@ -292,7 +302,7 @@ test('the feedback button: a script anyone may load, and reports only from the l
   const items = (await send('/api/share/inbox', { cookie: bob })).json.items.filter((i) => i.kind === 'feedback');
   assert.deepEqual(items.map((i) => [i.text, i.count]).sort(), [['Dark mode please, my token is [removed]', 1], ['The save button does nothing on the profile page', 2]]);
   const two = items.find((i) => i.count === 2);
-  assert.deepEqual(two.pages, ['https://myapp.example/users/[removed]/profile', 'https://myapp.example/settings'], 'no query string, and nothing that looks like a secret');
+  assert.deepEqual(two.pages, ['https://myapp.example/users/-removed-/profile', 'https://myapp.example/settings'], 'no query string, and nothing that looks like a secret');
   assert.deepEqual([two.browser, two.srcName, two.repo], ['Chrome 126 on Windows', 'My app', 'team/loop']);
   assert.equal(items.find((i) => i.count === 1).page, '', 'an address of another site is not kept');
   assert.doesNotMatch(JSON.stringify(items), /SECRET123|ghp_|Mozilla|10\.80/);
@@ -475,6 +485,46 @@ test('the store being down opens nothing', async () => {
 test('/privacy says what the new parts keep, for the person and for a visitor', async () => {
   const p = await send('/privacy');
   assert.equal(p.status, 200);
-  for (const text of ['People who are not signed in', 'At most 5 pages', 'At most 200 messages', 'a one-way code of the link (not the link)', 'No screenshot is taken', 'Your network address is not stored', 'Cookies: none from a feedback button', 'for 12 hours', 'their links stop working at once']) assert.ok(p.text.includes(text), text);
+  for (const text of ['People who are not signed in', 'At most 5 pages', 'At most 200 messages', 'a one-way code of the link (not the link)', 'No screenshot is taken', 'It cannot recognise everything', 'with a secret of the board', 'Your network address is not stored', 'Cookies: none from a feedback button', 'for 7 days', 'their links stop working at once']) assert.ok(p.text.includes(text), text);
   assert.doesNotMatch(p.text, /<script|undefined/);
+});
+
+test('made-up links and keys from many addresses cost the database nothing and close nobody\'s page', async () => {
+  const before = db.commands();
+  const seen = new Set();
+  for (let n = 0; n < 10; n++) {
+    const asked = [];
+    for (let i = 0; i < 40; i++) asked.push(send(`/c/${randomBytes(32).toString('base64url')}`, { ip: `10.230.${n}.${i + 1}` }));
+    for (let i = 0; i < 10; i++) asked.push(send(`/fb/${randomBytes(16).toString('base64url')}`, { ip: `10.231.${n}.${i + 1}`, origin: 'https://myapp.example', raw: '{"t":"x","text":"x"}', headers: { 'content-type': 'text/plain' } }));
+    for (const r of await Promise.all(asked)) seen.add(r.status);
+  }
+  assert.deepEqual([...seen].sort(), [403, 404]);
+  assert.equal(db.commands(), before, 'not one command');
+  assert.equal((await send(ownerLink)).status, 200, 'a real page answers as before');
+});
+
+test('a refresh that saves and then fails, while its person is being removed, leaves nothing of theirs', async () => {
+  const erin = (await signIn('erin')).session;
+  mock.seedIssues('open/thing', [{ number: 1, title: 'First public thing', labels: [{ name: 'show' }] }]);
+  const had = shareKeys();
+  const p = await send('/api/share/page/preview', { cookie: erin, body: { repo: 'open/thing', title: 'Erin page', mode: 'labels', labels: ['show'] } });
+  assert.equal(p.status, 200, p.text);
+  const path = (await send('/api/share/page/publish', { cookie: erin, body: { id: p.json.page.id } })).json.path;
+  assert.equal((await send(path)).status, 200);
+  const hers = shareKeys().filter((k) => !had.includes(k));
+  assert.equal(hers.length, 1);
+  const id = Number(hers[0].split(':').at(-1));
+  mock.revoke(TOK.erin); // GitHub refuses her at the refresh: the page is saved as stopped, then the request fails
+  db.slow(new RegExp(`"HSET","${hers[0]}"`), 1200);
+  try {
+    const pending = send('/api/share/page/refresh', { cookie: erin, body: { id: p.json.page.id } });
+    await sleep(300);
+    const gone = await send('/api/users/github/remove', { cookie: owner, body: { id } });
+    assert.equal(gone.status, 200, gone.text);
+    const r = await pending;
+    assert.notEqual(r.status, 200);
+    await sleep(200);
+    assert.deepEqual(shareKeys().filter((k) => !had.includes(k)), [], 'what the refresh wrote after the removal is gone');
+    assert.equal((await send(path)).status, 404);
+  } finally { db.slow(null); mock.restore(TOK.erin); }
 });

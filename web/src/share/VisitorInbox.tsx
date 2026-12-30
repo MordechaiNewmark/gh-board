@@ -78,6 +78,14 @@ function VisitorDialog({ item: i, readOnly, onClose, onGone }: { item: VisitorIt
           {i.text
             ? <p className="max-h-60 overflow-y-auto whitespace-pre-wrap rounded-lg bg-muted/70 px-3 py-2 text-[13.5px] leading-relaxed [overflow-wrap:anywhere]">{i.text}</p>
             : <p className="text-muted-foreground">They approved it without writing anything.</p>}
+          {!!i.others?.length && (
+            <details className="text-[12.5px]">
+              <summary className="cursor-pointer rounded text-muted-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring/40">What other reports in this group said ({i.others.length}{i.count - 1 > i.others.length ? ` of ${i.count - 1}, the newest` : ""})</summary>
+              <ul className="mt-2 flex max-h-48 flex-col gap-1.5 overflow-y-auto">
+                {i.others.map((o) => <li key={`${o.at}${o.text}`} className="whitespace-pre-wrap rounded-lg bg-muted/70 px-3 py-1.5 leading-relaxed [overflow-wrap:anywhere]">{o.text}<span className="block text-[11.5px] text-muted-foreground">{since(o.at)}</span></li>)}
+              </ul>
+            </details>
+          )}
           <dl className="grid grid-cols-[auto_1fr] gap-x-3 gap-y-1 text-[12.5px] text-muted-foreground">
             {i.name && <><dt>Name given</dt><dd className="text-foreground [overflow-wrap:anywhere]">{i.name}</dd></>}
             {i.issue > 0 && <><dt>About</dt><dd className="text-foreground [overflow-wrap:anywhere]">#{i.issue} {i.about}</dd></>}
