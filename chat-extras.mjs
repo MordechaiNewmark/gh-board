@@ -40,7 +40,7 @@ export const isSearchLimit = (message) => /GitHub (403|429)\b/.test(String(messa
  * because the server alone says where to look. At most 200 characters.
  */
 export function searchWords(text) {
-  return String(text ?? '').replace(/["\\]/g, ' ').split(/\s+/).filter((w) => w && !/^[-+]?[\w-]+:/.test(w) && !/^(AND|OR|NOT)$/.test(w)).join(' ').slice(0, 200).trim();
+  return String(text ?? '').replace(/["\\]/g, ' ').split(/\s+/).filter((w) => w && !/^[^\w]*[\w-]+:/.test(w) && !/^(AND|OR|NOT)$/.test(w)).join(' ').slice(0, 200).trim();
 }
 
 /** The query for one batch of repositories. */
@@ -150,7 +150,9 @@ export function vaultNotes(vault, user) {
       if (!t) { await vault.command(['HDEL', HASH, key]); return { text: '', at: 0 }; }
       if (Number(await vault.command(['HLEN', HASH])) >= MAX_REPOS && !((await vault.command(['HMGET', HASH, key])) || [])[0]) throw new Error(`Notes are kept for up to ${MAX_REPOS} repositories. Clear the notes of one you no longer use.`);
       const n = { repo: key, text: t, at: Date.now() };
-      await vault.command(['HSET', HASH, key, vault.seal(n, at(key))]);
+      const added = await vault.command(['HSET', HASH, key, vault.seal(n, at(key))]);
+      // Counted again after a new one: of many sent at once, those past the limit step back.
+      if (Number(added) === 1 && Number(await vault.command(['HLEN', HASH])) > MAX_REPOS) { await vault.command(['HDEL', HASH, key]); throw new Error(`Notes are kept for up to ${MAX_REPOS} repositories. Clear the notes of one you no longer use.`); }
       return { text: t, at: n.at };
     },
     /** Everything this person kept (they were removed). */

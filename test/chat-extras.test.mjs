@@ -241,3 +241,16 @@ test('a member who deletes their account takes their notes with them, and nobody
   assert.equal((await send('/api/notes?repo=shared/lib', { cookie: bob })).json.text, 'BOB-NOTE: releases go out on Fridays.');
   assert.equal((await send('/api/notes?repo=shared/lib', { cookie: owner })).json.text, 'OWNER-NOTE: mine.');
 });
+
+test('a qualifier behind a bracket or other mark is dropped from a search too', () => {
+  for (const w of ['(repo:alice/app', '((user:alice', '-(org:x', ',repo:a/b']) assert.equal(searchWords(`export ${w} button`), 'export button', w);
+});
+
+test('hosted notes: of many new ones sent at once at the limit, those past it step back', async () => {
+  const { vaultNotes } = await import('../chat-extras.mjs');
+  const row = new Map(); const tick = () => new Promise((r) => setTimeout(r, 1));
+  const vault = { configured: true, needDb() {}, seal: (v) => JSON.stringify(v), open: (v) => JSON.parse(v), command: async ([op, , k, v]) => { await tick(); if (op === 'HLEN') return row.size; if (op === 'HMGET') return [row.get(k) ?? null]; if (op === 'HSET') { const add = !row.has(k); row.set(k, v); return add ? 1 : 0; } if (op === 'HDEL') { row.delete(k); return 1; } return null; } };
+  const notes = vaultNotes(vault, 2);
+  const out = await Promise.allSettled(Array.from({ length: 230 }, (_, i) => notes.set(`acme/r${i}`, 'x')));
+  assert.ok(row.size <= 200, `${row.size} kept`); assert.ok(out.some((o) => o.status === 'rejected'));
+});

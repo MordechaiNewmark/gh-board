@@ -90,6 +90,7 @@ test('what was read for one person is never answered to another, and is asked ag
   assert.deepEqual(calls, ['bob', 'dave']);
   await inbox.gather('2', ['TEAM/Loop'], { snapshot: reader('bob', 'BOB-ONLY') });
   assert.deepEqual(calls, ['bob', 'dave'], 'within the minute bob is answered from his own copy');
+  t += 10_001;
   await inbox.gather('2', ['team/loop'], { snapshot: reader('bob', 'BOB-ONLY'), fresh: true });
   assert.equal(calls.length, 3, 'fresh asks again');
   t += 61_000;
@@ -140,4 +141,25 @@ test('saved on the hosted board: sealed, and bound to the person it was saved fo
 
 test('members may call the three inbox routes, on purpose', () => {
   for (const r of ['GET /api/inbox', 'POST /api/inbox/pin', 'POST /api/inbox/dismiss']) assert.ok(MEMBER_ROUTES.has(r), r);
+});
+
+test('a fresh answer is read once for many who ask at once, and not again within ten seconds, unless something changed', async () => {
+  let at = 1_000_000; let reads = 0; let open; const gate = new Promise((r) => { open = r; });
+  const inbox = createInbox({ now: () => at });
+  const snapshot = async () => { reads += 1; await gate; return { inbox: [], cards: [], epics: [], unqueued: [], columns: [], counts: {} }; };
+  const ask = (who = 'u') => inbox.gather(who, ['acme/app'], { snapshot, fresh: true });
+  const many = Array.from({ length: 20 }, () => ask()); open(); await Promise.all(many);
+  assert.equal(reads, 1, 'twenty at once share one read');
+  await ask(); assert.equal(reads, 1, 'again at once: the answer just read');
+  await ask('other'); assert.equal(reads, 2, 'another person never gets it');
+  inbox.forget('u', 'acme/app'); await ask(); assert.equal(reads, 3, 'after a change it is read again');
+  at += 10_001; await ask(); assert.equal(reads, 4, 'and after ten seconds');
+});
+
+test('a read still under way when its person is let go of is not kept', async () => {
+  let open; const gate = new Promise((r) => { open = r; }); let reads = 0;
+  const inbox = createInbox();
+  const snapshot = async () => { reads += 1; await gate; return { inbox: [], cards: [], epics: [], unqueued: [], columns: [], counts: {} }; };
+  const p = inbox.gather('u', ['acme/app'], { snapshot }); inbox.forget('u'); open(); await p;
+  await inbox.gather('u', ['acme/app'], { snapshot }); assert.equal(reads, 2);
 });

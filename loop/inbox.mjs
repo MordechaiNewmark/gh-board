@@ -8,6 +8,7 @@ import { suggest } from './suggest.mjs';
 export const MAX_REPOS = 10;      // repositories gathered in one list
 export const BATCH = 3;           // read this many at a time
 export const CACHE_MS = 60_000;   // one repository's answer is kept this long, per person
+export const FRESH_MS = 10_000;   // asking for a fresh answer again within this time gets the one just read
 export const MAX_PINS = 20;
 export const MAX_DISMISSED = 200;
 
@@ -68,22 +69,30 @@ const plain = (e) => {
 
 export function createInbox({ now = Date.now, cacheMs = CACHE_MS, batch = BATCH } = {}) {
   const cache = new Map(); // `${person}\n${repo}` -> { at, value }
+  const reading = new Map(); // the same key -> the read under way, shared by everyone of that person's requests that wants it
   const key = (person, repo) => `${person}\n${repo.toLowerCase()}`;
 
   /** One repository for one person: its inbox rows and suggestions, or why it could not be read. */
   async function one(person, repo, { snapshot, canRun, fresh }) {
     const k = key(person, repo);
     const hit = cache.get(k);
-    if (!fresh && hit && now() - hit.at < cacheMs) return hit.value;
-    let value;
-    try {
-      const snap = await snapshot(repo, { fresh });
-      value = { repo, ok: true, error: '', items: snap.inbox.map((i) => ({ ...i, repo })), suggestions: suggest({ ...snap, repo }, { canRun: !!canRun(repo) }) };
-    } catch (e) { value = { repo, ok: false, error: plain(e), items: [], suggestions: [] }; }
-    // A failure is kept only briefly, so "Try again" a little later really asks again.
-    cache.set(k, { at: value.ok ? now() : now() - cacheMs + 5000, value });
-    if (cache.size > 2000) cache.delete(cache.keys().next().value);
-    return value;
+    if (hit && now() - hit.at < cacheMs && (!fresh || now() - hit.read < FRESH_MS)) return hit.value;
+    if (reading.has(k)) return reading.get(k);
+    const read = (async () => {
+      let value;
+      try {
+        const snap = await snapshot(repo, { fresh });
+        value = { repo, ok: true, error: '', items: snap.inbox.map((i) => ({ ...i, repo })), suggestions: suggest({ ...snap, repo }, { canRun: !!canRun(repo) }) };
+      } catch (e) { value = { repo, ok: false, error: plain(e), items: [], suggestions: [] }; }
+      if (reading.get(k) !== read) return value; // let go of meanwhile (forget): answered, not kept
+      reading.delete(k);
+      // A failure is kept only briefly, so "Try again" a little later really asks again.
+      cache.set(k, { at: value.ok ? now() : now() - cacheMs + 5000, read: now(), value });
+      if (cache.size > 2000) cache.delete(cache.keys().next().value);
+      return value;
+    })();
+    reading.set(k, read);
+    return read;
   }
 
   /**
@@ -108,6 +117,6 @@ export function createInbox({ now = Date.now, cacheMs = CACHE_MS, batch = BATCH 
   }
 
   /** Let go of everything held for one person (they were removed), or of one repository of theirs (something changed there). */
-  const forget = (person, repo) => { for (const k of [...cache.keys()]) if (repo ? k === key(String(person), repo) : k.startsWith(`${person}\n`)) cache.delete(k); };
+  const forget = (person, repo) => { for (const map of [cache, reading]) for (const k of [...map.keys()]) if (repo ? k === key(String(person), repo) : k.startsWith(`${person}\n`)) map.delete(k); };
   return { gather, forget };
 }

@@ -76,3 +76,25 @@ test('a member who deletes their account leaves no inbox row behind', async () =
   assert.equal((await send('/api/account/delete', { cookie: bob, body: { confirm: 'bob' } })).status, 200);
   assert.deepEqual(keys('gh-board:inbox:'), []);
 });
+
+test('many dismissals at once: none is lost', async () => {
+  bob = (await signIn('bob')).session; // he deleted his account above
+  const ids = Array.from({ length: 30 }, (_, i) => `lint:team/loop:x${i}`);
+  const r = await Promise.all(ids.map((id) => send('/api/inbox/dismiss', { cookie: bob, body: { id } })));
+  assert.ok(r.every((x) => x.status === 200), r[0].text);
+  const pins = await Promise.all(['acme/a1', 'acme/a2', 'acme/a3'].map((repo) => send('/api/inbox/pin', { cookie: bob, body: { repo, pinned: true } })));
+  assert.ok(pins.every((x) => x.status === 200));
+  const now = (await send('/api/inbox?only=1&repo=team/loop', { cookie: bob })).json.pins;
+  for (const p of ['acme/a1', 'acme/a2', 'acme/a3']) assert.ok(now.includes(p), J(now));
+});
+
+test('a note and a pin still being written while the account is deleted leave nothing behind', async () => {
+  db.slow(/gh-board:(notes|inbox):/, 400);
+  const held = [send('/api/notes', { cookie: bob, body: { repo: 'team/loop', text: 'late note' } }), send('/api/inbox/pin', { cookie: bob, body: { repo: 'acme/late', pinned: true } })];
+  await new Promise((r) => setTimeout(r, 100));
+  const gone = await send('/api/account/delete', { cookie: bob, body: { confirm: 'bob' } });
+  assert.equal(gone.status, 200, gone.text);
+  const late = await Promise.all(held); db.slow(null);
+  assert.ok(late.every((r) => r.status === 401), J(late.map((r) => r.status)));
+  assert.deepEqual(keys().filter((k) => /^gh-board:(notes|inbox):u:2$/.test(k)), []);
+});

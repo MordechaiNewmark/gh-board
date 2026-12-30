@@ -493,6 +493,15 @@ function inboxPrefs() {
   if (m) return (m.inboxPrefs ||= filePrefs(join(m.dir, '.inbox.json')));
   return (ownerInboxPrefs ||= filePrefs(join(DATA_DIR, '.inbox.json')));
 }
+// One person's pins and dismissals are one saved entry: their changes run one after another, so none undoes another.
+const prefsQueue = new Map(); // person -> the last change
+function oneByOne(change) {
+  const who = chatOwner();
+  const mine = (prefsQueue.get(who) || Promise.resolve()).then(change);
+  const settled = mine.catch(() => {}).then(() => { if (prefsQueue.get(who) === settled) prefsQueue.delete(who); });
+  prefsQueue.set(who, settled);
+  return mine;
+}
 // A run is offered only where one can be started: by the owner, on their own computer, with nothing running there.
 const canRunLoop = (repo) => { if (currentMember() || READ_ONLY || HOSTED) return false; try { return runner.status(repo).status === 'idle'; } catch { return false; } };
 async function inboxFor(u) {
@@ -1251,8 +1260,8 @@ const routes = {
   'POST /api/loop/lint': async (u, b) => lintDrafts(Array.isArray(b.drafts) ? b.drafts : [], await loopApi.known(checkRepo(b.repo)).catch(() => ({}))),
   'GET /api/readiness': (u) => runner.readiness(checkRepo(q(u, 'repo'))),
   'GET /api/inbox': (u) => inboxFor(u),
-  'POST /api/inbox/pin': async (u, b) => { const store = inboxPrefs(); const next = pinRepo(await store.get(), checkRepo(b.repo), b.pinned !== false); await store.put(next); return { pins: next.pins }; },
-  'POST /api/inbox/dismiss': async (u, b) => { const store = inboxPrefs(); await store.put(dismissSuggestion(await store.get(), String(b.id || ''))); return { ok: true }; },
+  'POST /api/inbox/pin': (u, b) => oneByOne(async () => { const store = inboxPrefs(); const next = pinRepo(await store.get(), checkRepo(b.repo), b.pinned !== false); await store.put(next); return { pins: next.pins }; }),
+  'POST /api/inbox/dismiss': (u, b) => oneByOne(async () => { const store = inboxPrefs(); await store.put(dismissSuggestion(await store.get(), String(b.id || ''))); return { ok: true }; }),
   // Model policy panel: current per-role models from delivery.conf, the recommended preset and the exact diff. Read-only.
   'GET /api/models/policy': (u) => policyFor(checkRepo(q(u, 'repo'))),
   // Per-repo choice of preset, tier models and sensitive modules. Stored locally (.runner.json); changes nothing on GitHub.
@@ -1845,11 +1854,12 @@ async function serve(req, res, url, key) {
       if (member) checkMemberBody(key, body);
       if (HOSTED && /^POST \/api\/providers\/(save|add)$/.test(key)) checkHostedProvider(body);
       const out = await routes[key](url, body, req);
+      if (/^POST \/api\/(loop\/pr\/|issue\/|move$)/.test(key) && body?.repo) inbox.forget(chatOwner(), String(body.repo)); // changed just now: their inbox reads it again
       if (saves && !req.endSession) {
         await saveStored();
         // The same for anything else of theirs that was saved: a removal that came in between must not be undone by it.
         if (member && !(await stillHere(member))) { await forgetData(member.id); return json(res, 401, { error: 'You are no longer on this board.' }); }
-      } else if (member && !vault && req.method === 'POST' && !req.endSession && !(await stillHere(member))) { await forgetData(member.id); return json(res, 401, { error: 'You are no longer on this board.' }); }
+      } else if (member && req.method === 'POST' && !req.endSession && !(await stillHere(member))) { await forgetData(member.id); return json(res, 401, { error: 'You are no longer on this board.' }); }
       if (req.endSession) res.setHeader('Set-Cookie', sessionCookie('', !!HOSTED || req.headers['x-forwarded-proto'] === 'https'));
       return json(res, 200, out);
     }
