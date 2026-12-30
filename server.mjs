@@ -1260,6 +1260,9 @@ const routes = {
   'POST /api/loop/lint': async (u, b) => lintDrafts(Array.isArray(b.drafts) ? b.drafts : [], await loopApi.known(checkRepo(b.repo)).catch(() => ({}))),
   'GET /api/readiness': (u) => runner.readiness(checkRepo(q(u, 'repo'))),
   'GET /api/inbox': (u) => inboxFor(u),
+  // The walkthrough opens by itself once per person, whatever the browser. Kept in the same row as their pins.
+  'GET /api/tour': async () => ({ shown: (await inboxPrefs().get()).toured === true }),
+  'POST /api/tour': () => oneByOne(async () => { const store = inboxPrefs(); const prefs = await store.get(); if (!prefs.toured) await store.put({ ...prefs, toured: true }); return { shown: true }; }),
   'POST /api/inbox/pin': (u, b) => oneByOne(async () => { const store = inboxPrefs(); const next = pinRepo(await store.get(), checkRepo(b.repo), b.pinned !== false); await store.put(next); return { pins: next.pins }; }),
   'POST /api/inbox/dismiss': (u, b) => oneByOne(async () => { const store = inboxPrefs(); await store.put(dismissSuggestion(await store.get(), String(b.id || ''))); return { ok: true }; }),
   // Model policy panel: current per-role models from delivery.conf, the recommended preset and the exact diff. Read-only.

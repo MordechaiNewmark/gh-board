@@ -17,10 +17,11 @@ const okRepo = (r) => typeof r === 'string' && REPO.test(r) && !r.split('/').som
 const okId = (s) => typeof s === 'string' && /^[a-z-]{1,24}:[\w./-]{3,201}:[a-z0-9]{1,12}$/.test(s);
 const uniq = (list, key = (x) => x) => { const seen = new Set(); return list.filter((x) => { const k = key(x); if (seen.has(k)) return false; seen.add(k); return true; }); };
 
-/** What one person has pinned and dismissed, as stored: anything that is not a repository name or a suggestion id is dropped. */
+/** What one person has pinned and dismissed, and whether they were shown the walkthrough, as stored: anything that is not a repository name or a suggestion id is dropped. */
 export const cleanPrefs = (raw) => ({
   pins: uniq((Array.isArray(raw?.pins) ? raw.pins : []).filter(okRepo), (r) => r.toLowerCase()).slice(0, MAX_PINS),
   dismissed: uniq((Array.isArray(raw?.dismissed) ? raw.dismissed : []).filter(okId)).slice(-MAX_DISMISSED),
+  ...(raw?.toured === true ? { toured: true } : {}),
 });
 export const pinRepo = (prefs, repo, on) => {
   if (!okRepo(repo)) throw new Error('repo must be "owner/name"');

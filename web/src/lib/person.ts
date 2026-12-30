@@ -1,7 +1,7 @@
 /* What this browser remembers that is about a person rather than about the screen: the repository, the open chat,
    the chosen provider and models, which agents were seen. It goes when they sign out or delete their account, and when
-   someone else signs in on the same browser. The theme and the panels' widths and open state stay; the next person
-   is shown the walkthrough, as on a new browser. */
+   someone else signs in on the same browser. The theme and the panels' widths and open state stay; whether
+   the walkthrough was shown is kept by the server, with the person. */
 const WHO = "gh-board:person";
 const KEEP = new Set(["gh-board:nav-open", "gh-board:panel-open", "gh-board:nav-width", "gh-board:panel-width", "theme"]);
 

@@ -70,6 +70,17 @@ test('a stored row moved under another person opens as nothing; bad input is ref
   assert.equal((await send('/api/inbox/pin', { cookie: '', body: { repo: 'team/loop' } })).status, 401, 'nobody signed in, nothing saved');
 });
 
+test('the walkthrough is shown once to each person: it survives signing out and in again, and pinning', async () => {
+  const shown = async (cookie) => (await send('/api/tour', { cookie })).json.shown;
+  assert.deepEqual([await shown(bob), await shown(dave)], [false, false]);
+  assert.equal((await send('/api/tour', { cookie: bob, body: {} })).json.shown, true);
+  await send('/api/inbox/pin', { cookie: bob, body: { repo: 'team/loop' } });
+  await send('/api/session/logout', { cookie: bob, body: {} });
+  bob = (await signIn('bob')).session;
+  assert.deepEqual([await shown(bob), await shown(dave), await shown(owner)], [true, false, false], 'only bob has seen it');
+  assert.equal((await send('/api/tour', { cookie: '' })).status, 401);
+});
+
 test('a member who deletes their account leaves no inbox row behind', async () => {
   await send('/api/inbox/pin', { cookie: bob, body: { repo: 'team/loop' } });
   assert.deepEqual(keys('gh-board:inbox:'), ['gh-board:inbox:u:2']);

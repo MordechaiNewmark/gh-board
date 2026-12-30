@@ -1,8 +1,22 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
+import { api } from "@/lib/api";
 
 const KEY = "gh-board:tour-done";
-export const tourDone = () => { try { return localStorage.getItem(KEY) === "1"; } catch { return true; } };
+const tourDone = () => { try { return localStorage.getItem(KEY) === "1"; } catch { return false; } };
+const markDone = () => { try { localStorage.setItem(KEY, "1"); } catch { /* storage unavailable */ } };
+
+/** Whether to open the walkthrough by itself: only the first time this person signs in. The server remembers it with the
+    person, so signing out, another browser or a reload halfway does not bring it back. Unsure (no answer) means no. */
+export async function firstVisit(): Promise<boolean> {
+  try {
+    const here = tourDone();
+    const { shown } = await api<{ shown: boolean }>("/api/tour");
+    if (!shown) await api("/api/tour", {});
+    markDone();
+    return !shown && !here;
+  } catch { return false; }
+}
 
 /* Each step points at the real control (an element marked data-tour="…") and says what to do with it. A step whose control
    is not on screen (another layout, no repo chosen yet) is shown as a centered card instead. */
@@ -81,7 +95,6 @@ export function Tour({ open, hosted, member, onClose }: { open: boolean; hosted:
   const step = all[Math.min(at, all.length - 1)];
 
   const close = useCallback(() => {
-    try { localStorage.setItem(KEY, "1"); } catch { /* storage unavailable */ }
     setAt(0); setBox(null);
     onClose();
   }, [onClose]);

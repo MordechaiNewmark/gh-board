@@ -29,7 +29,7 @@ import { refreshWorkspace, useWorkspace, useWorkspacePolling } from "@/lib/works
 import { FolderSetup } from "./settings/FolderSection";
 import { ComputerDialog } from "./settings/ConnectorSection";
 import { AgentsBar } from "./loop/AgentsBar";
-import { Tour, tourDone } from "./Tour";
+import { Tour, firstVisit } from "./Tour";
 import { claimBrowser, forgetPerson } from "./lib/person";
 import { Thread } from "./chat/thread";
 import { ToolCard } from "./chat/ToolCard";
@@ -235,7 +235,9 @@ export default function App() {
     const t = window.setTimeout(() => void refreshWorkspace(), 700);
     return () => window.clearTimeout(t);
   }, [running, auth.connected, auth.hosted]);
-  const [tour, setTour] = useState(() => !tourDone());
+  const [tour, setTour] = useState(false);
+  const asked = useRef(false);
+  useEffect(() => { if (!booted || asked.current) return; asked.current = true; void firstVisit().then((yes) => { if (yes) setTour(true); }); }, [booted]);
   useEffect(() => { chatCtx.autoApprove = autoApprove; chatCtx.onDone = () => { void load(repo); void loop.reloadData(true); }; }, [repo, autoApprove, load, loop.reloadData]);
   useEffect(() => { chatNotices.onProblem = (text) => toast(text, "error"); }, [toast]);
 
