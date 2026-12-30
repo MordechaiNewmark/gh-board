@@ -25,6 +25,7 @@ import { createGoogle, isGoogleUser } from './google.mjs';
 import { isPasswordUser } from './passwords.mjs';
 import { isGithubId } from './github-users.mjs';
 import { DEFAULT_PRESET } from './loop/models.mjs';
+import { DAILY_MEMBER_ROUTES } from './daily.mjs';
 
 export const MEMBER_ROUTES = new Set([
   'GET /', 'GET /api/download', 'POST /api/approve', 'POST /api/chat',
@@ -41,6 +42,7 @@ export const MEMBER_ROUTES = new Set([
   'GET /api/conversations', 'GET /api/conversation', 'POST /api/conversation/rename', 'POST /api/conversation/delete',
   'GET /api/workspace', 'GET /api/computer', 'POST /api/computer/code', 'POST /api/computer/unpair', 'POST /api/computer/clone',
   'GET /api/tunnel', 'GET /api/login/claude', 'GET /api/runner', 'GET /api/runner/status', 'GET /api/runner/agents',
+  ...DAILY_MEMBER_ROUTES, // the morning brief and "What's new": each person's own
 ]);
 
 /** Throws on a request body a member may not send. */

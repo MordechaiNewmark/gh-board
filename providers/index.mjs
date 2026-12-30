@@ -39,6 +39,20 @@ export function providerRoutes() {
   };
 }
 
+/**
+ * One answer in plain text from a provider other than Claude: no tools, and nothing kept of the conversation.
+ * Throws with the provider's own words when it cannot answer.
+ */
+export async function completeOnce({ providerId, model, system, prompt, signal }) {
+  const provider = resolveProvider(providerId);
+  if (provider.kind === 'claude-agent-sdk') throw new Error('Claude runs on the Agent SDK path.');
+  const m = checkModel(model || provider.models[0] || '');
+  let text = '';
+  const out = await runAgentLoop({ provider, model: m, system, tools: [], messages: [{ role: 'user', text: prompt }], signal, send: (e) => { if (e.type === 'delta') text += e.text; }, gate: async () => ({ allow: false }) });
+  if (out.error) throw Object.assign(new Error(out.error), { http: 503 });
+  return text;
+}
+
 /* ----------------------------- system prompt ---------------------------- */
 
 const TOOL_RULES = `
