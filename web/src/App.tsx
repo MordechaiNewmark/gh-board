@@ -39,7 +39,7 @@ import { Notice } from "./loop/bits";
 import { RunPanel } from "./loop/RunPanel";
 import { Board, BoardSkeleton } from "./views/Board";
 import { Inbox } from "./views/Inbox";
-import { LoopBoard } from "./views/LoopBoard";
+import { LoopBoard, LoopBoardSkeleton } from "./views/LoopBoard";
 import { RepoReadiness } from "./views/RepoReadiness";
 import { Code } from "./views/Code";
 import { Hierarchy, HierarchySkeleton } from "./views/Hierarchy";
@@ -252,7 +252,8 @@ export default function App() {
   const goBoard = (v: BoardView = boardView) => { setDrawer(false); setFinding(false); setBoardView(v); setMode("board"); };
   // "Show on the board" under a receipt: beside the chat where there is room, otherwise the board itself.
   const showOnBoard = (name: string) => { if (name) setBoardRepo(name); setBoardView("board"); if (desktop) showPanel(true); else goBoard("board"); };
-  useEffect(() => { chatCtx.showBoard = showOnBoard; });
+  const openIssueOf = (name: string, number: number) => { if (name) setBoardRepo(name); setTarget({ number }); };
+  useEffect(() => { chatCtx.showBoard = showOnBoard; chatCtx.openIssue = openIssueOf; });
   useEffect(() => { chatCtx.chatShown = chat; if (chat) markSeen(); }, [chat]);
   /* From inside the board (a card's "review", a tab): stay beside the chat when the board is in the side panel. */
   const showView = (v: BoardView) => { setBoardView(v); if (!paneled) setMode("board"); };
@@ -333,19 +334,19 @@ export default function App() {
     if (view === "repo") return <RepoReadiness repo={repo} loop={loop} onAsk={askChat} onOpenSettings={() => setSettingsOpen(true)} onToast={toast} />;
     if (view === "inbox") {
       if (!loop.data) return loop.error ? <EmptyState icon={<CircleAlertIcon />} title="Could not load the inbox" action={<Button variant="outline" onClick={refresh}><RefreshCwIcon />Try again</Button>}>{loop.error}</EmptyState> : <HierarchySkeleton />;
-      return <Inbox repo={repo} data={loop.data} readOnly={auth.readOnly} selected={inboxSel} onSelect={setInboxSel} onOpenIssue={(n) => setTarget({ number: n })} onDone={(m) => { toast(m); refresh(); }} />;
+      return <Inbox repo={repo} data={loop.data} readOnly={auth.readOnly} selected={inboxSel} onSelect={setInboxSel} onOpenIssue={(n) => setTarget({ number: n })} onDone={(m) => { toast(m); refresh(); }} onSwitchRepo={setBoardRepo} onAsk={askChat} onOpenSetup={() => showView("repo")} loop={auth.member ? undefined : loop} onToast={toast} />;
     }
     if (view === "code") return <Code repo={repo} onNewIssue={(f) => setTarget({ number: null, title: `Change in ${f.path}`, body: `File: \`${f.path}\`\n${f.url}\n\n` })} onAsk={(f) => askChat(`Read ${f.path} and `)} />;
     if (loadError && loadedRepo !== repo) return (
       <EmptyState icon={<CircleAlertIcon />} title={`Could not load ${repo}`} action={<Button variant="outline" onClick={() => void load(repo)}><RefreshCwIcon />Try again</Button>}>{loadError}</EmptyState>
     );
     if (firstLoad) return view === "tree" ? <HierarchySkeleton /> : <BoardSkeleton columns={data.columns} />;
-    if (view === "tree") return <Hierarchy prefix={current.prefix} issues={shown} filtered={filtered} onOpen={(n) => setTarget({ number: n })} onAddSub={(p) => setTarget({ number: null, parent: p })} />;
+    if (view === "tree") return <Hierarchy prefix={current.prefix} issues={shown} filtered={filtered} onOpen={(n) => setTarget({ number: n })} onAddSub={(p) => setTarget({ number: null, parent: p })} repo={repo} />;
     if (loopMode) return (
       <div className="flex h-full min-h-0 flex-col">
         {!auth.member && <RunPanel repo={repo} loop={loop} onToast={toast} />}
-        {loop.error && !loop.data && <div className="px-3 md:px-5"><Notice kind="bad">Could not load the loop state: {loop.error}</Notice></div>}
-        <div className="min-h-0 flex-1">{loop.data ? <LoopBoard data={loop.data} filter={filter} onOpen={(n) => setTarget({ number: n })} onReview={review} onAsk={askChat} /> : !loop.error && <BoardSkeleton columns={["Blocked", "Ready", "Claimed", "In review", "Approved"]} />}</div>
+        {loop.error && !loop.data && <div className="px-3 md:px-5"><Notice kind="bad">Could not load the board: {loop.error}</Notice></div>}
+        <div className="min-h-0 flex-1">{loop.data ? <LoopBoard data={loop.data} filter={filter} onOpen={(n) => setTarget({ number: n })} onReview={review} onAsk={askChat} /> : !loop.error && <LoopBoardSkeleton repo={repo} />}</div>
       </div>
     );
     return <Board columns={current.columns} prefix={current.prefix} issues={shown} filtered={filtered} onOpen={(n) => setTarget({ number: n })} onMove={move} onNew={(column) => newIssue({ column })} />;
@@ -599,10 +600,11 @@ export default function App() {
       <SignInDialog request={signIn} auth={auth} onChange={setSignIn} onGitHub={() => { setSignIn(null); setAuthOpen(true); }} onAuthChanged={() => void refreshAuth()} />
       {target && (
         <IssueDialog
-          key={`${target.number ?? "new"}-${target.parent ?? ""}-${target.column ?? ""}`}
+          key={`${repo}-${target.number ?? "new"}-${target.parent ?? ""}-${target.column ?? ""}`}
           repo={repo} target={target} meta={meta} actor={actor} onActorChange={changeActor}
-          // The loop's card for this issue, for the dialog that reads it (the prop arrives with the board side).
-          {...({ card: target.number == null ? undefined : loop.data?.cards.find((c) => c.number === target.number) } as object)}
+          card={(target.number != null && loop.data?.repo === repo && loop.data.cards.find((c) => c.number === target.number)) || null}
+          onAsk={(t) => { setTarget(null); askChat(t); }}
+          onReview={(pr) => { setTarget(null); review(pr); }}
           onClose={() => setTarget(null)}
           onSaved={(message) => { setTarget(null); toast(message); void load(repo); void loop.reloadData(true); }}
           onNavigate={setTarget}

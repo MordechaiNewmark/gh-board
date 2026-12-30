@@ -69,6 +69,7 @@ export const chatCtx = {
   onDone: () => {},
   chatShown: true, // false while the board covers the chat: a reply that ends then is "finished, not seen"
   showBoard: (_repo: string) => {}, // "Show on the board" on a receipt
+  openIssue: (_repo: string, _number: number) => {}, // an issue in a receipt
 };
 /** The open chat is on screen again: it is no longer "finished, not seen". */
 export function markSeen() { const id = activeSlot().chatId; if (finished.snapshot().has(id)) { finished.drop(id); keepFinished(); } }

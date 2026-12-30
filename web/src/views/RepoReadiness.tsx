@@ -1,9 +1,11 @@
+import { RepoNotes } from "@/chat/RepoNotes";
 import { useEffect, useState } from "react";
 import { CheckIcon, ChevronRightIcon, CopyIcon, MessageSquarePlusIcon, RefreshCwIcon, WrenchIcon, XIcon } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
 import { api, errMsg, q } from "@/lib/api";
 import type { GapAction, Layer, LoopHandle, Readiness } from "@/lib/loop";
+import { useViewChanged } from "@/components/toasts";
 import { cn } from "@/lib/utils";
 import { Input } from "@/components/ui/input";
 import { ConfirmDialog, Notice, chip, tone } from "@/loop/bits";
@@ -30,12 +32,12 @@ const FILL = { ok: "bg-success/15 text-foreground", partial: "bg-amber-500/20 te
 const WORD = { ok: "in place", partial: "partly", missing: "missing" };
 /* Widest at the bottom: the layer agents can lean on most. */
 const WIDTH = { prose: "52%", verification: "68%", checks: "84%", design: "100%" } as const;
-const SHORT = { prose: "Prose rules", verification: "Verification", checks: "Lint, types, tests", design: "Codebase design" } as const;
+const SHORT = { prose: "Written rules", verification: "Verification", checks: "Lint, types, tests", design: "Codebase design" } as const;
 
 function Pyramid({ layers }: { layers: Layer[] }) {
   const top = [...layers].reverse();
   return (
-    <ol aria-label="Trust pyramid, weakest layer at the top" className="flex flex-col items-center gap-1.5">
+    <ol aria-label="What agents are held to, weakest at the top" className="flex flex-col items-center gap-1.5">
       {top.map((l) => (
         <li key={l.id} style={{ width: WIDTH[l.id] }} className={cn("flex min-w-[150px] items-center justify-between gap-2 rounded-md px-3 py-1.5 text-[12.5px]", FILL[l.status])} title={l.hint}>
           <span className="truncate">{SHORT[l.id]}</span><span className="shrink-0 text-[11.5px] text-muted-foreground">{WORD[l.status]}</span>
@@ -47,6 +49,7 @@ function Pyramid({ layers }: { layers: Layer[] }) {
 
 /* Per-repo readiness: what exists at each layer of the trust pyramid, an action for each gap, and the model policy. */
 export function RepoReadiness({ repo, loop, onAsk, onOpenSettings, onToast }: { repo: string; loop: LoopHandle; onAsk: (prompt: string) => void; onOpenSettings: () => void; onToast: (t: string, k?: "error" | "info") => void }) {
+  useViewChanged();
   const [r, setR] = useState<Readiness | null>(null);
   const [policy, setPolicy] = useState<Policy | null>(null);
   const [error, setError] = useState("");
@@ -82,8 +85,8 @@ export function RepoReadiness({ repo, loop, onAsk, onOpenSettings, onToast }: { 
     ["Plugin", pre.plugin.ok, pre.plugin.ok ? `delivery-loop ${pre.plugin.version} from ${pre.plugin.source}#${pre.plugin.ref}` : pre.plugin.problem],
     ["Claude Code", pre.claude.ok, pre.claude.ok ? `${pre.claude.auth}${pre.claude.billing === "api" ? " · API billing" : ""}` : pre.claude.error],
     ["GitHub token", !pre.token?.broad, pre.token ? `@${pre.account} · ${pre.token.label}${pre.token.broad ? ". It reaches every repo of that account; prefer a fine-grained token limited to this one." : ""}` : "no account"],
-    ["Gate", !!pre.gate?.ok, pre.gate?.ok ? pre.gate.cmd : pre.gate?.reason || "unknown"],
-    ["Workspace", pre.workspace, pre.workspace ? "cloned on this machine (.workspaces/)" : "not cloned yet; the first run clones it"],
+    ["Checks command", !!pre.gate?.ok, pre.gate?.ok ? pre.gate.cmd : pre.gate?.reason || "unknown"],
+    ["Workspace", pre.workspace, pre.workspace ? "cloned on this computer (.workspaces/)" : "not cloned yet; the first run clones it"],
   ] : [];
 
   return (
@@ -91,7 +94,7 @@ export function RepoReadiness({ repo, loop, onAsk, onOpenSettings, onToast }: { 
       <div className="mx-auto flex max-w-3xl flex-col gap-6 px-3 pb-6 pt-1 md:px-5">
         <section>
           <header className="flex min-h-7 items-center gap-2 text-[12px] text-muted-foreground">
-            <h2 className="font-medium">Trust pyramid</h2>
+            <h2 className="font-medium">Is this repo ready for agents?</h2>
             <span className="min-w-0 truncate">read from {r.from === "workspace" ? "the workspace" : "GitHub (default branch)"}</span>
             <Button variant="ghost" size="icon-sm" className="ml-auto" aria-label="Refresh readiness" title="Refresh" onClick={() => { void load(); void loop.refresh(); }}><RefreshCwIcon /></Button>
           </header>
@@ -129,6 +132,8 @@ export function RepoReadiness({ repo, loop, onAsk, onOpenSettings, onToast }: { 
             </div>
           </div>
         </section>
+
+        <RepoNotes repo={repo} />
 
         {policy && (() => {
           const tiers = tierDraft ?? policy.tiers;
@@ -259,7 +264,7 @@ export function RepoReadiness({ repo, loop, onAsk, onOpenSettings, onToast }: { 
             </button>
             {rules && (
               <div className="grid gap-3 pb-2 text-[12px] @2xl:grid-cols-2">
-                <p className="text-muted-foreground @2xl:col-span-2">Permission mode <span className="font-mono text-foreground">{pre.permissions.mode}</span>, prompts answered by <span className="font-mono text-foreground">{pre.permissions.prompts}</span>: file reads and edits are accepted inside the workspace only; anything not allowed below is refused. This is a seatbelt, not a sandbox: the gate runs the repository&apos;s own code.</p>
+                <p className="text-muted-foreground @2xl:col-span-2">Permission mode <span className="font-mono text-foreground">{pre.permissions.mode}</span>, prompts answered by <span className="font-mono text-foreground">{pre.permissions.prompts}</span>: file reads and edits are accepted inside the workspace only; anything not allowed below is refused. This is a seatbelt, not a sandbox: the checks command runs the repository&apos;s own code.</p>
                 <div><h3 className="mb-1 font-medium">Allowed</h3><ul className="font-mono text-[11px] leading-relaxed">{pre.permissions.allow.map((a) => <li key={a} className="[overflow-wrap:anywhere]">{a}</li>)}</ul></div>
                 <div><h3 className="mb-1 font-medium">Denied</h3><ul className="font-mono text-[11px] leading-relaxed">{pre.permissions.deny.map((a) => <li key={a} className="[overflow-wrap:anywhere]">{a}</li>)}</ul></div>
               </div>
@@ -275,7 +280,7 @@ export function RepoReadiness({ repo, loop, onAsk, onOpenSettings, onToast }: { 
       </ConfirmDialog>
 
       <ConfirmDialog open={setup} busy={busy} error={setupErr} onClose={() => { setSetup(false); setSetupErr(""); }} title={`Set up ${repo} for the delivery loop?`} confirmLabel="Run setup"
-        description="Runs /delivery-loop:init once. It creates the loop's labels on GitHub, scaffolds the config and a starter gate, and opens a pull request with them. Nothing is merged."
+        description="Runs /delivery-loop:init once. It creates the loop's labels on GitHub, adds the config and a starter checks command, and opens a pull request with them. Nothing is merged."
         onConfirm={async () => { setBusy(true); setSetupErr(""); try { await loop.act("setup", { confirm: true }); setSetup(false); onToast("Setup started. Watch it in the Run panel on the board."); } catch (e) { setSetupErr(errMsg(e)); } setBusy(false); }} />
     </div>
   );

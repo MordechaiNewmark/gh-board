@@ -3,6 +3,7 @@ import { ArrowLeftIcon, ChevronRightIcon, ExternalLinkIcon, FileCode2Icon, FileI
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
 import { EmptyState, Menu, MenuItem } from "@/components/issue-bits";
+import { useViewChanged } from "@/components/toasts";
 import { cn } from "@/lib/utils";
 import { api, errMsg, q, type RepoFile, type TreeEntry } from "@/lib/api";
 
@@ -10,6 +11,7 @@ type Dir = { open: boolean; items: TreeEntry[] };
 type Props = { repo: string; onNewIssue: (file: RepoFile) => void; onAsk: (file: RepoFile) => void };
 
 export function Code({ repo, onNewIssue, onAsk }: Props) {
+  useViewChanged();
   const [tree, setTree] = useState<Record<string, Dir>>({});
   const [file, setFile] = useState<RepoFile | null>(null);
   const [pending, setPending] = useState<string | null>(null);

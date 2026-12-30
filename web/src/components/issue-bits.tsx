@@ -1,6 +1,7 @@
+import { safeHref } from "./href";
 import { useState, type ComponentProps, type ReactNode } from "react";
 import { DropdownMenu } from "radix-ui";
-import { CircleCheckIcon, CircleDotIcon, EllipsisIcon, ListTreeIcon, MessageSquareIcon, MilestoneIcon } from "lucide-react";
+import { CheckIcon, CircleCheckIcon, CircleDotIcon, EllipsisIcon, ListTreeIcon, MessageSquareIcon, MilestoneIcon } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { hex, type Issue, type Label } from "@/lib/api";
 
@@ -133,4 +134,54 @@ export function GithubIcon({ className }: { className?: string }) {
       <path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27s1.36.09 2 .27c1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.01 8.01 0 0 0 16 8c0-4.42-3.58-8-8-8Z" />
     </svg>
   );
+}
+
+/* A description from GitHub, laid out to be read: headings, lists, checklists, code. It is somebody else's text, so it
+   is only ever placed as text; nothing in it becomes markup, a link or an image. */
+/* Links open on a click and nothing is fetched before it: an image in an issue is a link to it too. Only http(s) and mailto (safeHref). */
+const link = (key: number, label: string, url: string) => {
+  const href = /^(https?:|mailto:)/i.test(url) ? safeHref(url) : undefined;
+  return href ? <a key={key} href={href} target="_blank" rel="noopener noreferrer" className="underline underline-offset-2 hover:no-underline">{label || href}</a> : <span key={key}>{label || url}</span>;
+};
+const inline = (text: string) => text.split(/(`[^`\n]+`|\*\*[^*\n]+\*\*|!?\[[^\]\n]*\]\([^()\s]+\)|https?:\/\/[^\s<>()\[\]"'`]+)/g).map((p, i) => {
+  if (p.length > 2 && p.startsWith("`") && p.endsWith("`")) return <code key={i} className="rounded bg-muted px-1 py-px font-mono text-[12.5px]">{p.slice(1, -1)}</code>;
+  if (p.length > 4 && p.startsWith("**") && p.endsWith("**")) return <strong key={i} className="font-semibold">{p.slice(2, -2)}</strong>;
+  const md = i % 2 ? /^(!?)\[([^\]]*)\]\(([^()\s]+)\)$/.exec(p) : null;
+  if (md) return link(i, md[1] ? `Image: ${md[2] || "open"}` : md[2], md[3]);
+  if (i % 2 && /^https?:/.test(p)) { const tail = /[.,;:!?]+$/.exec(p)?.[0] ?? ""; const url = p.slice(0, p.length - tail.length); return <span key={i}>{link(0, url, url)}{tail}</span>; }
+  return <span key={i}>{p}</span>;
+});
+export function Prose({ text, className }: { text: string; className?: string }) {
+  const out: ReactNode[] = [];
+  const lines = text.replace(/\r/g, "").split("\n");
+  let list: ReactNode[] = []; let para: string[] = [];
+  const flush = () => {
+    if (para.length) { out.push(<p key={out.length} className="whitespace-pre-wrap">{inline(para.join("\n"))}</p>); para = []; }
+    if (list.length) { out.push(<ul key={out.length} className="flex flex-col gap-1">{list}</ul>); list = []; }
+  };
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i];
+    if (/^\s*```/.test(line)) {
+      flush(); const code: string[] = [];
+      for (i++; i < lines.length && !/^\s*```/.test(lines[i]); i++) code.push(lines[i]);
+      out.push(<pre key={out.length} className="scroll-thin overflow-x-auto rounded-lg bg-muted/70 px-3 py-2 font-mono text-[12.5px] leading-relaxed">{code.join("\n")}</pre>);
+      continue;
+    }
+    const h = /^(#{1,6})\s+(.*)$/.exec(line);
+    const li = /^\s*(?:[-*+]|\d+[.)])\s+(?:\[( |x|X)\]\s+)?(.*)$/.exec(line);
+    if (h) { flush(); out.push(<h4 key={out.length} className={cn("font-semibold", h[1].length <= 2 ? "text-[14.5px]" : "text-[13.5px]")}>{inline(h[2])}</h4>); }
+    else if (li) {
+      if (para.length) flush();
+      const box = li[1] !== undefined;
+      list.push(
+        <li key={list.length} className="flex gap-2">
+          {box ? <span aria-hidden className={cn("mt-[3px] flex size-3.5 shrink-0 items-center justify-center rounded-[4px] border", li[1] !== " " && "border-transparent bg-muted-foreground/70 text-background")}>{li[1] !== " " && <CheckIcon className="size-3" strokeWidth={3} />}</span>
+            : <span aria-hidden className="mt-[9px] size-1 shrink-0 rounded-full bg-muted-foreground/70" />}
+          <span className="min-w-0">{box && <span className="sr-only">{li[1] === " " ? "Not done: " : "Done: "}</span>}{inline(li[2])}</span>
+        </li>);
+    } else if (!line.trim()) flush();
+    else { if (list.length) flush(); para.push(line); }
+  }
+  flush();
+  return <div className={cn("flex flex-col gap-2.5 text-[13.5px] leading-relaxed [overflow-wrap:anywhere]", className)}>{out}</div>;
 }

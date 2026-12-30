@@ -36,7 +36,7 @@ export const MEMBER_ROUTES = new Set([
   'POST /api/move', 'POST /api/issue/create', 'POST /api/issue/update', 'POST /api/issue/parent', 'POST /api/issue/comment', 'POST /api/label/create',
   'GET /api/providers', 'POST /api/providers/save', 'POST /api/providers/remove', 'POST /api/providers/test',
   'GET /api/loop', 'GET /api/loop/pr', 'POST /api/loop/pr/merge', 'POST /api/loop/pr/request-changes', 'POST /api/loop/pr/close', 'POST /api/loop/lint',
-  'GET /api/readiness', 'GET /api/models/policy',
+  'GET /api/readiness', 'GET /api/models/policy', 'GET /api/inbox', 'POST /api/inbox/pin', 'POST /api/inbox/dismiss',
   'POST /api/issues/similar', 'GET /api/notes', 'POST /api/notes',
   'GET /api/conversations', 'GET /api/conversation', 'POST /api/conversation/rename', 'POST /api/conversation/delete',
   'GET /api/workspace', 'GET /api/computer', 'POST /api/computer/code', 'POST /api/computer/unpair', 'POST /api/computer/clone',

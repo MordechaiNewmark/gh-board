@@ -247,8 +247,10 @@ function Receipt({ toolName, args, made }: { toolName: string; args?: Args; made
       <ul aria-label="Created issues" className="ml-[7px] mt-1.5 flex flex-col border-l pl-[15px]">
         {made.map((i) => (
           <li key={i.number} className="flex items-baseline gap-2 py-[3px] text-[13.5px]" style={{ paddingLeft: Math.min(i.depth, 4) * 16 }}>
-            <span className="shrink-0 tabular-nums text-muted-foreground">#{i.number}</span>
-            <span className="min-w-0 flex-1 truncate" title={i.title}>{i.title || "(untitled)"}</span>
+            <button type="button" onClick={() => chatCtx.openIssue(repo, i.number)} className="flex min-w-0 flex-1 items-baseline gap-2 rounded text-left underline-offset-2 outline-none hover:underline focus-visible:ring-2 focus-visible:ring-ring/60 pointer-coarse:min-h-11 pointer-coarse:items-center">
+              <span className="shrink-0 tabular-nums text-muted-foreground">#{i.number}</span>
+              <span className="min-w-0 truncate" title={i.title}>{i.title || "(untitled)"}</span>
+            </button>
             {i.ready === true && <span className="shrink-0 text-xs text-success">loop-ready</span>}
             {i.ready === false && <span className="shrink-0 text-xs text-destructive">not loop-ready{i.gaps ? ` · ${i.gaps} gap${i.gaps === 1 ? "" : "s"}` : ""}</span>}
           </li>

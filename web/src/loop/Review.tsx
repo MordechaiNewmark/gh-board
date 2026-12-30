@@ -8,14 +8,28 @@ import { api, errMsg, q } from "@/lib/api";
 import { ago, type Media, type IssueRuns, type Review as ReviewModel } from "@/lib/loop";
 import { cn } from "@/lib/utils";
 import { Menu, MenuItem } from "@/components/issue-bits";
+import { StateRing, type RingState } from "@/components/state-ring";
+import { ErrorText } from "@/components/toasts";
+import { toneText, type Tone } from "./plain";
 import { CiChip, ConfirmDialog, Fact, Notice, StatusMark, chip, tone } from "./bits";
 
 /* Only GitHub-hosted media is loaded inline; anything else in a PR comment is shown as a link the user can choose to open. */
 const INLINE_HOST = /^https:\/\/(github\.com\/user-attachments\/|github\.com\/[^/]+\/[^/]+\/assets\/|[\w.-]+\.githubusercontent\.com\/)/i;
-const VERDICT = {
-  approved: { text: "Approved by the reviewer", cls: tone.good }, "changes-requested": { text: "Changes requested", cls: tone.warn },
-  "needs-human": { text: "Escalated to you", cls: tone.bad }, reviewed: { text: "Reviewed", cls: tone.neutral }, unreviewed: { text: "Not reviewed yet", cls: tone.neutral },
-} as const;
+const REVIEWED = { approved: "The reviewer approved it", "changes-requested": "The reviewer asked for changes", "needs-human": "The agents stopped and asked for you", reviewed: "A review was posted, without a verdict", unreviewed: "No review has been posted yet" } as const;
+
+/** The answer first: can this be merged, and if not, why. It says only what the evidence below says, never more. */
+function answer(r: ReviewModel): { ring: RingState; tone: Tone; title: string; line: string; reasons: string[]; ready: boolean } {
+  const pass = r.criteria.filter((c) => c.status === "pass" || c.status === "carried").length;
+  const of = r.criteria.length;
+  const tasks = of ? `${pass} of ${of} check${of === 1 ? "" : "s"} from the task passed` : "";
+  if (r.pr.state !== "open") return { ring: "done", tone: "", title: r.pr.merged ? "Merged" : "Closed without merging", line: "Nothing left to decide here.", reasons: [], ready: false };
+  const stuck = r.verdict.state === "needs-human";
+  const reasons = [...r.merge.blockers, ...r.merge.cautions.filter((c) => !(stuck && /asked for you/.test(c))), ...(of && pass < of && !r.merge.cautions.some((c) => /from the task/.test(c)) ? [`${cap(tasks)}.`] : []), ...(r.verdict.stale ? ["The review was made on an earlier version of the branch."] : [])];
+  if (r.merge.blockers.length || stuck) return { ring: "needs", tone: "bad", title: stuck ? "Needs your decision" : "Not ready to merge", line: stuck ? `${REVIEWED["needs-human"]}${r.patches.iteration ? ` after ${r.patches.iteration} ${r.patches.iteration === 1 ? "try" : "tries"}` : ""}. Send it back with a note, close it, or merge it yourself.` : "Sending it back with a note is the usual next step.", reasons, ready: false };
+  if (reasons.length) return { ring: "asks", tone: "warn", title: "Look before merging", line: `${REVIEWED[r.verdict.state]}, but not everything is confirmed.`, reasons, ready: false };
+  return { ring: "ready", tone: "good", title: "Looks ready to merge", line: `${REVIEWED.approved}${tasks ? `, ${tasks}` : ""} and the automatic checks on GitHub passed.`, reasons: [], ready: true };
+}
+const cap = (t: string) => t.charAt(0).toUpperCase() + t.slice(1);
 
 /* Inline `code` in criteria and evidence lines. */
 function Code({ text }: { text: string }) {
@@ -77,7 +91,7 @@ export function Review({ repo, number, readOnly, onBack, onDone, onOpenIssue }: 
   }, [repo, number, r?.pr.head.sha, r?.issue?.number, readOnly]); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => { setR(null); setAction(null); setText(""); setReset(false); setNotes([]); void load(); }, [load]);
 
-  if (error) return <div className="p-6"><Notice kind="bad" action={<Button size="sm" variant="outline" onClick={() => void load()}>Try again</Button>}>Could not load PR #{number}: {error}</Notice></div>;
+  if (error) return <div className="p-6"><Notice kind="bad" action={<Button size="sm" variant="outline" onClick={() => void load()}>Try again</Button>}>Could not load pull request #{number}. <ErrorText error={error} /></Notice></div>;
   if (!r) return <div className="flex flex-col gap-3 p-4 md:p-5" aria-busy="true"><Skeleton className="h-6 w-2/3" /><Skeleton className="h-4 w-1/3" /><Skeleton className="mt-3 h-40 w-full rounded-xl" /><Skeleton className="h-24 w-full rounded-xl" /></div>;
 
   const close = () => { setAction(null); setActErr(""); };
@@ -86,7 +100,7 @@ export function Review({ repo, number, readOnly, onBack, onDone, onOpenIssue }: 
     try { await api(`/api/loop/pr/${path}`, { repo, number, confirm: true, ...body }); close(); onDone(done); void load(); } catch (e) { setActErr(errMsg(e)); }
     setBusy(false);
   };
-  const v = VERDICT[r.verdict.state];
+  const a = answer(r);
   const pass = r.criteria.filter((c) => c.status === "pass" || c.status === "carried").length;
   const fail = r.criteria.filter((c) => c.status === "fail").length;
   const escalated = r.verdict.state === "needs-human" || r.patches.iteration >= r.patches.of;
@@ -98,13 +112,7 @@ export function Review({ repo, number, readOnly, onBack, onDone, onOpenIssue }: 
         <div className="mx-auto flex max-w-3xl flex-col gap-4 px-3 pb-5 pt-1 md:px-5">
           <header>
             {onBack && <button type="button" onClick={onBack} className="mb-2 flex min-h-7 items-center gap-1 rounded-md text-[13px] text-muted-foreground hover:text-foreground @[720px]:hidden pointer-coarse:min-h-11"><ArrowLeftIcon className="size-3.5" />Inbox</button>}
-            <div className="flex flex-wrap items-center gap-2">
-              <span className={cn(chip, v.cls)}>{v.text}</span>
-              <CiChip ci={r.gate.ci} />
-              {r.patches.iteration > 0 && <span className={cn(chip, r.patches.iteration >= r.patches.of ? tone.bad : tone.warn)}><RepeatIcon aria-hidden className="size-3" />patch {r.patches.iteration}/{r.patches.of}</span>}
-              {!open && <span className={cn(chip, tone.neutral)}>{r.pr.merged ? "merged" : "closed"}</span>}
-            </div>
-            <h2 className="mt-1.5 text-[17px] font-semibold leading-snug tracking-[-0.01em] [overflow-wrap:anywhere]">{r.pr.title}</h2>
+            <h2 className="text-[17px] font-semibold leading-snug tracking-[-0.01em] [overflow-wrap:anywhere]">{r.pr.title}</h2>
             <p className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-1 text-[12.5px] text-muted-foreground">
               <a href={r.pr.url} target="_blank" rel="noreferrer noopener" className="inline-flex items-center gap-1 font-medium text-foreground/80 hover:underline"><GitPullRequestIcon aria-hidden className="size-3.5" />PR #{r.pr.number}<ExternalLinkIcon aria-hidden className="size-3" /></a>
               {r.issue && <>delivers <button type="button" onClick={() => onOpenIssue(r.issue!.number)} className="font-medium text-foreground/80 hover:underline">#{r.issue.number} {r.issue.title}</button></>}
@@ -113,12 +121,26 @@ export function Review({ repo, number, readOnly, onBack, onDone, onOpenIssue }: 
             </p>
           </header>
 
+          <section aria-label="Can this be merged" className="rounded-xl bg-muted/60 px-3.5 py-3">
+            <p className="flex items-center gap-2 text-[15px] font-semibold"><StateRing state={a.ring} className="size-4" /><span className={a.tone ? toneText[a.tone] : undefined}>{a.title}</span></p>
+            <p className="mt-1 text-[13px] text-muted-foreground [overflow-wrap:anywhere]">{a.line}</p>
+            {a.reasons.length > 0 && (
+              <ul className="mt-2 flex flex-col gap-1 text-[13px]">
+                {a.reasons.map((x) => <li key={x} className="flex gap-2"><span aria-hidden className={cn("mt-[7px] size-1.5 shrink-0 rounded-full", r.merge.blockers.includes(x) ? "bg-destructive" : "bg-amber-500")} /><span className="min-w-0 [overflow-wrap:anywhere]">{x}</span></li>)}
+              </ul>
+            )}
+            <p className="mt-2 flex flex-wrap items-center gap-x-2 text-[12.5px] text-muted-foreground">
+              {r.gate.ci !== "failure" && <CiChip ci={r.gate.ci} />}
+              {r.patches.iteration > 0 && <span className="inline-flex items-center gap-1"><RepeatIcon aria-hidden className="size-3" />try {r.patches.iteration} of {r.patches.of}</span>}
+            </p>
+          </section>
+
           {(r.plan || runs) && (
             <Section icon={<ClipboardListIcon aria-hidden />} title="Plan, agent runs and cost"
               aside={runs ? <>{runs.runs.length} session{runs.runs.length === 1 ? "" : "s"} · <span className="tabular-nums">${runs.costUsd.toFixed(2)}</span></> : null}>
               <div className="flex flex-col gap-3 py-2.5 text-[13px]">
                 {r.plan && (
-                  <details open={r.plan.length < 700}>
+                  <details>
                     <summary className="cursor-pointer text-[12.5px] font-medium text-muted-foreground hover:text-foreground">The plan: task #{r.issue?.number}</summary>
                     <pre className="scroll-thin mt-2 max-h-72 overflow-auto whitespace-pre-wrap break-words rounded-lg bg-muted/70 px-3 py-2 font-sans text-[12.5px] leading-relaxed">{r.plan}</pre>
                   </details>
@@ -142,10 +164,10 @@ export function Review({ repo, number, readOnly, onBack, onDone, onOpenIssue }: 
             </Section>
           )}
 
-          <Section icon={<ShieldCheckIcon aria-hidden />} title="Acceptance criteria"
-            aside={r.criteria.length ? <><span className={cn(fail ? "text-destructive" : pass === r.criteria.length ? "text-success" : "")}>{pass}/{r.criteria.length} passed{fail > 0 && ` · ${fail} failed`}</span>{r.verdict.by && <span>· run by @{r.verdict.by} {ago(r.verdict.at)} ago</span>}</> : null}>
+          <Section icon={<ShieldCheckIcon aria-hidden />} title="Checks from the task"
+            aside={r.criteria.length ? <><span className={cn(fail ? "text-destructive" : pass === r.criteria.length ? "text-success" : "")}>{pass} of {r.criteria.length} passed{fail > 0 && ` · ${fail} failed`}</span>{r.verdict.by && <span>· run by @{r.verdict.by} {ago(r.verdict.at)} ago</span>}</> : null}>
             {r.criteria.length === 0 ? (
-              <p className="py-2.5 text-[13px] text-muted-foreground">{r.issue ? "The linked task has no acceptance-criteria checklist, so there is nothing to check this PR against." : "This PR does not say which task it closes (no \"Closes #N\"), so there are no criteria to check."}</p>
+              <p className="py-2.5 text-[13px] text-muted-foreground">{r.issue ? "The task has no checklist of checks, so there is nothing to hold this pull request against." : "This PR does not say which task it closes (no \"Closes #N\"), so there are no criteria to check."}</p>
             ) : (
               <ul className="divide-y">
                 {r.criteria.map((c, i) => (
@@ -165,14 +187,14 @@ export function Review({ repo, number, readOnly, onBack, onDone, onOpenIssue }: 
             {r.verdict.stale && <p className="border-t py-2 text-[12px] text-amber-800 dark:text-amber-300">The latest review was made on an earlier commit ({r.verdict.commit.slice(0, 7)}); the branch has moved to {r.pr.head.sha.slice(0, 7)} since.</p>}
           </Section>
 
-          <Section icon={<CircleAlertIcon aria-hidden />} title="Gate and CI" aside={<span className="font-mono">{r.pr.head.sha.slice(0, 7)}</span>}>
+          <Section icon={<CircleAlertIcon aria-hidden />} title="Checks that ran" aside={<span className="font-mono">{r.pr.head.sha.slice(0, 7)}</span>}>
             <div className="flex flex-col gap-2 py-2.5 text-[13px]">
               <div className="flex gap-3">
                 <StatusMark status={r.gate.review?.status ?? "unknown"} className="mt-0.5" />
-                <p className="min-w-0 [overflow-wrap:anywhere]"><span className="font-medium">Gate, run by the reviewer in a clean checkout. </span><span className="text-muted-foreground">{r.gate.review ? <Code text={r.gate.review.text} /> : "Not reported in the review."}</span></p>
+                <p className="min-w-0 [overflow-wrap:anywhere]"><span className="font-medium">The checks command, run by the reviewer on a clean copy. </span><span className="text-muted-foreground">{r.gate.review ? <Code text={r.gate.review.text} /> : "Not reported in the review."}</span></p>
               </div>
               <div className="flex flex-wrap items-center gap-1.5 pl-8">
-                {r.gate.runs.length === 0 && <span className="text-[12.5px] text-muted-foreground">No CI checks reported for this commit.</span>}
+                {r.gate.runs.length === 0 && <span className="text-[12.5px] text-muted-foreground">No automatic checks reported on GitHub for this commit.</span>}
                 {r.gate.runs.map((c) => {
                   const bad = c.conclusion && !["success", "skipped", "neutral"].includes(c.conclusion);
                   return <a key={c.name} href={c.url || undefined} target="_blank" rel="noreferrer noopener" className={cn(chip, c.status !== "completed" ? tone.info : bad ? tone.bad : tone.good, "hover:underline")}>{c.name} · {c.status !== "completed" ? "running" : c.conclusion}</a>;
@@ -187,7 +209,7 @@ export function Review({ repo, number, readOnly, onBack, onDone, onOpenIssue }: 
             </Section>
           )}
 
-          <Section icon={<MessageSquareWarningIcon aria-hidden />} title="Findings and patch history" aside={r.patches.rounds.length > 0 ? `${r.patches.rounds.length} round${r.patches.rounds.length === 1 ? "" : "s"}` : null}>
+          <Section icon={<MessageSquareWarningIcon aria-hidden />} title="What the reviewer found, and each try" aside={r.patches.rounds.length > 0 ? `${r.patches.rounds.length} round${r.patches.rounds.length === 1 ? "" : "s"}` : null}>
             <div className="flex flex-col gap-3 py-2.5 text-[13px]">
               {r.findings.length > 0 ? (
                 <ul className="flex flex-col gap-1.5">{r.findings.map((f, i) => <li key={i} className="flex gap-2"><span aria-hidden className="mt-[7px] size-1.5 shrink-0 rounded-full bg-orange-500" /><span className="min-w-0 [overflow-wrap:anywhere]"><Code text={f} /></span></li>)}</ul>
@@ -197,7 +219,7 @@ export function Review({ repo, number, readOnly, onBack, onDone, onOpenIssue }: 
                   {r.patches.rounds.map((p, i) => (
                     <li key={i} className="flex gap-2 text-[12.5px]">
                       <span className={cn(chip, p.n >= p.of ? tone.bad : tone.warn, "self-start")}>{p.n}/{p.of}</span>
-                      <span className="min-w-0 text-muted-foreground [overflow-wrap:anywhere]"><span className="text-foreground">{p.rebase ? "Rebase" : p.reset ? "Budget reset" : "Patch"}</span> {ago(p.at)} ago{p.note && <> · {p.note}</>}</span>
+                      <span className="min-w-0 text-muted-foreground [overflow-wrap:anywhere]"><span className="text-foreground">{p.rebase ? "Brought up to date" : p.reset ? "Tries started again" : "Fix"}</span> {ago(p.at)} ago{p.note && <> · {p.note}</>}</span>
                     </li>
                   ))}
                 </ol>
@@ -243,11 +265,15 @@ export function Review({ repo, number, readOnly, onBack, onDone, onOpenIssue }: 
       <footer className="@container shrink-0 border-t px-3 py-2 md:px-5">
         <div className="flex flex-wrap items-center justify-end gap-2">
         <span className="mr-auto basis-full text-[12px] text-muted-foreground @md:basis-auto">{readOnly ? "Read-only mode: actions are disabled." : <>Acting as <span className="font-medium text-foreground/80">@{r.as}</span></>}</span>
-        <Menu label="More pull request actions" side="top" disabled={!open || readOnly}>
-          <MenuItem danger onSelect={() => setAction("close")}><XCircleIcon />Close without merging</MenuItem>
-        </Menu>
-        <Button variant="outline" disabled={!open || readOnly} onClick={() => { setReset(escalated); setAction("changes"); }}>Request changes</Button>
-        <Button disabled={!open || readOnly} onClick={() => setAction("merge")}><GitMergeIcon />Approve &amp; merge</Button>
+        {/* The button that stands out is the one the evidence supports. Merging against it stays possible, one step further away, with every warning in its confirmation. */}
+        {!a.ready && (
+          <Menu label="More pull request actions" side="top" disabled={!open || readOnly}>
+            <MenuItem onSelect={() => setAction("merge")}><GitMergeIcon />Merge anyway</MenuItem>
+          </Menu>
+        )}
+        <Button variant="ghost" disabled={!open || readOnly} onClick={() => setAction("close")}><XCircleIcon />Close it</Button>
+        <Button variant={a.ready ? "outline" : "default"} disabled={!open || readOnly} onClick={() => { setReset(escalated); setAction("changes"); }}>Send back with a note</Button>
+        {a.ready && <Button disabled={!open || readOnly} onClick={() => setAction("merge")}><GitMergeIcon />Merge</Button>}
         </div>
       </footer>
 
@@ -258,8 +284,8 @@ export function Review({ repo, number, readOnly, onBack, onDone, onOpenIssue }: 
           <Fact label="Into"><span className="font-mono">{r.pr.base}</span> of {repo}, as @{r.as}</Fact>
           <Fact label="Commit"><span className="font-mono">{r.merge.sha.slice(0, 10)}</span> · squash</Fact>
           <Fact label="Change">{r.pr.changed_files} files, +{r.pr.additions} −{r.pr.deletions}</Fact>
-          <Fact label="Criteria">{r.criteria.length ? `${pass}/${r.criteria.length} passed${fail ? `, ${fail} failed` : ""}` : "none"}</Fact>
-          <Fact label="CI">{r.gate.ci === "none" ? "no checks" : r.gate.ci}</Fact>
+          <Fact label="Checks from the task">{r.criteria.length ? `${pass} of ${r.criteria.length} passed${fail ? `, ${fail} failed` : ""}` : "none"}</Fact>
+          <Fact label="Checks on GitHub">{r.gate.ci === "none" ? "none reported" : r.gate.ci === "success" ? "passed" : r.gate.ci === "failure" ? "failing" : "still running"}</Fact>
           {r.issue && <Fact label="Closes">#{r.issue.number} {r.issue.title}</Fact>}
         </div>
         {r.merge.blockers.map((b) => <Notice key={b} kind="bad">{b}</Notice>)}
@@ -267,10 +293,10 @@ export function Review({ repo, number, readOnly, onBack, onDone, onOpenIssue }: 
         <p className="text-muted-foreground">Only this exact commit is merged: if the branch moved since you loaded this page, GitHub refuses and nothing happens.</p>
       </ConfirmDialog>
 
-      <ConfirmDialog open={action === "changes"} busy={busy} error={actErr} onClose={close} title={`Request changes on PR #${r.pr.number}`} confirmLabel="Post and hand back to the loop"
-        description="Your comment is posted on the pull request and the task is relabeled status:changes-requested, so the patcher picks it up on the next tick."
+      <ConfirmDialog open={action === "changes"} busy={busy} error={actErr} onClose={close} title={`Send pull request #${r.pr.number} back with a note`} confirmLabel="Post and hand back to the agents"
+        description="Your note is posted on the pull request and the task is labeled status:changes-requested, so an agent fixes it on the next round."
         disabled={text.trim().length < 3 && !notes.length} onConfirm={() => void submit("request-changes", { body: text, resetBudget: reset, lines: notes }, `Changes requested on PR #${r.pr.number}`)}>
-        <Textarea autoFocus value={text} onChange={(e) => setText(e.target.value)} rows={5} placeholder={notes.length ? "Anything else? (optional)" : "What has to change, as concretely as you can. The patcher works from this text."} className="text-[13px]" />
+        <Textarea autoFocus value={text} onChange={(e) => setText(e.target.value)} rows={5} placeholder={notes.length ? "Anything else? (optional)" : "What has to change, as concretely as you can. The agent works from this text."} className="text-[13px]" />
         {notes.length > 0 && (
           <ul aria-label="Line comments" className="flex max-h-32 flex-col gap-1 overflow-auto text-[12px]">
             {notes.map((n, i) => <li key={`${n.path}:${n.side}:${n.line}:${i}`} className="rounded-md bg-muted/70 px-2 py-1"><span className="font-mono">{n.path}:{n.line}</span> {n.text}</li>)}
@@ -279,14 +305,14 @@ export function Review({ repo, number, readOnly, onBack, onDone, onOpenIssue }: 
         {escalated && (
           <label className="flex cursor-pointer items-start gap-2">
             <Checkbox checked={reset} onCheckedChange={(c) => setReset(c === true)} className="mt-0.5" />
-            <span>Restart the patch budget and remove <span className="font-mono text-[12px]">needs-human</span>. Without this the loop will not touch an escalated pull request.</span>
+            <span>Start the count of tries again and remove <span className="font-mono text-[12px]">needs-human</span>. Without this the agents will not touch a pull request that waits for your decision.</span>
           </label>
         )}
-        <p className="flex items-start gap-1.5 text-muted-foreground"><PaperclipIcon aria-hidden className="mt-0.5 size-3.5 shrink-0" />If you are giving the same correction a second time, ask the planner for a task that adds a check to the gate instead.</p>
+        <p className="flex items-start gap-1.5 text-muted-foreground"><PaperclipIcon aria-hidden className="mt-0.5 size-3.5 shrink-0" />If you are giving the same correction a second time, ask the planner for a task that adds it to the checks command instead.</p>
       </ConfirmDialog>
 
       <ConfirmDialog open={action === "close"} busy={busy} error={actErr} onClose={close} danger title={`Close PR #${r.pr.number} without merging?`} confirmLabel="Close pull request"
-        description={r.issue ? `Task #${r.issue.number} is parked as needs-human so no agent re-claims it until you decide what happens next.` : "The pull request is closed on GitHub."}
+        description={r.issue ? `Task #${r.issue.number} is marked needs-human, so no agent takes it again until you decide what happens next.` : "The pull request is closed on GitHub."}
         onConfirm={() => void submit("close", { reason: text }, `PR #${r.pr.number} closed`)}>
         <Textarea value={text} onChange={(e) => setText(e.target.value)} rows={3} placeholder="Reason (optional, posted on the task)" className="text-[13px]" />
       </ConfirmDialog>

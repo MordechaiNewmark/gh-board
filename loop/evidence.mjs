@@ -113,15 +113,15 @@ export function buildReview({ issue, pr, reviews = [], comments = [], runs = [],
   const blockers = [];
   if (pr.state !== 'open') blockers.push(pr.merged ? 'Already merged.' : 'The pull request is closed.');
   if (pr.draft) blockers.push('It is still a draft.');
-  if (pr.mergeable === false) blockers.push('It conflicts with the base branch (the loop rebases approved PRs on the next tick).');
-  if (ci === 'failure') blockers.push('A check is failing.');
+  if (pr.mergeable === false) blockers.push('The branch conflicts with the base branch (agents bring approved pull requests up to date on the next round).');
+  if (ci === 'failure') blockers.push('An automatic check on GitHub is failing.');
   const cautions = [];
-  if (verdict !== 'approved') cautions.push(verdict === 'unreviewed' ? 'No reviewer verdict has been posted yet.' : `The loop state is "${verdict}", not approved.`);
+  if (verdict !== 'approved') cautions.push(verdict === 'unreviewed' ? 'No reviewer verdict has been posted yet.' : verdict === 'changes-requested' ? 'The reviewer asked for changes.' : verdict === 'needs-human' ? 'The agents stopped and asked for you.' : 'A review was posted, but without an approval.');
   if (ci === 'pending') cautions.push('Checks are still running.');
-  if (ci === 'none') cautions.push('No CI checks reported on this commit: the reviewer\'s run of the gate is the only evidence.');
-  if (fails) cautions.push(`${fails} acceptance criteri${fails === 1 ? 'on is' : 'a are'} marked failing in the latest review.`);
-  if (criteria.length && unknown === criteria.length && latest) cautions.push('The review could not be matched to the acceptance criteria: read it below.');
-  if (!criteria.length) cautions.push('The linked task has no acceptance-criteria checklist.');
+  if (ci === 'none') cautions.push('No automatic checks reported on GitHub for this commit: the reviewer\'s run of the checks command is the only evidence.');
+  if (fails) cautions.push(`${fails} check${fails === 1 ? '' : 's'} from the task ${fails === 1 ? 'is' : 'are'} marked failing in the latest review.`);
+  if (criteria.length && unknown === criteria.length && latest) cautions.push('The review could not be matched to the checks from the task: read it below.');
+  if (!criteria.length) cautions.push('The task has no checklist of checks to hold this against.');
 
   return {
     pr: { number: pr.number, title: pr.title, url: pr.url, state: pr.state, merged: !!pr.merged, draft: !!pr.draft, mergeable: pr.mergeable ?? null, mergeable_state: pr.mergeable_state || '', head: pr.head, base: pr.base, by: pr.user, labels: pr.labels, additions: pr.additions ?? 0, deletions: pr.deletions ?? 0, changed_files: pr.changed_files ?? files.length, body: clip(pr.body, 6000) },
