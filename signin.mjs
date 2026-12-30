@@ -162,7 +162,7 @@ const contactLine = (v) => {
  * @param {{ hosted: boolean, contact?: string, idleHours: number, maxDays: number, chats: number, storageMb: number,
  *   chatKb: number, sweepMinutes: number, signInMinutes: number, github: boolean }} o
  */
-export function privacy(res, { hosted, contact = '', idleHours, maxDays, chats, storageMb, chatKb, sweepMinutes, signInMinutes, github, others = false, computerDays = 90 }) {
+export function privacy(res, { hosted, contact = '', idleHours, maxDays, chats, storageMb, chatKb, sweepMinutes, signInMinutes, github, others = false, computerDays = 90, share = null }) {
   const who = contactLine(contact);
   page(res, 200, 'gh-board: what this board stores', `<h1>What this board stores</h1>
 <p class="lead">This board is run by one person, its owner. This page says what it keeps about you when you sign in, who can reach it, and how you delete it. It is about people who are not the owner.</p>
@@ -173,7 +173,10 @@ export function privacy(res, { hosted, contact = '', idleHours, maxDays, chats, 
 <li>Your GitHub access: the token GitHub gives the board when you sign in with GitHub, and the token of any other GitHub account you connect. With it the board acts on your repositories as you.</li>
 <li>The AI keys you add (Anthropic, OpenAI, Google Gemini) and the models you choose.</li>
 <li>Your chats: what you wrote, the answers, the changes the assistant proposed, the names of files you attached, and which repository each chat is about.</li>
-${hosted ? '<li>If you connect your computer: its name, the folder and the list of repositories it reports, and the key it proves itself with. They are kept until you disconnect the computer or delete your account, or until ${computerDays} days after the computer last asked the board for work. What the board asks your computer to do, and its answers, wait there for a few minutes at most.</li>\n' : ''}<li>Your sign-in: one record for each browser you are signed in on, with your account number and username and the times it was made and last used.</li>
+${share ? `<li>Client pages you make: the title and words you wrote, which labels or issues you chose, a saved copy of what the page shows (the titles of those issues and, only if you chose them, their labels and a short piece of their text), a one-way code of the link (not the link), and a one-way code of a passcode if you set one. At most ${share.pages} pages.</li>
+<li>Feedback buttons you make: the name, the web addresses you listed, and the button's key. At most ${share.projects} buttons.</li>
+<li>What visitors send you through them, until you clear it: see "People who are not signed in" below. At most ${share.inbox} messages.</li>
+` : ''}${hosted ? '<li>If you connect your computer: its name, the folder and the list of repositories it reports, and the key it proves itself with. They are kept until you disconnect the computer or delete your account, or until ${computerDays} days after the computer last asked the board for work. What the board asks your computer to do, and its answers, wait there for a few minutes at most.</li>\n' : ''}<li>Your sign-in: one record for each browser you are signed in on, with your account number and username and the times it was made and last used.</li>
 <li>Counts: how many requests and chat messages you sent in the current minute and hour${hosted ? ', and how often your connected computer asked' : ''}.${github ? ` When someone signs in with GitHub, the board also counts sign-ins from that network address for ${signInMinutes} minutes. It keeps a one-way code made from the address, not the address.` : ''}</li>
 </ul>
 <p>Files you attach to a chat, and files the assistant makes for you to download, are held in the server's memory and are not saved with the chat: a download for one hour, an attachment until newer chats push it out or the server stops.</p>
@@ -207,10 +210,21 @@ ${hosted
 </ul>
 <p>The board has no analytics, no advertising and sends no email. It sets one cookie that keeps you signed in, and a short one while you sign in. Your browser also remembers a few choices, such as the last chat you had open.</p>
 
-<h2>How to delete it</h2>
+${share ? `<h2>People who are not signed in</h2>
+<p>A client page is a link someone sent you. A feedback button is a small form on a site someone built. Neither needs an account.</p>
 <ul>
-<li>Everything at once: Settings, Sign-in session, Delete my account. It deletes your saved keys, your GitHub connection, your chats${hosted ? ', the connection to your computer' : ''} and your place in the list of people, ends your sign-in on every browser, ${github ? 'asks GitHub to cancel the access you gave this board, ' : ''}and signs you out. Two things are left: the records of the sign-ins it ended, which hold your account number and username and expire within ${idleHours} hours, and a number kept under your account number, which is what keeps those sign-ins ended. The counts expire by themselves.${hosted ? ` Other running copies of the server drop their working copies the next time they are used, within about ${sweepMinutes} minutes, or when they stop.` : ''}</li>
-<li>One thing: delete a chat from the list of chats, remove a key in Settings, or disconnect a GitHub account under GitHub accounts.</li>
+<li>Opening a client page stores nothing about you. The page is a saved copy; it loads nothing from anywhere else, and has no script.</li>
+<li>If you send a comment or an approval from a client page: your words and, if you give it, your name.</li>
+<li>If you send a report with a feedback button: your words, the address of the page you were on without anything after the "?", and the name of your browser, such as "Chrome 126 on Windows". No screenshot is taken. Anything in your words or in that address that looks like a password or a key is removed before it is stored.</li>
+<li>Your network address is not stored. To limit how much one address can send, the board keeps a one-way code made from it beside a count, for at most one day.</li>
+<li>Cookies: none from a feedback button. A client page sets one only after you type its passcode, so that you need not type it again for ${share.passHours} hours; it works for that page alone.</li>
+</ul>
+<p>What you send goes to the person who made the page or the button, and to nobody else on this board. It stays in their inbox here until they clear it or their account is deleted${hosted ? ', encrypted like the rest' : ''}. If they choose to, they can copy it into a comment or an issue on GitHub, marked as coming from a visitor. To have it removed, ask the person who gave you the link or runs the site.</p>
+
+` : ''}<h2>How to delete it</h2>
+<ul>
+<li>Everything at once: Settings, Sign-in session, Delete my account. It deletes your saved keys, your GitHub connection, your chats${share ? ', your client pages and feedback buttons (their links stop working at once), what visitors sent you' : ''}${hosted ? ', the connection to your computer' : ''} and your place in the list of people, ends your sign-in on every browser, ${github ? 'asks GitHub to cancel the access you gave this board, ' : ''}and signs you out. Two things are left: the records of the sign-ins it ended, which hold your account number and username and expire within ${idleHours} hours, and a number kept under your account number, which is what keeps those sign-ins ended. The counts expire by themselves.${hosted ? ` Other running copies of the server drop their working copies the next time they are used, within about ${sweepMinutes} minutes, or when they stop.` : ''}</li>
+<li>One thing: delete a chat from the list of chats, remove a key in Settings, or disconnect a GitHub account under GitHub accounts.${share ? ' Delete a client page or a feedback button on the Repo page, and clear a visitor\'s message in the Inbox.' : ''}</li>
 ${github ? `<li>At GitHub: you can cancel this board's access yourself at any time, at ${link('https://github.com/settings/applications', 'github.com/settings/applications')}.</li>\n` : ''}</ul>
 ${who ? `<h2>Questions</h2>\n<p>${who}</p>\n` : ''}<p class="back"><a href="/">Back to the board</a></p>`, 'doc');
 }

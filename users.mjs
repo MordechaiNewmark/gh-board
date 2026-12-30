@@ -38,6 +38,8 @@ export const MEMBER_ROUTES = new Set([
   'GET /api/loop', 'GET /api/loop/pr', 'POST /api/loop/pr/merge', 'POST /api/loop/pr/request-changes', 'POST /api/loop/pr/close', 'POST /api/loop/lint',
   'GET /api/readiness', 'GET /api/models/policy', 'GET /api/inbox', 'POST /api/inbox/pin', 'POST /api/inbox/dismiss', 'GET /api/tour', 'POST /api/tour',
   'POST /api/issues/similar', 'GET /api/notes', 'POST /api/notes',
+  'GET /api/share', 'GET /api/share/page', 'POST /api/share/page/preview', 'POST /api/share/page/publish', 'POST /api/share/page/set', 'POST /api/share/page/replace', 'POST /api/share/page/refresh', 'POST /api/share/page/delete', 'POST /api/share/refresh-due',
+  'POST /api/share/feedback/save', 'POST /api/share/feedback/replace', 'POST /api/share/feedback/delete', 'GET /api/share/inbox', 'POST /api/share/inbox/dismiss',
   'GET /api/conversations', 'GET /api/conversation', 'POST /api/conversation/rename', 'POST /api/conversation/delete',
   'GET /api/workspace', 'GET /api/computer', 'POST /api/computer/code', 'POST /api/computer/unpair', 'POST /api/computer/clone',
   'GET /api/tunnel', 'GET /api/login/claude', 'GET /api/runner', 'GET /api/runner/status', 'GET /api/runner/agents',
