@@ -43,8 +43,7 @@ export function providerRoutes() {
  * One answer in plain text from a provider other than Claude: no tools, and nothing kept of the conversation.
  * Throws with the provider's own words when it cannot answer.
  */
-export const completeOnce = ({ prompt, ...o }) => askProvider({ ...o, text: prompt })
-  .then((r) => r.text, (e) => { throw Object.assign(new Error(e.message), { http: 503 }); });
+export const completeOnce = async ({ prompt, ...o }) => (await askProvider({ ...o, text: prompt })).text;
 
 /* ----------------------------- system prompt ---------------------------- */
 
@@ -178,7 +177,7 @@ export async function askProvider({ providerId, model, system, text, signal, tim
     const turn = await adapterFor(provider.kind).streamTurn({ provider, model: m, system, messages: [{ role: 'user', text }], tools: [], signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(timeoutMs)]) : AbortSignal.timeout(timeoutMs), onText: () => {} });
     return { text: String(turn.text || ''), model: `${provider.label} ${m}`, kind: provider.kind };
   } catch (e) {
-    throw new Error(e instanceof ProviderError ? e.message : scrub(`${provider.label}: ${String(e?.message || e)}`, [provider.apiKey]).slice(0, 500));
+    throw Object.assign(new Error(e instanceof ProviderError ? e.message : scrub(`${provider.label}: ${String(e?.message || e)}`, [provider.apiKey]).slice(0, 500)), { http: 503 }); // the provider's trouble, not the board's
   }
 }
 /** What kind of provider an id is ('' when there is none), without needing its key. */
