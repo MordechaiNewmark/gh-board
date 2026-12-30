@@ -1,5 +1,6 @@
 // The main agent: one chat dispatches loop agents to several repos at once. A real server process, a scripted model,
 // the stub CLI in place of Claude Code, the mock GitHub and throwaway local git repos as the "remotes".
+import { freePort } from './free-port.mjs';
 import './browser.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -14,7 +15,7 @@ import { startMock as startLlm, SCRIPTS } from './mock-llm.mjs';
 import { CONF, CHECK } from './loop-fixture.mjs';
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
-const PORT = 3941;
+const PORT = await freePort();
 const data = mkdtempSync(join(tmpdir(), 'ghb-ag-'));
 
 const git = (cwd, ...args) => execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.invalid', '-c', 'init.defaultBranch=main', '-c', 'core.autocrlf=false', ...args], { cwd, stdio: 'pipe' });

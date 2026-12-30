@@ -1,4 +1,5 @@
 // Hardening: response headers, malformed and cross-site requests, GitHub path injection, and where keys can go.
+import { freePort } from './free-port.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';
@@ -16,7 +17,7 @@ import { httpError } from '../providers/http.mjs';
 import { initProviders, saveProvider, resolveProvider } from '../providers/store.mjs';
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
-const PORT = 3957;
+const PORT = await freePort();
 const data = mkdtempSync(join(tmpdir(), 'ghb-x-'));
 const mock = await startMock();
 const child = spawn(process.execPath, ['server.mjs'], { cwd: ROOT, stdio: 'ignore', env: { ...process.env, PORT: String(PORT), HOST: '127.0.0.1', ACCESS_KEY: '', ALLOWED_HOSTS: '', GH_BOARD_DATA_DIR: data, GITHUB_TOKEN: '', GH_TOKEN: '', GITHUB_API_URL: mock.base, PROVIDERS_FILE: join(data, 'p.json') } });

@@ -1,4 +1,5 @@
 // /login: the Claude sign-in relayed from a stand-in CLI, and the OpenRouter exchange against a stand-in API.
+import { freePort } from './free-port.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';
@@ -9,7 +10,7 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
-const PORT = 3961;
+const PORT = await freePort();
 const data = mkdtempSync(join(tmpdir(), 'ghb-l-'));
 const dump = join(data, 'cli.json');
 const signedIn = join(data, 'signed-in');

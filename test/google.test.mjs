@@ -1,4 +1,5 @@
 // Sign in with Google on a real server that has no GitHub sign-in: the protocol checks, members, the owner rule, sign-out.
+import { freePort } from './free-port.mjs';
 import './browser.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -14,7 +15,7 @@ import { createSessions, fileStore } from '../session.mjs';
 import { createGoogle } from '../google.mjs';
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
-const PORT = 3951;
+const PORT = await freePort();
 const BASE = `http://localhost:${PORT}`;
 const KEY = 'access-key-for-the-owner-0123456789';
 const OWNER_SUB = '109876543210987654321';

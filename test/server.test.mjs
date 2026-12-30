@@ -1,5 +1,6 @@
 // End-to-end over HTTP: a real server process on a spare port, READ_ONLY=1, talking only to the local mock.
 // It gets its own data folder, so the real .gh-accounts.json / .claude-auth.json are never touched.
+import { freePort } from './free-port.mjs';
 import './browser.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -11,7 +12,7 @@ import { fileURLToPath } from 'node:url';
 import { startMock, TOK, BAD_KEY } from './mock.mjs';
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
-const PORT = 3917;
+const PORT = await freePort();
 const mock = await startMock();
 const data = mkdtempSync(join(tmpdir(), 'ghb-s-'));
 writeFileSync(join(data, '.gh-token'), TOK.alice); // a pre-multi-account install

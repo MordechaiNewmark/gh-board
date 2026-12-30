@@ -2,6 +2,7 @@
 // that is not listed is off even with everything it needs in place: no form, its addresses answer like any unknown
 // one, the owner's side of it does nothing, and sessions made with it stop being valid. What it stored is kept, so
 // listing it again brings the people back. The access key works throughout.
+import { freePort } from './free-port.mjs';
 import './browser.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -13,7 +14,7 @@ import { fileURLToPath } from 'node:url';
 import { startMock, TOK } from './mock.mjs';
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
-const PORT = 3967;
+const PORT = await freePort();
 const BASE = `http://127.0.0.1:${PORT}`;
 const KEY = 'access-key-for-the-owner-0123456789';
 const PW = 'correct horse battery';

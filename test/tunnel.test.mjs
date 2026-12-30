@@ -1,4 +1,5 @@
 // Remote access over a real server process, with a stub in place of the tailscale CLI. Nothing is exposed.
+import { freePort } from './free-port.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';
@@ -9,7 +10,7 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
-const PORT = 3947;
+const PORT = await freePort();
 const HOST = 'box.example.ts.net:8443';
 const LOCALHOST = `127.0.0.1:${PORT}`;
 const data = mkdtempSync(join(tmpdir(), 'ghb-t-'));

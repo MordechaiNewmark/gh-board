@@ -1,6 +1,7 @@
 // Open sign-up on a board on your own computer: the list and the door are files, the limits are counted in the one
 // process, and a member's things are a folder. Then a second server with GITHUB_SIGNUP=open and no OWNER_GITHUB_ID,
 // which must stay closed and say why.
+import { freePort } from './free-port.mjs';
 import './browser.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -14,7 +15,7 @@ import { startMock, TOK } from './mock.mjs';
 import { FULL } from '../github-users.mjs';
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
-const PORT = 3947;
+const PORT = await freePort();
 const BASE = `http://127.0.0.1:${PORT}`;
 const KEY = 'access-key-for-the-owner-0123456789';
 const PER_MINUTE = 30;

@@ -1,5 +1,6 @@
 // Over HTTP: chats that are saved, the folder repositories are cloned into, and a hosted board reading a paired computer.
 // Two real servers run on fakes: a local one, and the hosted one in front of an in-memory database.
+import { freePort } from './free-port.mjs';
 import './browser.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -15,7 +16,7 @@ import { startRedis } from './mock-redis.mjs';
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
 const W = realpathSync.native(mkdtempSync(join(tmpdir(), 'ghb-chat-')));
-const PORT = 3949; const LOCAL = `http://127.0.0.1:${PORT}`;
+const PORT = await freePort(); const LOCAL = `http://127.0.0.1:${PORT}`;
 const LLM_KEY = 'sk-MOCK-key-0123456789abcdWXYZ'; const ACCESS = 'hosted-test-access-key-0123456789';
 const dir = (n) => { const d = join(W, n); mkdirSync(d, { recursive: true }); return d; };
 const git = (cwd, ...a) => execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.com', '-c', 'commit.gpgsign=false', ...a], { cwd, stdio: 'ignore' });

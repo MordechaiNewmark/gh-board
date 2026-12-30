@@ -1,6 +1,7 @@
 // The loop over HTTP: a real server process (writes enabled, planner chat mode) talking only to the mock GitHub,
 // with the stub CLI in place of Claude Code. Covers the human actions (merge / request changes / close), the
 // planner tool set, and that the runner cannot be started without a confirmation.
+import { freePort } from './free-port.mjs';
 import './browser.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -13,7 +14,7 @@ import { startMock, TOK } from './mock.mjs';
 import { startMock as startLlm } from './mock-llm.mjs';
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
-const PORT = 3927;
+const PORT = await freePort();
 const mock = await startMock();
 const LLM_KEY = 'sk-loop-MOCK-key-0123456789abcdWXYZ';
 const llm = await startLlm({ key: LLM_KEY });

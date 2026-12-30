@@ -2,6 +2,7 @@
 // API. "alice" owns the board; "bob" signs in as a member, once she has added him, and must reach nothing of hers.
 // Nobody else comes in: "dave" was never added, "erin" is added and removed, "carol-work" is blocked.
 // LOGIN_METHODS is not set, so GitHub is the one way in beside the access key, though Google's settings are there.
+import { freePort } from './free-port.mjs';
 import './browser.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -16,7 +17,7 @@ import { startMock, TOK, GOOD_KEY } from './mock.mjs';
 import { startMock as startLlm, SCRIPTS } from './mock-llm.mjs';
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
-const PORT = 3942;
+const PORT = await freePort();
 const BASE = `http://127.0.0.1:${PORT}`;
 const KEY = 'access-key-for-the-owner-0123456789';
 const OWNER_LLM_KEY = 'sk-owner-MOCK-key-0123456789abcdWXYZ';

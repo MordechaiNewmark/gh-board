@@ -1,5 +1,6 @@
 // Email and password users on a real server on your own computer: the owner adds people with a one-time link, they are
 // members and reach nothing of the owner's, and turning off, removing or a new password ends the right sessions.
+import { freePort } from './free-port.mjs';
 import { bare } from './browser.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -12,7 +13,7 @@ import { fileURLToPath } from 'node:url';
 import { startMock, TOK, GOOD_KEY } from './mock.mjs';
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
-const PORT = 3963;
+const PORT = await freePort();
 const BASE = `http://127.0.0.1:${PORT}`;
 const KEY = 'access-key-for-the-owner-0123456789';
 const data = mkdtempSync(join(tmpdir(), 'ghb-pwu-'));
