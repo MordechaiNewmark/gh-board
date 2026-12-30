@@ -723,7 +723,7 @@ const APPROVAL_MS = Math.max(1, Number(process.env.MEMBER_APPROVAL_SECONDS) || 6
 const pendingOf = (owner, { signal, timed = false, onExpire } = {}) => ({
   set: (id, resolve) => {
     let timer = null;
-    const answer = Object.assign((v) => { clearTimeout(timer); signal?.removeEventListener('abort', stop); resolve(v); }, { owner });
+    const answer = Object.assign((...v) => { clearTimeout(timer); signal?.removeEventListener('abort', stop); resolve(...v); }, { owner });
     const stop = () => { if (pending.get(id) === answer) pending.delete(id); answer(false); };
     pending.set(id, answer);
     if (signal?.aborted) return stop();
