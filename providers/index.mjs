@@ -105,6 +105,7 @@ export async function runProviderChat({
   repoName, checkout, systemPrompt, content, earlier, owner = '',
   defs, readNames, previewTools, readOnly, trunc,
   ensureSynced, send, signal, pending, mine,
+  rejection = () => 'The user rejected this action.', // what the model is told; with the person's note, what to change
   mustAsk = (name) => ['run_loop_skill', 'dispatch_agents'].includes(name), // what asks even with auto-approve on
 }) {
   let provider;
@@ -140,9 +141,9 @@ export async function runProviderChat({
     const approvalId = randomUUID();
     mine.add(approvalId);
     send({ type: 'approval', id: approvalId, toolUseId: callId, tool: tool.name, input: preview });
-    const approved = await new Promise((r) => pending.set(approvalId, r));
+    const answer = await new Promise((r) => pending.set(approvalId, (ok, note) => r({ ok, note })));
     pending.delete(approvalId); mine.delete(approvalId);
-    return approved ? { allow: true } : { allow: false, message: 'The user rejected this action.' };
+    return answer.ok ? { allow: true } : { allow: false, message: rejection(answer.note) };
   };
 
   try {

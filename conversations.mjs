@@ -144,6 +144,10 @@ export function applyEvent(parts, ev) {
   else if (ev.type === 'approval') {
     const t = tools.find((p) => p.id === ev.toolUseId) ?? tools.reverse().find((p) => p.name === ev.tool && p.result === undefined && !p.approval);
     if (t) t.approval = { id: ev.id, state: ev.blocked ? 'blocked' : 'pending', input: ev.input };
+  } else if (ev.type === 'created') {
+    // The issues a create call made, kept with the chat so its receipt still names them when it is opened again.
+    const t = tools.reverse().find((p) => p.name === ev.tool && !p.created) ?? tools.find((p) => /^create_issue/.test(p.name) && !p.created);
+    if (t && Array.isArray(ev.issues)) t.created = ev.issues.slice(0, 200);
   } else if (ev.type === 'file') { const t = tools.reverse().find((p) => p.name === 'generate_file' && !p.file); if (t) t.file = { name: ev.name, size: ev.size }; }
   else if (ev.type === 'error' || (ev.type === 'done' && ev.error)) addText(`Error: ${ev.error}`, '\n\n');
   else return false;
@@ -214,7 +218,7 @@ export function createConversations({ now = Date.now, everyMs = 3000 } = {}) {
         timer ||= setTimeout(() => { timer = null; void save(); }, everyMs);
         timer.unref?.();
       },
-      approve(approvalId, ok) { const t = parts.find((p) => p.approval?.id === approvalId); if (t) t.approval.state = ok ? 'approved' : 'rejected'; },
+      approve(approvalId, ok, note) { const t = parts.find((p) => p.approval?.id === approvalId); if (t) { t.approval.state = ok ? 'approved' : 'rejected'; if (!ok && note) t.approval.note = String(note).slice(0, 2000); } },
       async end() {
         if (closed) return saving;
         closed = true; clearTimeout(timer);
@@ -246,6 +250,6 @@ export function createConversations({ now = Date.now, everyMs = 3000 } = {}) {
     async remove(store, owner, id) { await live.get(`${owner}:${checkId(id)}`)?.drop(); await store.del(id); return { ok: true }; },
     /** Stop saving the chats of someone who was removed: a reply still arriving must not write them back. */
     async forget(owner) { for (const [k, r] of [...live]) if (k.startsWith(`${owner}:`)) await r.drop(); },
-    approved(owner, approvalId, ok) { for (const [k, r] of live) if (k.startsWith(`${owner}:`)) r.approve(approvalId, ok); },
+    approved(owner, approvalId, ok, note = '') { for (const [k, r] of live) if (k.startsWith(`${owner}:`)) r.approve(approvalId, ok, note); },
   };
 }

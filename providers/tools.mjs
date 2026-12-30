@@ -18,7 +18,7 @@ const reword = (s) => String(s)
   .replace(/Prefer Glob\b/g, 'Prefer glob').replace(/Prefer Read\b/g, 'Prefer read_file_local').replace(/Prefer Grep\b/g, 'Prefer grep')
   .replace('Returns the checkout path, commit sha', 'Returns the commit sha');
 
-const UNTRUSTED = new Set(['get_issue', 'list_issues', 'list_sub_issues', 'read_file', 'search_code', 'read_file_local', 'grep']);
+const UNTRUSTED = new Set(['search_issues', 'get_issue', 'list_issues', 'list_sub_issues', 'read_file', 'search_code', 'read_file_local', 'grep']);
 const stripNulls = (v) => (v && typeof v === 'object' && !Array.isArray(v) ? Object.fromEntries(Object.entries(v).filter(([, x]) => x !== null)) : v);
 
 /**
