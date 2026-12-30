@@ -23,7 +23,7 @@ const plural = (n, one) => `${n} ${one}${n === 1 ? '' : 's'}`;
  * @param f.build   { ok, reason, running }: can this person have it built here, and is a run going
  */
 export function tell({ task = null, issue = null, pr = null, ci = 'none', preview = null, after = null, build = { ok: false, reason: '', running: false } }) {
-  let at = 'planned', mark = 'now', line = '', stop = '';
+  let at = 'planned', mark = 'now', line = '', stop = '', agents = false; // agents: the next move is an agent's, so a round would move it on
   const state = task?.state || '';
   if (pr?.state === 'merged') {
     at = 'live'; mark = 'done';
@@ -36,12 +36,12 @@ export function tell({ task = null, issue = null, pr = null, ci = 'none', previe
   } else if (pr?.state === 'open') {
     const tries = task?.pr?.iteration ? ` (try ${task.pr.iteration} of ${task.pr.of})` : '';
     if (state === 'needs-human') { at = 'checking'; mark = 'stopped'; line = 'The agents stopped and wait for your decision.'; }
-    else if (state === 'changes-requested') { at = 'building'; line = `An agent is fixing it${tries}.`; if (!build.running && build.reason) stop = build.reason; }
+    else if (state === 'changes-requested') { at = 'building'; line = build.running ? `An agent is fixing it${tries}.` : `It goes back to an agent to fix${tries}.`; agents = true; }
     else if (pr.draft) { at = 'building'; line = 'The pull request is still a draft.'; }
     else if (ci === 'failure') { at = 'checking'; mark = 'failed'; line = 'A check is failing.'; }
     else if (ci === 'pending') { at = 'checking'; line = 'Checks are running.'; }
-    else if (task && state !== 'approved') { at = 'checking'; line = 'Waiting for the reviewer agent.'; if (!build.running && build.reason) stop = build.reason; }
-    else { at = 'ready'; line = preview?.state === 'ready' ? 'Ready. Open the link and try it.' : task ? 'Reviewed and ready for you.' : 'Checks passed. Ready for you.'; }
+    else if (task && state !== 'approved') { at = 'checking'; line = 'Waiting for the reviewer agent.'; agents = true; }
+    else { at = 'ready'; line = preview?.state === 'ready' ? 'Ready. Open the link and try it.' : task ? 'Reviewed and ready for you.' : ci === 'success' ? 'Checks passed. Ready for you.' : 'No automatic checks ran on this, and no agent reviewed it. Look at it before you ship it.'; }
   } else if (issue?.state === 'closed') {
     at = 'planned'; mark = 'done'; line = pr ? `Closed. Pull request #${pr.number} was closed without merging.` : 'Closed. No merged pull request was found for it.';
   } else if (!task) {
@@ -49,11 +49,12 @@ export function tell({ task = null, issue = null, pr = null, ci = 'none', previe
   } else if (state === 'claimed') { at = 'building'; line = build.running ? 'An agent is building it now.' : 'An agent has taken it.'; }
   else if (state === 'needs-human') { at = 'building'; mark = 'stopped'; line = 'Stopped before a pull request was opened. It needs your decision.'; }
   else if (state === 'blocked') { line = task.blockedBy?.length ? `Planned. It waits for ${plural(task.blockedBy.length, 'other task')} first.` : 'Planned. It waits for other work first.'; }
-  else { line = build.running ? 'Planned. Agents are working; this one is in the queue.' : 'Planned. It waits for an agent to build it.'; if (!build.running && build.reason) stop = build.reason; }
+  else { line = build.running ? 'Planned. Agents are working; this one is in the queue.' : 'Planned. It waits for an agent to build it.'; agents = true; }
 
+  if (agents && !build.running && build.reason) stop = build.reason; // where the path stops for this person, and why
   const i = STEPS.findIndex(([id]) => id === at);
   const steps = STEPS.map(([id, label], k) => ({ id, label, state: k < i ? 'done' : k === i ? mark : 'todo' }));
-  return { at, mark, line, stop, steps };
+  return { at, mark, line, stop, steps, agents };
 }
 
 export function createPath({ cacheMs = CACHE_MS, now = Date.now } = {}) {
@@ -116,13 +117,14 @@ export function createPath({ cacheMs = CACHE_MS, now = Date.now } = {}) {
     const base = p?.state === 'merged' && SHA.test(p.mergeSha) ? await kept(who, `${at}\nsha\n${p.mergeSha}`, fresh, () => signals(gh, repo, p.mergeSha)) : null;
     const told = tell({ task, issue: task ? { number: task.number, state: task.open ? 'open' : 'closed' } : open, pr: p, ci: head?.ci || 'none', preview: head?.preview || null, after: base ? { ci: base.ci, deploy: base.preview } : null, build });
     const preview = (p?.state === 'merged' ? base?.preview : head?.preview) || null;
+    const { agents, ...shown } = told;
     return {
-      repo, ...told,
+      repo, ...shown,
       issue: task ? { number: task.number, title: task.title } : open ? { number: open.number, title: open.title } : null,
       pr: p ? { number: p.number, url: p.url, state: p.state, base: p.base, draft: p.draft, fork: p.fork } : null,
       preview: preview ? { state: preview.state, links: preview.links, hint: p?.state === 'open' && preview.state === 'none' ? NO_PREVIEW : '' } : null,
       // What can be pressed next. Each opens the confirmation it always had; nothing here carries anything out.
-      can: { ship: p?.state === 'open' && !p.draft, change: p?.state === 'open', undo: p?.state === 'merged', build: !!build.ok && !build.running && !p && !!task?.open && task.state === 'ready' },
+      can: { ship: p?.state === 'open' && !p.draft, change: p?.state === 'open', undo: p?.state === 'merged', build: !!build.ok && !build.running && told.agents },
       troubled: told.at === 'live' && told.mark === 'failed',
     };
   }

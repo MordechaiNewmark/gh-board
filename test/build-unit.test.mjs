@@ -64,7 +64,11 @@ test('the story of a piece of work says only what the facts say', () => {
   assert.equal(marks(tell({ task: task('in-review'), pr, ci: 'failure', build: owner })), 'planned:done building:done checking:failed ready:todo live:todo');
   assert.equal(marks(tell({ task: task('needs-human'), pr, build: owner })), 'planned:done building:done checking:stopped ready:todo live:todo');
   t = tell({ task: task('changes-requested', { pr: { iteration: 2, of: 3 } }), pr, build: owner });
-  assert.equal(t.at, 'building'); assert.match(t.line, /fixing it \(try 2 of 3\)/);
+  assert.equal(t.at, 'building'); assert.match(t.line, /goes back to an agent to fix \(try 2 of 3\)/);
+  assert.match(tell({ task: task('changes-requested'), pr, build: { ok: true, running: true, reason: '' } }).line, /An agent is fixing it/, 'only said while a run is really going');
+  assert.equal(tell({ task: task('changes-requested'), pr, build: memberBuild }).stop, 'Building is not offered here.');
+  assert.match(tell({ pr, ci: 'none' }).line, /No automatic checks ran/, 'passing checks are never claimed where none ran');
+  assert.match(tell({ pr, ci: 'success' }).line, /Checks passed/);
   assert.equal(tell({ task: task('approved'), pr, ci: 'pending', build: owner }).at, 'checking', 'approved, but checks still run: not ready yet');
   t = tell({ task: task('approved'), pr, ci: 'success', preview: { state: 'ready', links: [{}] }, build: memberBuild });
   assert.equal(marks(t), 'planned:done building:done checking:done ready:now live:todo');
@@ -113,6 +117,8 @@ test('one story from GitHub: a task with a pull request, its checks and the link
   assert.equal(s.at, 'ready');
   assert.deepEqual(s.preview, { state: 'ready', links: [{ url: 'https://r-pr-9.vercel.app/', host: 'r-pr-9.vercel.app', name: 'Preview', from: 'deployment', production: false }], hint: '' });
   assert.deepEqual(s.can, { ship: true, change: true, undo: false, build: false });
+  const next = await createPath().story('owner', 'o/r', { issue: 5 }, { gh: world.gh, snapshot: async () => ({ cards: [card(5, 'changes-requested', { pr: { number: 9, iteration: 1, of: 3 } })] }), build: owner });
+  assert.deepEqual([next.at, next.can.build, 'agents' in next], ['building', true, false], 'sent back: the owner is offered the next round');
   assert.deepEqual([s.issue.number, s.pr.number, s.pr.state], [5, 9, 'open']);
   const n = world.calls.length;
   assert.equal((await path.story('owner', 'o/r', { pr: 9 }, { gh: world.gh, snapshot, build: owner })).at, 'ready', 'asked by its pull request: the same story');

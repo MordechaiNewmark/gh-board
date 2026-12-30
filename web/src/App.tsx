@@ -35,6 +35,7 @@ import { Thread } from "./chat/thread";
 import { ToolCard } from "./chat/ToolCard";
 import { ChatIndicator, ToolGroup } from "./chat/ToolGroup";
 import { useLoop } from "@/lib/loop";
+import { useBuildBridge } from "@/loop/build";
 import { Notice } from "./loop/bits";
 import { RunPanel } from "./loop/RunPanel";
 import { Board, BoardSkeleton } from "./views/Board";
@@ -317,6 +318,7 @@ export default function App() {
   const firstLoad = !!repo && loadedRepo !== repo && !loadError;
   const name = repo.split("/").pop() ?? "";
   const askChat = (text: string) => { goChat(); setTimeout(() => prefillChat(text), 50); };
+  useBuildBridge({ repo, loop: auth.member ? null : loop, toast, review, ask: askChat });
   const activeChat = chats.list.find((c) => c.key === chats.active);
   const savedChat = saved.list.find((c) => c.id === activeChat?.chatId);
   const chatTitle = savedChat?.title ?? "New chat";

@@ -11,6 +11,7 @@ import { LabelChip, Menu, MenuItem, Prose, StateIcon, UserAvatar } from "@/compo
 import { StateRing } from "@/components/state-ring";
 import { ErrorText } from "@/components/toasts";
 import { errorsOf, say, sizeWord, toneText, useSnapshot } from "@/loop/plain";
+import { PathStory } from "@/loop/PathStory";
 import type { Dep, LoopCard, LoopData } from "@/lib/loop";
 import { cn } from "@/lib/utils";
 import { api, errMsg, hex, q, type Issue, type Label as GhLabel, type Meta, type RepoAccount } from "@/lib/api";
@@ -242,6 +243,7 @@ export function IssueDialog({ repo, target, meta, actor, onActorChange, onClose,
                       <Button type="button" variant="ghost" size="sm" className="shrink-0 text-muted-foreground" onClick={() => setEditing(true)}><PencilIcon />Edit</Button>
                     </div>
                     {loopCard && <Standing card={loopCard} snap={snap} onNavigate={onNavigate} onReview={onReview} />}
+                    {number != null && <PathStory repo={repo} issue={number} onReview={onReview} onAsk={onAsk} />}
                     <section aria-label="Description">
                       {issue.body.trim() ? <Prose text={issue.body} /> : <p className="text-[13.5px] text-muted-foreground">No description yet.</p>}
                     </section>

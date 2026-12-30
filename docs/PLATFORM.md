@@ -778,3 +778,65 @@ The Claude Code plugin writes and patches tasks with Claude models. A task can i
 - It never merges. The independent Claude review and your own merge decision apply as for any agent pull request.
 - Counts toward the daily session cap; one run per repo at a time. Codex's cost is not measured (the session shows $0.00).
 - Owner only, local only: not available to members or on the hosted board.
+
+## From an idea to something to try, undo, and the run guess
+
+Three things sit on top of the loop. None of them changes anything by itself: every write is a press and a confirmation by the person, and the scheduled parts of gh-board do not use them.
+
+### One story per piece of work
+
+`GET /api/path?repo=&issue=` (or `&pr=`) answers with five steps (planned, building, checking, ready to try, live), one plain line, and where the path stops for this person and why. It is shown in the issue dialog and at the top of a pull request's review. It is made only from what GitHub says at that moment (the task's labels, the pull request, its checks, deployment statuses) plus, for the owner, whether the runner on this computer could start. It is not shown on board cards or inside the chat.
+
+Members get the same story with their own token. For them it stops where building would start, with the reason: building runs on the owner's computer and is not offered to members.
+
+**The link to try** comes from the pull request's head commit: deployment statuses (`environment_url`), then commit statuses and check runs whose name looks like a preview service. Vercel, Netlify, Cloudflare Pages and Render post these once the repository is connected to them. Only `https` links to a public host name are accepted, without a user name, on the standard port; links to the service's own dashboard and to github.com are left out. The host name is shown beside the link and the page is opened in a new tab without a referrer. gh-board never fetches the link.
+
+A fine-grained token needs **Deployments: read** and **Commit statuses: read** (and Checks, which it already uses) for the link to be found. Without them the story says the preview is not known, not that there is none.
+
+With no preview service, the story says how to get one. Connecting a host is done once on that host's site by the repository's owner; gh-board cannot do it.
+
+**Try it on this computer** (owner, local board only) appears when the repository's base branch has `PREVIEW_CMD="..."` in `.claude/delivery.conf`. After a confirmation that says it runs the branch's code as you, gh-board checks the branch out in a folder of its own, runs `WORKTREE_SETUP_CMD` and then `PREVIEW_CMD` with `PORT` set and no GitHub token or Claude key in the environment, and shows `http://127.0.0.1:<port>` once it answers. One at a time; it stops on Stop, when gh-board stops, or after `RUNNER_TRY_MINUTES` (default 30). The command is read from the base branch, so a pull request cannot choose what is run, but the code it runs is the pull request's: this is not a sandbox.
+
+**Ship it** opens the existing merge confirmation with every warning it has. **Change this** takes plain words and posts them through the existing request-changes path; the story then follows the next round.
+
+### Undo
+
+`GET /api/undo` looks, `POST /api/undo` (with `confirm: true`) prepares. It calls GitHub's GraphQL `revertPullRequest` mutation ([reference](https://docs.github.com/en/graphql/reference/pulls)), which opens a new pull request that reverses a merged one. gh-board never merges it; it opens in the review like any other.
+
+- The confirmation lists what is undone (that pull request's code changes on its base branch) and what is not (data that changed while it was live, and later work on top, with the number of later commits when GitHub gives it).
+- Already prepared or already merged: found by the marker in the body or GitHub's own "Reverts owner/repo#N" line, and offered to open in place of a second one. Pressing twice makes one.
+- Merged into a branch that is not the main one: said in the confirmation.
+- GitHub refuses (later work changed the same lines, or no write access): said in plain words, with "Ask the planner" to take it out by hand. GitHub's documentation says only that "you may need to revert individual commits if reverting the pull request causes merge conflicts"; how the API fails in that case is not documented, so any refusal is reported as "could not be undone automatically" with GitHub's own message.
+- After a merge, a failed check or failed production deployment on the merge commit turns the story's last step red and makes "Undo this" the main button. This is only known when GitHub has such a result for that commit.
+
+### The time and cost guess
+
+The start dialog shows a range for time and cost before a run, and the runner panel shows what the last run really took beside its guess. The range is the spread of this person's own finished runs, from `.run-history.json` in the data folder (at most 200 runs, seeded once from the logs in `.runs/`). Three or more runs on the same repository, kind, model and size of work give a range; otherwise three on the same repository or five elsewhere give one labelled rough; with less it says "No idea yet". Stopped runs are not counted. "Past guesses" says how often the real time fell inside the range.
+
+On a Claude subscription nothing is charged per run, and the dialog says so; the dollar figure is then labelled as what the same work would cost at API prices. Members cannot start runs, so nothing is kept for them and nothing goes to Redis.
+
+### Building online (not built; the seam)
+
+Every agent session is started through a "place" (`runner/place.mjs`): `{ id, label, check(), spawn(cmd, args, opts), kill(child) }`. The only place is `localPlace()`, this computer. `createRunner({ place })` takes another. Nothing else in the runner knows where a session runs.
+
+An online place for members would have to provide, and gh-board does not have:
+
+1. **A separate machine per run** (a microVM or container that is thrown away afterwards), because the agent runs code from repositories gh-board's owner has never seen. Never the board's own server.
+2. **None of the owner's secrets inside it.** Only a GitHub token limited to that one repository and short-lived, and the member's own Claude credential.
+3. **The member's own Claude key.** Anthropic does not permit routing other people's requests through one person's Free, Pro or Max plan ([Claude Code legal and compliance](https://code.claude.com/docs/en/legal-and-compliance)); each member must bring an API key, billed to them.
+4. **Limits**: time, CPU, memory and disk per run, runs per person per day, a spending cap, outbound network limited to GitHub, the package registries and Anthropic.
+5. **Logs streamed back with secrets removed, and a kill that always works.**
+6. **Someone who pays** and a way to stop abuse (crypto mining is the usual one).
+
+Rough cost of the machine for one 10-minute round on 2 CPUs and 4 GB, from the public price lists (checked December 2026; they change):
+
+| Where | Price | One round |
+|---|---|---|
+| [Vercel Sandbox](https://vercel.com/docs/sandbox/pricing) | $0.128 per active CPU hour, $0.0212 per GB hour | about $0.02 to $0.06 |
+| [E2B](https://e2b.dev/pricing) | about $0.05 per vCPU hour, $0.016 per GiB hour; Pro plan $150 a month | about $0.03 |
+| [Modal](https://modal.com/pricing) | $0.142 per core hour, $0.024 per GiB hour | about $0.06 |
+| [GitHub Actions](https://docs.github.com/en/billing/reference/actions-runner-pricing) | $0.006 per minute, Linux 2-core | about $0.06 |
+| [GitHub Codespaces](https://docs.github.com/en/billing/concepts/product-billing/github-codespaces) | $0.18 per hour, 2-core | about $0.03 |
+| [Fly Machines](https://docs.fly.io/about/pricing) | about $33 a month for 1 performance CPU and 2 GB, billed by the second | about $0.01 |
+
+The machine is the small part. The model is the large one: at [API prices](https://platform.claude.com/docs/en/about-claude/pricing) (per million tokens in and out: Haiku 5.5 $0.10 and $0.50, Sonnet 5.6 $2 and $10, Opus 5.6 $4 and $20) a round that the runner's own log puts at $0.40 to $1.30 costs 10 to 50 times the machine it runs on.
