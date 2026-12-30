@@ -24,6 +24,7 @@ import { parseRepo } from './repo-cache.mjs';
 import { createGoogle, isGoogleUser } from './google.mjs';
 import { isPasswordUser } from './passwords.mjs';
 import { isGithubId } from './github-users.mjs';
+import { createGithubApp } from './github-app.mjs';
 import { DEFAULT_PRESET } from './loop/models.mjs';
 
 export const MEMBER_ROUTES = new Set([
@@ -32,7 +33,7 @@ export const MEMBER_ROUTES = new Set([
   'GET /api/auth/status', 'GET /api/auth/accounts', 'POST /api/auth/token', 'POST /api/auth/logout', 'POST /api/auth/default', 'POST /api/auth/reconnect',
   'GET /api/repo/account', 'POST /api/repo/account',
   'GET /api/settings', 'GET /api/chat/tools', 'POST /api/settings/claude', 'POST /api/settings/claude/remove', 'POST /api/settings/claude/test',
-  'GET /api/repos', 'GET /api/issues', 'GET /api/issue', 'GET /api/labels', 'GET /api/milestones', 'GET /api/assignees', 'GET /api/tree', 'GET /api/file',
+  'GET /api/repos', 'GET /api/github/access', 'GET /api/issues', 'GET /api/issue', 'GET /api/labels', 'GET /api/milestones', 'GET /api/assignees', 'GET /api/tree', 'GET /api/file',
   'POST /api/move', 'POST /api/issue/create', 'POST /api/issue/update', 'POST /api/issue/parent', 'POST /api/issue/comment', 'POST /api/label/create',
   'GET /api/providers', 'POST /api/providers/save', 'POST /api/providers/remove', 'POST /api/providers/test',
   'GET /api/loop', 'GET /api/loop/pr', 'POST /api/loop/pr/merge', 'POST /api/loop/pr/request-changes', 'POST /api/loop/pr/close', 'POST /api/loop/lint',
@@ -95,7 +96,9 @@ export function createUsers({ env = process.env, dataDir, apiBase, readOnly = fa
   const blocked = new Set(String(env.BLOCKED_GITHUB_LOGINS || '').split(',').map((s) => s.trim().toLowerCase()).filter(Boolean));
   const site = String(env.GITHUB_OAUTH_URL || 'https://github.com').replace(/\/+$/, '');
   /** The settings GitHub sign-in still lacks, by name. */
-  const missing = [!clientId && 'GITHUB_CLIENT_ID', !secret && 'GITHUB_CLIENT_SECRET', !owner && 'OWNER_GITHUB_LOGIN'].filter(Boolean);
+  // With the three GITHUB_APP_ settings, people sign in through a GitHub App and choose single repositories (github-app.mjs); the OAuth app is then not needed.
+  const app = createGithubApp({ env, apiBase, site, fetchImpl, warn });
+  const missing = app.enabled ? [!owner && 'OWNER_GITHUB_LOGIN'].filter(Boolean) : [!clientId && 'GITHUB_CLIENT_ID', !secret && 'GITHUB_CLIENT_SECRET', !owner && 'OWNER_GITHUB_LOGIN'].filter(Boolean);
   const enabled = methods.has('github') && !missing.length;
   const g = createGoogle(env); // made even when off: it takes the secret out of the environment
   const google = methods.has('google') ? g : { ...g, enabled: false, sessionSecret: '' };
@@ -103,10 +106,11 @@ export function createUsers({ env = process.env, dataDir, apiBase, readOnly = fa
 
   // PKCE (S256): the code GitHub sends back is worth nothing without the verifier, which only the browser that started holds.
   const newVerifier = () => randomBytes(48).toString('base64url');
-  const authorizeUrl = (state, redirect, verifier) => `${site}/login/oauth/authorize?${new URLSearchParams({ client_id: clientId, redirect_uri: redirect, scope: 'repo read:org', state, allow_signup: 'false', code_challenge: createHash('sha256').update(verifier).digest('base64url'), code_challenge_method: 'S256' })}`;
+  const authorizeUrl = (state, redirect, verifier) => app.enabled ? app.authorizeUrl(state, redirect, verifier) : `${site}/login/oauth/authorize?${new URLSearchParams({ client_id: clientId, redirect_uri: redirect, scope: 'repo read:org', state, allow_signup: 'false', code_challenge: createHash('sha256').update(verifier).digest('base64url'), code_challenge_method: 'S256' })}`;
 
   /** The signed-in GitHub user and their token, for the code GitHub sent back. */
   async function exchange(code, redirect, verifier) {
+    if (app.enabled) return app.exchange(code, redirect, verifier);
     const r = await fetchImpl(`${site}/login/oauth/access_token`, { method: 'POST', headers: { Accept: 'application/json' }, body: new URLSearchParams({ client_id: clientId, client_secret: secret, code, redirect_uri: redirect, code_verifier: verifier }), signal: AbortSignal.timeout(15000) });
     const token = (await r.json().catch(() => ({}))).access_token;
     if (!token) throw new Error('GitHub did not accept that sign-in. Try again.');
@@ -117,6 +121,8 @@ export function createUsers({ env = process.env, dataDir, apiBase, readOnly = fa
   }
   /** Take back a token that will not be kept (the person was refused). Best effort: unanswered, it stays unused and is held nowhere. */
   async function revoke(token) {
+    if (app.owns(token)) return void (await app.revoke(token));
+    if (!clientId || !secret) return; // a token from the OAuth app that is no longer set up here: only GitHub's own settings page can take it back
     try {
       await fetchImpl(`${apiBase}/applications/${encodeURIComponent(clientId)}/token`, {
         method: 'DELETE', signal: AbortSignal.timeout(8000), body: JSON.stringify({ access_token: token }),
@@ -129,6 +135,8 @@ export function createUsers({ env = process.env, dataDir, apiBase, readOnly = fa
    * theirs for this app (the person deleted their account here, or was blocked). Best effort, like revoke.
    */
   async function revokeGrant(token) {
+    if (app.owns(token)) return app.revokeGrant(token);
+    if (!clientId || !secret) return;
     try {
       const r = await fetchImpl(`${apiBase}/applications/${encodeURIComponent(clientId)}/grant`, {
         method: 'DELETE', signal: AbortSignal.timeout(8000), body: JSON.stringify({ access_token: token }),
@@ -146,7 +154,7 @@ export function createUsers({ env = process.env, dataDir, apiBase, readOnly = fa
   // A password user is shut out by turning them off in Settings, not by a list here.
   const isBlocked = (user) => (isPasswordUser(user) ? false : isGoogleUser(user) ? google.isBlocked(user) : !isOwner(user) && blocked.has(String(user?.login).toLowerCase()));
   /** What a user's sessions depend on: '' (nobody's are valid) once their way of signing in is turned off. */
-  const sessionSecret = (user) => (isPasswordUser(user) ? passwordKey() : isGoogleUser(user) ? google.sessionSecret : enabled ? `github-oauth:${secret}` : '');
+  const sessionSecret = (user) => (isPasswordUser(user) ? passwordKey() : isGoogleUser(user) ? google.sessionSecret : enabled ? app.sessionSecret || `github-oauth:${secret}` : '');
   /** The name of a user's own folder: one of the three id shapes, none of which holds a dot, a slash or a capital. */
   const folder = (id) => {
     if (isGoogleUser({ id }) || isPasswordUser({ id })) return id;
@@ -164,7 +172,7 @@ export function createUsers({ env = process.env, dataDir, apiBase, readOnly = fa
     // Not while a reply of theirs is running in it.
     if (hosted && !busy(user.id)) rmSync(dir, { recursive: true, force: true, maxRetries: 3, retryDelay: 50 });
     mkdirSync(dir, { recursive: true, mode: 0o700 });
-    const accounts = createAccounts({ dir, apiBase, readOnly, envToken: '', cliToken: () => '', maxOverrides: 200 });
+    const accounts = createAccounts({ dir, apiBase, readOnly, envToken: '', cliToken: () => '', maxOverrides: 200, app: () => (app.enabled ? app.cells(dir) : null) });
     const runner = memberRunner(accounts);
     m = {
       id: user.id, login: user.login, dir, accounts, runner,
@@ -194,5 +202,5 @@ export function createUsers({ env = process.env, dataDir, apiBase, readOnly = fa
   /** The ids of the people this process holds something of in memory or in its own folder. */
   const held = () => { const ids = new Set(members.keys()); try { for (const n of readdirSync(join(dataDir, '.users'))) ids.add(/^[1-9]\d{0,15}$/.test(n) ? Number(n) : n); } catch { /* no folder yet */ } return [...ids]; };
 
-  return { methods, enabled, missing, owner, ownerPinned: /^[1-9]\d{0,15}$/.test(ownerId), google, authorizeUrl, exchange, revoke, revokeGrant, held, isOwner, isOwnerLogin, isBlocked, member, remove, drop, newState, newVerifier, sameState, sessionSecret };
+  return { app, oauth: !!(clientId && secret), methods, enabled, missing, owner, ownerPinned: /^[1-9]\d{0,15}$/.test(ownerId), google, authorizeUrl, exchange, revoke, revokeGrant, held, isOwner, isOwnerLogin, isBlocked, member, remove, drop, newState, newVerifier, sameState, sessionSecret };
 }

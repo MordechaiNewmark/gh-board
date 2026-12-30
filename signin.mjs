@@ -2,6 +2,8 @@
 // (/privacy). Rendered here with no script
 // (the Content-Security-Policy allows none), and every secret is typed into a form and sent in the request body, so it
 // needs no URL encoding and stays out of addresses and history. Nothing here holds a key.
+import { PERMISSION_WORDS } from './github-app.mjs';
+
 export const readForm = (req) => new Promise((resolve) => {
   let text = '';
   req.on('data', (c) => { text += c; if (text.length > 16000) req.destroy(); }); // two 200-character passwords in any script fit
@@ -82,9 +84,9 @@ const GITHUB = '<svg viewBox="0 0 16 16" aria-hidden="true"><path fill="currentC
 const WARN = '<svg viewBox="0 0 16 16" aria-hidden="true"><path fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" d="M8 4.75v3.5M8 11v.01"/><circle cx="8" cy="8" r="6.75" fill="none" stroke="currentColor" stroke-width="1.5"/></svg>';
 
 const alert = (id, text) => `<p class="alert" id="${id}" role="alert">${WARN}<span>${esc(text)}</span></p>`;
-const page = (res, status, title, body, kind = '') => {
+const page = (res, status, title, body, kind = '', head = '') => {
   res.writeHead(status, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' });
-  res.end(`<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><title>${esc(title)}</title>
+  res.end(`<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">${head}<title>${esc(title)}</title>
 <link rel="manifest" href="/manifest.webmanifest"><link rel="apple-touch-icon" href="/apple-touch-icon.png"><meta name="mobile-web-app-capable" content="yes"><meta name="apple-mobile-web-app-capable" content="yes"><meta name="apple-mobile-web-app-title" content="gh-board">
 <style>${CSS}</style></head>
 <body><main${kind ? ` class="${kind}"` : ''}><p class="brand">${MARK}gh-board</p>${body}</main></body></html>`);
@@ -97,8 +99,9 @@ const FIRST = 'Locked. Enter your access key.';
  * The words of a plain first visit (the default, or "Sign in with ..., or enter the access key.") are not a problem and are not shown as one.
  * `open`: anyone with a GitHub account can join, so the page says what GitHub will ask for and what is kept, and links to /privacy.
  * `encrypted`: what people store is encrypted (the hosted board); on a board on someone's computer it is kept in files there.
+ * `app`: GitHub sign-in goes through the board's GitHub App, so the person chooses the repositories: the page says so, whoever may join.
  */
-export function locked(req, res, url, message = FIRST, { github = false, google = false, password = false, open = false, encrypted = false, email = '', focus = '', status = 401 } = {}) {
+export function locked(req, res, url, message = FIRST, { github = false, google = false, password = false, open = false, encrypted = false, app = false, email = '', focus = '', status = 401 } = {}) {
   if (url.pathname.startsWith('/api/')) { res.writeHead(401, { 'Content-Type': 'text/plain' }); return res.end(message); }
   const problem = !message || message === FIRST || /^Sign in with .+, or enter the access key\.$/.test(message) ? '' : String(message);
   const sso = google || github, only = !sso && !password; // only: the access key is the one way in
@@ -115,7 +118,9 @@ export function locked(req, res, url, message = FIRST, { github = false, google 
   const foot = alone ? (joining ? 'Anyone with a GitHub account can join.' : 'Only people added by the owner of this board can sign in.')
     : [google && 'New here? Continue with Google to get your own space.', github && (joining ? 'Anyone with a GitHub account can join with GitHub.' : 'GitHub sign-in is for people the owner of this board has added.'), password && (sso ? (joining ? 'Email accounts and new passwords come from the owner.' : 'Email accounts and new passwords come from the owner too.') : 'No account, or forgot your password? Ask the owner of this board.')].filter(Boolean).join(' ');
   // Said before the button is pressed: what GitHub is about to ask for and why, and what is kept here.
-  const told = joining ? `<p class="foot">GitHub will ask you to give this board read and write access to your repositories, private ones included, and to see which organizations you are in. The board uses it to show your issues and code and to make the changes you ask for.</p>
+  const kept = `<p class="foot">Your keys and chats are ${encrypted ? 'stored encrypted' : 'kept on the computer that runs this board'}, apart from everyone else's. <a href="/privacy">What this board stores</a></p>`;
+  const told = github && app ? `<p class="foot">GitHub will ask you to confirm who you are. You then choose, on GitHub's own page, which repositories this board may use: all of them or single ones, and you can change that at any time. In those the board can work with ${PERMISSION_WORDS}. It cannot open your other private repositories.</p>
+${kept}` : joining ? `<p class="foot">GitHub will ask you to give this board read and write access to your repositories, private ones included, and to see which organizations you are in. The board uses it to show your issues and code and to make the changes you ask for.</p>
 <p class="foot">Your keys and chats are ${encrypted ? 'stored encrypted' : 'kept on the computer that runs this board'}, apart from everyone else's. <a href="/privacy">What this board stores</a></p>` : '';
   page(res, status, 'gh-board sign in', `<h1>Sign in</h1>
 ${at === 'top' ? alert('sso-problem', problem) : ''}${sso ? `<div class="stack">${google ? `<a class="btn sso" href="/auth/google">${GOOGLE}Continue with Google</a>` : ''}${github ? `<a class="btn ${alone ? 'primary gh' : 'sso'}" href="/auth/github">${GITHUB}Continue with GitHub</a>` : ''}</div>` : ''}
@@ -162,7 +167,8 @@ const contactLine = (v) => {
  * @param {{ hosted: boolean, contact?: string, idleHours: number, maxDays: number, chats: number, storageMb: number,
  *   chatKb: number, sweepMinutes: number, signInMinutes: number, github: boolean }} o
  */
-export function privacy(res, { hosted, contact = '', idleHours, maxDays, chats, storageMb, chatKb, sweepMinutes, signInMinutes, github, others = false, computerDays = 90 }) {
+export function privacy(res, { hosted, contact = '', idleHours, maxDays, chats, storageMb, chatKb, sweepMinutes, signInMinutes, github, others = false, computerDays = 90, app = false, oauthToo = false }) {
+  app = app && github; // sign-in goes through the board's GitHub App: people choose the repositories
   const who = contactLine(contact);
   page(res, 200, 'gh-board: what this board stores', `<h1>What this board stores</h1>
 <p class="lead">This board is run by one person, its owner. This page says what it keeps about you when you sign in, who can reach it, and how you delete it. It is about people who are not the owner.</p>
@@ -170,7 +176,9 @@ export function privacy(res, { hosted, contact = '', idleHours, maxDays, chats, 
 <h2>What is stored</h2>
 <ul>
 <li>Who you are: ${github ? 'your GitHub account number, your username, the address of your profile picture, the date you were added or joined, and whether you joined by yourself' : 'the email you sign in with and, if the owner added you by email, the date'}.${github && others ? ' If you sign in with an email or with Google instead: that email or Google account number and, if the owner added you by email, the date and a one-way code of your password.' : ''}</li>
-<li>Your GitHub access: the token GitHub gives the board when you sign in with GitHub, and the token of any other GitHub account you connect. With it the board acts on your repositories as you.</li>
+${app
+    ? `<li>Your GitHub access: two tokens GitHub gives the board when you sign in with GitHub. The first works for eight hours. The second lets the board get a new pair without asking you again, for up to six months after you last used the board. With them the board acts as you, only in the repositories you chose on GitHub, and there only on ${PERMISSION_WORDS}. It cannot open your other private repositories. If you connect another GitHub account with a token of your own, that token is stored too, and reaches whatever you gave it.</li>`
+    : '<li>Your GitHub access: the token GitHub gives the board when you sign in with GitHub, and the token of any other GitHub account you connect. With it the board acts on your repositories as you.</li>'}
 <li>The AI keys you add (Anthropic, OpenAI, Google Gemini) and the models you choose.</li>
 <li>Your chats: what you wrote, the answers, the changes the assistant proposed, the names of files you attached, and which repository each chat is about.</li>
 ${hosted ? '<li>If you connect your computer: its name, the folder and the list of repositories it reports, and the key it proves itself with. They are kept until you disconnect the computer or delete your account, or until ${computerDays} days after the computer last asked the board for work. What the board asks your computer to do, and its answers, wait there for a few minutes at most.</li>\n' : ''}<li>Your sign-in: one record for each browser you are signed in on, with your account number and username and the times it was made and last used.</li>
@@ -209,8 +217,24 @@ ${hosted
 
 <h2>How to delete it</h2>
 <ul>
-<li>Everything at once: Settings, Sign-in session, Delete my account. It deletes your saved keys, your GitHub connection, your chats${hosted ? ', the connection to your computer' : ''} and your place in the list of people, ends your sign-in on every browser, ${github ? 'asks GitHub to cancel the access you gave this board, ' : ''}and signs you out. Two things are left: the records of the sign-ins it ended, which hold your account number and username and expire within ${idleHours} hours, and a number kept under your account number, which is what keeps those sign-ins ended. The counts expire by themselves.${hosted ? ` Other running copies of the server drop their working copies the next time they are used, within about ${sweepMinutes} minutes, or when they stop.` : ''}</li>
+<li>Everything at once: Settings, Sign-in session, Delete my account. It deletes your saved keys, your GitHub connection, your chats${hosted ? ', the connection to your computer' : ''} and your place in the list of people, ends your sign-in on every browser, ${github ? 'asks GitHub to cancel the access you gave this board, ' : ''}and signs you out.${app ? ' The board cannot take its app off your GitHub account: it stays listed there, with nothing here that could use it, until you remove it on GitHub (below).' : ''} Two things are left: the records of the sign-ins it ended, which hold your account number and username and expire within ${idleHours} hours, and a number kept under your account number, which is what keeps those sign-ins ended. The counts expire by themselves.${hosted ? ` Other running copies of the server drop their working copies the next time they are used, within about ${sweepMinutes} minutes, or when they stop.` : ''}</li>
 <li>One thing: delete a chat from the list of chats, remove a key in Settings, or disconnect a GitHub account under GitHub accounts.</li>
-${github ? `<li>At GitHub: you can cancel this board's access yourself at any time, at ${link('https://github.com/settings/applications', 'github.com/settings/applications')}.</li>\n` : ''}</ul>
+${app ? `<li>At GitHub: you can change which repositories the board may use, or remove it, at any time at ${link('https://github.com/settings/installations', 'github.com/settings/installations')}, and cancel the sign-in itself at ${link('https://github.com/settings/apps/authorizations', 'github.com/settings/apps/authorizations')}. A repository you take away stops working here at once.</li>
+<li>If you signed in here before the board let people choose repositories, GitHub gave it access to all of them then. ${oauthToo ? 'The first time you sign in the new way, the board throws that access away and asks GitHub to cancel it.' : 'The first time you sign in the new way, the board throws that access away. It can no longer ask GitHub to cancel it for you:'} You can check, and cancel it yourself, at ${link('https://github.com/settings/applications', 'github.com/settings/applications')}.</li>\n`
+    : github ? `<li>At GitHub: you can cancel this board's access yourself at any time, at ${link('https://github.com/settings/applications', 'github.com/settings/applications')}.</li>\n` : ''}</ul>
 ${who ? `<h2>Questions</h2>\n<p>${who}</p>\n` : ''}<p class="back"><a href="/">Back to the board</a></p>`, 'doc');
+}
+
+/**
+ * Where GitHub sends a person after they chose repositories for the board's GitHub App, or asked an organization for it.
+ * Public and the same for everyone: it changes nothing and trusts nothing in the address (GitHub's own advice: the
+ * installation id there can be made up). What the person may use is asked of GitHub with their own sign-in, in the app.
+ * A page, not a redirect: the browser is arriving from GitHub and would withhold the sign-in cookie from a redirect.
+ */
+export function repositoriesChosen(res, action) {
+  const asked = action === 'request';
+  const to = asked ? '/?access=asked' : '/?access=changed';
+  page(res, 200, asked ? 'gh-board: waiting for approval' : 'gh-board: repositories saved', `<h1>${asked ? 'Waiting for approval' : 'Repositories saved'}</h1>
+<p class="lead">${asked ? 'GitHub has asked an owner of that organization to approve this. Its repositories show on the board once they do.' : 'The board now uses the repositories you chose.'}</p>
+<a class="btn primary" href="${to}">Back to the board</a>`, '', asked ? '' : `<meta http-equiv="refresh" content="0;url=${to}">`);
 }
