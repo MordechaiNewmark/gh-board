@@ -37,6 +37,23 @@ const STORES = {
 const person = (i) => ({ id: 1000 + i, login: `user-${i}` });
 
 for (const [kind, store] of Object.entries(STORES)) {
+  test(`${kind}: someone the owner added counts as arrived only after signing in, and never after being removed`, async () => {
+    const { a, b } = store({ mode: 'open' });
+    const here = async () => [...await b.arrivals()].sort();
+    await a.arrived(2); assert.deepEqual(await here(), [], 'not on the list: nothing is kept');
+    await a.add('bob'); await a.add('carol'); assert.deepEqual(await here(), []);
+    await a.arrived(2); await b.arrived(2); assert.deepEqual(await here(), [2]);
+    assert.deepEqual(await b.blocked(), [], 'the note is not a blocked person');
+    assert.equal((await b.gate(2)).blocked, false);
+    await a.add('bob'); assert.deepEqual(await here(), [2], 'adding them again changes nothing');
+    await a.remove(2); assert.deepEqual(await here(), []);
+    await a.add('bob'); assert.deepEqual(await here(), [], 'invited afresh');
+    await a.arrived(2); await a.block({ id: 2 }); assert.deepEqual(await here(), []);
+    await a.join({ id: 1001, login: 'user-1' }); await a.arrived(1001); assert.deepEqual(await here(), [], 'joined by themselves: shown by that already');
+    for (const id of ['2', null, 0, 'signup']) await a.arrived(id);
+    assert.deepEqual(await here(), []);
+  });
+
   test(`${kind}: who can join is GITHUB_SIGNUP until the owner chooses; then the stored choice, on every instance at once; unreadable is closed`, async () => {
     const closed = store();
     assert.deepEqual(await closed.a.signup(), { mode: 'invited', source: 'default' });
@@ -337,4 +354,16 @@ test('saved chats of a member: capped in number and in total size, the oldest go
   const owner = vaultConversations(vault, undefined);
   for (const id of ['chat-eeeeeee1', 'chat-eeeeeee2', 'chat-eeeeeee3', 'chat-eeeeeee4', 'chat-eeeeeee5']) await add(owner, id, 60_000);
   assert.equal((await sizes(owner)).length, 5);
+});
+
+test('someone who joined by themselves and is then invited by name is not shown as missing; one removed while signing in leaves no note', async () => {
+  const list = fileUsers(join(dir, `arr-${++n}.json`), Date.now, 'unreadable'), real = fileUsers(join(dir, `arr-door-${n}.json`), Date.now, 'unreadable');
+  const g = createGithubUsers({ store: list, door: real, ...rules, mode: 'open' });
+  await g.join({ id: 2, login: 'bob' }); await g.add('bob');
+  assert.deepEqual([...await g.arrivals()], [2]);
+  await g.add('carol');
+  const slow = createGithubUsers({ store: list, door: { ...real, put: async (...x) => { await list.drop(['3']); return real.put(...x); } }, ...rules });
+  await slow.arrived(3);
+  assert.deepEqual([...await g.arrivals()], [2]);
+  assert.equal(await g.has(3), null, 'and they are not put back on the list');
 });

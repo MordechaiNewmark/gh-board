@@ -564,8 +564,10 @@ missing.
   it up, and change the setting before you rename your account.
 - **Anyone else** only once the owner has added them in **Settings > Users** by GitHub username. The board asks GitHub
   who that is (`GET /users/<name>`, with the owner's account, or without one) and keeps the account's numeric id, its
-  username and avatar at that moment, and the date. Only personal accounts can be added, not organizations. Nothing is
-  sent to the person: the owner tells them the address of the board.
+  username and avatar at that moment, and the date. Only personal accounts can be added, not organizations. **Invite
+  someone** writes a message with the address and the steps; the board sends nothing itself, the owner sends it (copy,
+  Gmail, mail app, share menu). Until their first sign-in the person shows as invited: that is a note `seen:<id>` kept
+  beside the blocked people, never in their entry on the list, so a slow sign-in cannot put a removed person back.
 - **Membership is the numeric id, never the name.** A person who renames their account keeps access; someone who
   registers the old name does not get in. (Adding that name again adds the new account, as a different person.)
 - **Someone who was not added** is sent back to the sign-in page with a line naming the username they came with, asking

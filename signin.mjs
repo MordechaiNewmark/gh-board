@@ -175,7 +175,7 @@ export function privacy(res, { hosted, contact = '', idleHours, maxDays, chats, 
 
 <h2>What is stored</h2>
 <ul>
-<li>Who you are: ${github ? 'your GitHub account number, your username, the address of your profile picture, the date you were added or joined, and whether you joined by yourself' : 'the email you sign in with and, if the owner added you by email, the date'}.${github && others ? ' If you sign in with an email or with Google instead: that email or Google account number and, if the owner added you by email, the date and a one-way code of your password.' : ''}</li>
+<li>Who you are: ${github ? 'your GitHub account number, your username, the address of your profile picture, the date you were added or joined, whether you joined by yourself, and, if the owner invited you, whether you have signed in since' : 'the email you sign in with and, if the owner added you by email, the date'}.${github && others ? ' If you sign in with an email or with Google instead: that email or Google account number and, if the owner added you by email, the date and a one-way code of your password.' : ''}</li>
 ${app
     ? `<li>Your GitHub access: two tokens GitHub gives the board when you sign in with GitHub. The first works for eight hours. The second lets the board get a new pair without asking you again, for up to six months after you last used the board. With them the board acts as you, only in the repositories you chose on GitHub, and there only on ${PERMISSION_WORDS}. It cannot open your other private repositories. If you connect another GitHub account with a token of your own, that token is stored too, and reaches whatever you gave it.</li>`
     : '<li>Your GitHub access: the token GitHub gives the board when you sign in with GitHub, and the token of any other GitHub account you connect. With it the board acts on your repositories as you.</li>'}
@@ -210,7 +210,7 @@ ${hosted
 
 <h2>Who can reach it</h2>
 <p>You, when you are signed in. Other people who use this board cannot: each person's data is kept apart and every request is checked against the person who is signed in.</p>
-<p>The owner runs the server and holds the encryption key, so the owner is technically able to read everything stored here, your keys and chats included. The board gives the owner no page that shows them: in the app the owner sees your username, your picture, the date you joined, and can remove or block you.</p>
+<p>The owner runs the server and holds the encryption key, so the owner is technically able to read everything stored here, your keys and chats included. The board gives the owner no page that shows them: in the app the owner sees your username, your picture, the date you joined or were invited, whether you have signed in since an invite, and can remove or block you.</p>
 <p>${hosted ? 'The companies that host the server and the database handle the data as well, and keep their own logs of requests.' : 'Anyone who can use that computer with the owner\'s rights can read the files.'}</p>
 
 <h2>What leaves the board</h2>

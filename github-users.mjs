@@ -23,7 +23,8 @@ const MAX_PEOPLE = 500;
 const MAX_BLOCKED = 2000;
 export const MAX_MEMBERS = 20; // fits a small free database with the default storage for each member; raise it with MAX_MEMBERS
 export const FULL = 'This board is full, so it is not taking new people right now. Try again another day, or ask the owner of this board to add you.';
-const SIGNUP = 'signup'; // the field of the door that holds the owner's choice; every other field is a blocked person's id
+const SIGNUP = 'signup'; // the field of the door that holds the owner's choice
+const seen = (id) => `seen:${id}`; // a field of the door: someone the owner added has signed in. Every other field is a blocked person's id
 
 /** GITHUB_SIGNUP: "open" or "invited". Unset means invited; anything else means invited too, with one warning. */
 export function signupDefault(env = process.env, warn = console.warn) {
@@ -101,6 +102,24 @@ export function createGithubUsers({ store, seal = JSON.stringify, open = (v) => 
     async list() {
       need();
       return [...(await store.all())].map(([f, v]) => person(v, f)).filter(Boolean).sort((a, b) => String(a.addedAt).localeCompare(String(b.addedAt)) || a.id - b.id);
+    },
+
+    /**
+     * Someone the owner added has signed in: Settings > Users shows them as invited until then. The note is kept at the
+     * door, never written over their place on the list, so a sign-in that is slow cannot put a removed person back.
+     */
+    async arrived(id) {
+      if (!available || !door || !isGithubId(id)) return;
+      const here = async () => person((await store.fields([String(id)]))[0], String(id));
+      const who = await here();
+      if (!who || who.self || (await door.fields([seen(id)]))[0]) return;
+      await door.put(seen(id), '1');
+      if (!(await here())) await door.drop([seen(id)]); // removed meanwhile
+    },
+    /** The ids of the people the owner added who have signed in since. */
+    async arrivals() {
+      if (!available || !door) return new Set();
+      return new Set([...(await door.all()).keys()].filter((f) => f.startsWith('seen:')).map((f) => githubId(f.slice(5))).filter((n) => n !== null));
     },
 
     /** Of these ids, the ones on the list: one question for all of them. */
@@ -192,10 +211,11 @@ export function createGithubUsers({ store, seal = JSON.stringify, open = (v) => 
       const field = String(who.id);
       const [have] = await door.fields([field]);
       const was = shut(have, field);
-      if (!was && (await door.size()) > MAX_BLOCKED) throw say(400, `This board keeps up to ${MAX_BLOCKED} blocked people. Unblock someone first.`);
+      if (!was && [...(await door.all()).keys()].filter((f) => githubId(f) !== null).length >= MAX_BLOCKED) throw say(400, `This board keeps up to ${MAX_BLOCKED} blocked people. Unblock someone first.`);
       const at = was ? Date.parse(was.blockedAt) || now() : now();
       await door.put(field, seal({ t: 'blocked', id: who.id, login: who.login, at }));
       await store.drop([field]);
+      await door.drop([seen(who.id)]);
       return { person: { id: who.id, login: who.login, blockedAt: iso(at) } };
     },
     /** Let a blocked person in again: they are not put back on the list, they may be added or join like anyone. Returns the id. */
@@ -229,6 +249,8 @@ export function createGithubUsers({ store, seal = JSON.stringify, open = (v) => 
         if (!have && [...all].filter(([f, v]) => person(v, f)).length >= MAX_PEOPLE) throw say(400, `This board keeps up to ${MAX_PEOPLE} people. Remove someone first.`);
         // Someone already here keeps their date; their username and picture are brought up to date.
         const addedAt = have ? Date.parse(have.addedAt) || now() : now();
+        if (door && !have) await door.drop([seen(found.id)]); // invited afresh
+        else if (door && have.self) await door.put(seen(found.id), '1'); // joined by themselves before: no longer marked so, and not waiting for them
         await store.put(field, seal({ t: 'github', id: found.id, login, avatar, addedAt }));
         return { person: { id: found.id, login, avatar, addedAt: iso(addedAt) }, already: !!have };
       });
@@ -239,6 +261,7 @@ export function createGithubUsers({ store, seal = JSON.stringify, open = (v) => 
       need();
       const n = checkId(id);
       await store.drop([String(n)]);
+      if (door) await door.drop([seen(n)]);
       return n;
     },
   };

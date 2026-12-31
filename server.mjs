@@ -1502,8 +1502,9 @@ async function refreshShown() {
 }
 /** Settings > Users: the list, the blocked people and the choice, read together. */
 async function peopleView() {
-  const [people, blocked, signup] = await Promise.all([githubPeople.list(), githubPeople.blocked(), githubPeople.signup()]);
-  return { people, blocked, signup: { ...signup, default: SIGNUP_DEFAULT, cap: githubPeople.cap, storageMb: LIMITS.storageMb, pinned: OWNER_PINNED } };
+  const [people, blocked, signup, here] = await Promise.all([githubPeople.list(), githubPeople.blocked(), githubPeople.signup(), githubPeople.arrivals()]);
+  return { people: people.map((p) => (here.has(p.id) ? { ...p, signedIn: true } : p)), blocked, choosesRepos: users.app.enabled, // choosesRepos: what the invite says about GitHub's page
+    signup: { ...signup, default: SIGNUP_DEFAULT, cap: githubPeople.cap, storageMb: LIMITS.storageMb, pinned: OWNER_PINNED } };
 }
 const githubOn = () => { if (!users.methods.has('github')) throw Object.assign(new Error('Signing in with GitHub is switched off on this board. To use it, add "github" to LOGIN_METHODS.'), { http: 400 }); };
 /** Ends every session of one person the owner added. Never called without an id: that would sign the whole board out. */
@@ -1741,7 +1742,10 @@ async function githubSignIn(req, res, url, secure) {
       }
     }
     if (problem) status = 403;
-    else session = (await sessions.signInUser(user)).token;
+    else {
+      session = (await sessions.signInUser(user)).token;
+      if (!users.isOwner(user)) await githubPeople.arrived(user.id).catch(() => {}); // only what Settings > Users shows: never a reason to refuse them
+    }
   } catch (e) { problem = redact(e.message || e).replace(/[<>&]/g, ''); status = 401; }
   // A token that is not kept is taken back at GitHub before the answer goes out: it is held nowhere, and should open nothing.
   if (token && !keep) await users.revoke(token);

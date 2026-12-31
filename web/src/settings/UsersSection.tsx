@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useId, useRef, useState, type FormEvent } from "react";
-import { BanIcon, CheckIcon, CopyIcon, LinkIcon, Loader2Icon, RotateCcwIcon, Trash2Icon } from "lucide-react";
+import { BanIcon, CheckIcon, CopyIcon, LinkIcon, Loader2Icon, MailIcon, RotateCcwIcon, Trash2Icon } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
@@ -9,17 +9,18 @@ import { Menu, MenuItem, MenuSeparator, MoreButton } from "@/components/menu";
 import { UserAvatar } from "@/components/issue-bits";
 import { api, errMsg } from "@/lib/api";
 import { cn } from "@/lib/utils";
+import { Invite } from "./Invite";
 import { PaneHead, Problem, SubHead, codeBox, inlineCode } from "./bits";
 
 type User = { id: string; email: string; status: "invited" | "active" | "disabled"; createdAt: string; lastSignInAt: string | null };
-/* Someone the owner added for GitHub sign-in: known by their GitHub id, shown by the username they had when added. */
-type Person = { id: number; login: string; avatar: string; addedAt: string | null; self?: boolean };
+/* Someone the owner added for GitHub sign-in: known by their GitHub id, shown by the username they had when added. signedIn: they have come in since. */
+type Person = { id: number; login: string; avatar: string; addedAt: string | null; self?: boolean; signedIn?: boolean };
 /* Someone the owner blocked: only the id and the name are kept. */
 type Blocked = { id: number; login: string; blockedAt: string | null };
 /* Who can join. source: "saved" is the choice made here, "default" comes from GITHUB_SIGNUP, "unreadable" means the saved choice could not be read (closed). pinned: OWNER_GITHUB_ID is set. */
 type Signup = { mode: "open" | "invited"; source: "saved" | "default" | "unreadable"; default: "open" | "invited"; cap: number; storageMb?: number; pinned: boolean };
 /* ready: GitHub sign-in is set up (missing: the settings it lacks). available: there is somewhere to keep the list. */
-type Github = { ready: boolean; missing: string[]; owner: string; available: boolean; reason: string; people: Person[]; blocked: Blocked[]; signup: Signup };
+type Github = { ready: boolean; missing: string[]; owner: string; available: boolean; reason: string; people: Person[]; blocked: Blocked[]; signup: Signup; choosesRepos?: boolean };
 /* github and password say which ways of signing in are switched on (LOGIN_METHODS); the rest is about email users. */
 type Users = { available: boolean; reason?: string; me: { email: string } | null; users: User[]; password?: boolean; github?: Github | null };
 /* A one-time link, held only in this pane: the server does not give it out a second time. */
@@ -39,12 +40,9 @@ export function UsersSection({ open }: { open: boolean }) {
   const [failed, setFailed] = useState(""); // the list could not be loaded
   const [error, setError] = useState(""); // an action on email users failed
   const [ghError, setGhError] = useState(""); // an action on GitHub people failed
-  const [name, setName] = useState("");
+  const [inviting, setInviting] = useState(""); // the person on the list whose invite is shown again
   const [blockName, setBlockName] = useState("");
   const [modeNote, setModeNote] = useState(""); // what changing who can join just did
-  const [added, setAdded] = useState<{ login: string; already: boolean } | null>(null);
-  const [addressCopied, setAddressCopied] = useState(false);
-  const addedBox = useRef<HTMLDivElement>(null);
   const [busy, setBusy] = useState("");
   const [email, setEmail] = useState("");
   const [link, setLink] = useState<OneTime | null>(null);
@@ -60,11 +58,10 @@ export function UsersSection({ open }: { open: boolean }) {
   }, []);
   useEffect(() => {
     // The link is gone once the pane is left: it is a way in, and must not sit on a screen someone comes back to.
-    if (!open) { setError(""); setGhError(""); setLink(null); setCopied(false); setAsk(null); setMine(null); setEmail(""); setName(""); setBlockName(""); setModeNote(""); setAdded(null); setAddressCopied(false); return; }
+    if (!open) { setError(""); setGhError(""); setLink(null); setCopied(false); setAsk(null); setMine(null); setEmail(""); setInviting(""); setBlockName(""); setModeNote(""); return; }
     void load();
   }, [open, load]);
   useEffect(() => { if (link) linkBox.current?.focus(); }, [link]);
-  useEffect(() => { if (added) addedBox.current?.focus(); }, [added]);
 
   const run = async (what: string, fn: () => Promise<void>, fail: (text: string) => void = setError) => {
     if (busy) return;
@@ -74,13 +71,14 @@ export function UsersSection({ open }: { open: boolean }) {
   };
   /* ---- GitHub people ---- */
   const address = window.location.origin;
-  const addPerson = (e: FormEvent) => {
-    e.preventDefault();
-    void run("gh-add", async () => {
-      const r = await api<{ person: Person; already: boolean }>("/api/users/github/add", { login: name.trim() });
-      setData((d) => d && d.github ? { ...d, github: { ...d.github, people: [...d.github.people.filter((x) => x.id !== r.person.id), r.person] } } : d);
-      setName(""); setAddressCopied(false); setAdded({ login: r.person.login, already: r.already });
-    }, setGhError);
+  const addPerson = async (login: string) => {
+    const r = await api<{ person: Person; already: boolean }>("/api/users/github/add", { login });
+    setData((d) => {
+      if (!d?.github) return d;
+      const was = d.github.people.find((x) => x.id === r.person.id);
+      return { ...d, github: { ...d.github, people: [...d.github.people.filter((x) => x.id !== r.person.id), { ...r.person, signedIn: r.already && (was?.signedIn || was?.self) }] } };
+    });
+    return { login: r.person.login, already: r.already };
   };
   const setMode = (mode: Signup["mode"]) => {
     if (!gh || mode === gh.signup.mode && gh.signup.source === "saved") return;
@@ -99,7 +97,6 @@ export function UsersSection({ open }: { open: boolean }) {
     run: async () => {
       await api("/api/users/github/remove", { id: p.id });
       setData((d) => d && d.github ? { ...d, github: { ...d.github, people: d.github.people.filter((x) => x.id !== p.id) } } : d);
-      if (added?.login === p.login) setAdded(null);
     },
   });
   const blockPerson = (p: { id?: number; login: string }) => setAsk({
@@ -109,7 +106,6 @@ export function UsersSection({ open }: { open: boolean }) {
       const r = await api<{ person: Blocked }>("/api/users/github/block", p.id ? { id: p.id } : { login: p.login });
       setData((d) => d && d.github ? { ...d, github: { ...d.github, people: d.github.people.filter((x) => x.id !== r.person.id), blocked: [...d.github.blocked.filter((x) => x.id !== r.person.id), r.person] } } : d);
       setBlockName("");
-      if (added?.login === r.person.login) setAdded(null);
     },
   });
   const blockByName = (e: FormEvent) => { e.preventDefault(); const login = blockName.trim().replace(/^@/, ""); if (login) blockPerson({ login }); };
@@ -117,7 +113,6 @@ export function UsersSection({ open }: { open: boolean }) {
     await api("/api/users/github/unblock", { id: b.id });
     setData((d) => d && d.github ? { ...d, github: { ...d.github, blocked: d.github.blocked.filter((x) => x.id !== b.id) } } : d);
   }, setGhError);
-  const copyAddress = async () => { try { await navigator.clipboard.writeText(address); setAddressCopied(true); } catch { setGhError("Could not copy. Select the address and copy it yourself."); } };
   /* ---- email users ---- */
   const put = (u: User) => setData((d) => d && { ...d, users: d.users.map((x) => (x.id === u.id ? u : x)) });
   const show = (l: OneTime) => { setCopied(false); setLink(l); };
@@ -206,26 +201,7 @@ export function UsersSection({ open }: { open: boolean }) {
           )}
 
           {gh.ready && gh.available && (
-            <form className="flex flex-col gap-1.5" onSubmit={addPerson}>
-              <Label htmlFor={`${id}-gh`} className="text-[13px]">Add a person by GitHub username</Label>
-              <div className="flex flex-wrap gap-2">
-                <Input id={`${id}-gh`} autoComplete="off" autoCapitalize="none" autoCorrect="off" spellCheck={false} maxLength={80} placeholder="octocat" aria-describedby={`${id}-gh-how`} className="min-w-48 flex-1" value={name} onChange={(e) => setName(e.target.value)} />
-                <Button type="submit" disabled={!!busy || !name.trim()}>{busy === "gh-add" && <Loader2Icon className="animate-spin" />}Add</Button>
-              </div>
-              <p id={`${id}-gh-how`} className="text-[12.5px] leading-relaxed text-muted-foreground">Personal accounts only, not organizations. Nothing is sent to them: you tell them the address of this board.</p>
-            </form>
-          )}
-
-          {added && (
-            <div ref={addedBox} tabIndex={-1} role="group" aria-label={`${added.login} can sign in`} className="flex flex-col gap-2.5 rounded-xl border p-3 outline-none">
-              <p className="text-[13px] leading-relaxed [overflow-wrap:anywhere]"><b className="font-medium">{added.already ? `${added.login} was already on the list.` : `${added.login} can now sign in.`}</b> Send them the address of this board. There they choose Continue with GitHub.</p>
-              <code className={cn(codeBox, "select-all")}>{address}</code>
-              <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
-                <Button type="button" variant="outline" onClick={copyAddress}>{addressCopied ? <CheckIcon className="text-success" /> : <CopyIcon />}{addressCopied ? "Copied" : "Copy address"}</Button>
-                <Button type="button" variant="ghost" onClick={() => setAdded(null)}>Done</Button>
-                <span role="status" className="sr-only">{addressCopied ? "Address copied" : ""}</span>
-              </div>
-            </div>
+            <Invite key={String(open)} choosesRepos={!!gh.choosesRepos} needsLogin={!joinOpen || full} again={inviting} disabled={!!busy} onClose={() => setInviting("")} add={addPerson} />
           )}
           {ghError && <Problem text={ghError} />}
 
@@ -247,9 +223,10 @@ export function UsersSection({ open }: { open: boolean }) {
                     <UserAvatar login={p.login} src={p.avatar || undefined} size={28} className="ring-0" />
                     <div className="min-w-0 flex-1">
                       <p className="truncate text-[13.5px]" title={p.login}>{p.login}</p>
-                      <p className="text-[12.5px] text-muted-foreground">{p.self ? (p.addedAt ? `Joined by themselves ${day(p.addedAt)}` : "Joined by themselves") : p.addedAt ? `Added by you ${day(p.addedAt)}` : "Added by you"}</p>
+                      <p className="text-[12.5px] text-muted-foreground">{p.self ? (p.addedAt ? `Joined by themselves ${day(p.addedAt)}` : "Joined by themselves") : p.signedIn ? (p.addedAt ? `Added by you ${day(p.addedAt)}, has signed in` : "Added by you, has signed in") : p.addedAt ? `Invited ${day(p.addedAt)}, has not signed in yet` : "Invited, has not signed in yet"}</p>
                     </div>
                     <Menu label={`Actions for ${p.login}`} align="end" trigger={<MoreButton label={`More for ${p.login}`} disabled={!!busy} />}>
+                      {!p.self && !p.signedIn && gh.ready && <MenuItem icon={MailIcon} onSelect={() => setInviting(p.login)}>Show invite</MenuItem>}
                       <MenuItem icon={BanIcon} onSelect={() => blockPerson(p)}>Block</MenuItem>
                       <MenuSeparator />
                       <MenuItem icon={Trash2Icon} danger onSelect={() => removePerson(p)}>Remove</MenuItem>
@@ -257,7 +234,7 @@ export function UsersSection({ open }: { open: boolean }) {
                   </li>
                 ))}
               </ul>
-              {!gh.people.length && <p className="py-1 text-[13px] text-muted-foreground">{joinOpen ? "Nobody else yet. People appear here when they join, or when you add them above." : "Nobody else yet. Add a person by their GitHub username above."}</p>}
+              {!gh.people.length && <p className="py-1 text-[13px] text-muted-foreground">{joinOpen ? "Nobody else yet. People appear here when they join, or when you invite them by username." : "Nobody else yet. Invite someone above."}</p>}
               <p className="pt-1 text-[12.5px] leading-relaxed text-muted-foreground">A person is remembered by their GitHub account, not by the name: if they rename the account they keep access, and nobody who takes the old name gets in.</p>
             </div>
           )}

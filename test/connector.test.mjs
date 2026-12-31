@@ -106,6 +106,8 @@ test('an idle computer costs two database commands per poll', async () => {
   await c.pair({ address, code: (await relay.newCode(9)).code });
   await until(() => c.view().connected);
   c.stop(); db.advance(121_000); // nobody is at the hosted board any more
+  // A poll that was on its way when it stopped still finishes: count only once the database is quiet.
+  for (let n = -1; n !== db.commands();) { n = db.commands(); await new Promise((r) => setTimeout(r, 200)); }
   const before = db.commands();
   c.start(); await new Promise((r) => setTimeout(r, 300)); c.stop();
   assert.equal(db.commands() - before, 2);

@@ -138,7 +138,7 @@ test('someone the owner has not added is refused by name: no session, nothing ma
 
 test('the owner adds people by username: resolved by GitHub to an id, personal accounts only', async () => {
   const empty = (await read(owner, '/api/users')).json.github;
-  assert.deepEqual(empty, { ready: true, missing: [], owner: 'alice', available: true, reason: '', people: [], blocked: [], signup: { mode: 'invited', source: 'default', default: 'invited', cap: 20, storageMb: 5, pinned: false } });
+  assert.deepEqual(empty, { ready: true, missing: [], owner: 'alice', available: true, reason: '', people: [], blocked: [], choosesRepos: false, signup: { mode: 'invited', source: 'default', default: 'invited', cap: 20, storageMb: 5, pinned: false } });
   for (const [login, why] of [['', /Enter a GitHub username/], ['bob smith', /Enter a GitHub username/], ['../bob', /Enter a GitHub username/], [{ a: 1 }, /Enter a GitHub username/], ['nobody-here', /GitHub has no user named nobody-here/],
     ['acme', /acme is an organization/], ['Alice', /That is you/], ['carol-work', /BLOCKED_GITHUB_LOGINS/]]) {
     const r = await read(owner, '/api/users/github/add', { login });
@@ -157,11 +157,13 @@ test('the owner adds people by username: resolved by GitHub to an id, personal a
 });
 
 test('once added, a person signs in, and gets their own GitHub account and none of the owner\'s credentials', async () => {
+  assert.equal((await people())[0].signedIn, undefined, 'invited, not here yet');
   const revoked = mock.revocations.length;
   bob = (await githubSignIn('bob')).session;
   assert.ok(bob);
   assert.equal(mock.revocations.length, revoked, 'their token is kept, not taken back');
   assert.deepEqual(folders(), ['2']);
+  assert.equal((await people())[0].signedIn, true, 'the owner sees that they came in');
   for (const [path, body] of [['/api/users'], ['/api/users/github/add', { login: 'dave' }], ['/api/users/github/remove', { id: 2 }], ['/api/users/invite', { email: 'x@example.com' }]]) {
     const r = await read(bob, path, body);
     assert.deepEqual([r.status, r.json], [403, { error: 'Only the owner of this board can do that.' }], path);
