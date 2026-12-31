@@ -67,6 +67,8 @@ export function lintIssue(issue, { modules = [], known = null, maxKnown } = {}) 
   else {
     const soft = criteria.filter((c) => !c.command).length;
     if (soft) warn('criteria-not-executable', `${soft} of ${criteria.length} acceptance criteria name no command or file to check (wrap the command in backticks).`);
+    // The whole checks command already passes before anyone starts, so on its own it cannot tell done from not started.
+    if (criteria.every((c) => /^`(?:bash |sh )?(?:\.\/)?scripts\/check\.sh`/.test(c.text))) warn('gate-only', 'The only criterion is the checks command, which already passes today. Add one that fails until the task is done, such as a new test.');
   }
 
   const sizes = labels.filter((l) => /^size:/i.test(l));

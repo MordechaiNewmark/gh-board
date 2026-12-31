@@ -4,6 +4,7 @@
 import { buildLoop, linkedIssue, loopState } from './state.mjs';
 import { buildReview } from './evidence.mjs';
 import { parseDeps } from './lint.mjs';
+import { weakened } from './guards.mjs';
 
 export const HUMAN_MARK = '<!-- gh-board:human-review -->'; // lets later phases find human "request changes" reasons
 
@@ -22,9 +23,10 @@ const normPr = (p) => ({
 
 /**
  * @param forRepo   (repo) => { gh, paged, login }   (accounts.forRepo with the repo already validated)
+ * @param getGate   (repo) => Promise<string>         GATE_CMD, to notice a pull request that changes the checks themselves
  * @param getModules (repo) => Promise<string[]>     MODULES from the repo's delivery.conf
  */
-export function createLoopApi({ forRepo, getModules = async () => [], cacheMs = 4000, maxPrs = 30 }) {
+export function createLoopApi({ forRepo, getModules = async () => [], getGate = async () => '', cacheMs = 4000, maxPrs = 30 }) {
   const cache = new Map(); // repo -> { at, data }
   const drop = (repo) => cache.delete(repo.toLowerCase());
 
@@ -72,12 +74,13 @@ export function createLoopApi({ forRepo, getModules = async () => [], cacheMs = 
     const { gh, login } = await forRepo(repo);
     const p = normPr(await gh(`/repos/${repo}/pulls/${number}`));
     const n = linkedIssue(p);
-    const [reviews, comments, checks, files, issue] = await Promise.all([
+    const [reviews, comments, checks, files, issue, gate] = await Promise.all([
       gh(`/repos/${repo}/pulls/${number}/reviews?per_page=100`).catch(() => []),
       gh(`/repos/${repo}/issues/${number}/comments?per_page=100`).catch(() => []),
       p.head.sha ? gh(`/repos/${repo}/commits/${p.head.sha}/check-runs?per_page=50`).catch(() => ({ check_runs: [] })) : { check_runs: [] },
       gh(`/repos/${repo}/pulls/${number}/files?per_page=100`).catch(() => []),
       n ? gh(`/repos/${repo}/issues/${n}`).then(normIssue).catch(() => null) : null,
+      getGate(repo).catch(() => ''),
     ]);
     const state = issue ? loopState(issue, { depsOpen: false }).state : '';
     return {
@@ -85,6 +88,7 @@ export function createLoopApi({ forRepo, getModules = async () => [], cacheMs = 
       ...buildReview({
         issue, pr: p, loopState: p.labels.some((l) => l.toLowerCase() === 'needs-human') ? 'needs-human' : state,
         reviews: reviews.map((r) => ({ id: r.id, by: r.user?.login || '', state: r.state, body: r.body || '', at: r.submitted_at, commit: r.commit_id || '' })),
+        watch: weakened(files, { gate, total: p.changed_files ?? files.length }),
         comments: comments.map(normComment), runs: (checks.check_runs || []).map(normRun),
         files: files.map((f) => ({ filename: f.filename, status: f.status, additions: f.additions, deletions: f.deletions, patch: typeof f.patch === "string" ? f.patch.slice(0, 12000) : "" })),
       }),

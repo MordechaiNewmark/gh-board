@@ -3,7 +3,7 @@
 // It records the argv and environment it was started with, emits canned `--output-format stream-json`
 // events, and (in the default mode) performs one scripted side effect against the local mock GitHub with the
 // GH_TOKEN it was given, the way a real tick would act through `gh`.
-//   STUB_MODE   ok (default) | idle | hang | leak | noplugin | fail
+//   STUB_MODE   ok (default) | idle | hang | leak | noplugin | fail | cutoff | empty | twoturns
 //   STUB_DUMP   file to write { argv, env, cwd, pid } to
 //   STUB_API    base URL of the mock GitHub; STUB_REPO owner/name
 import { writeFileSync, appendFileSync } from 'node:fs';
@@ -54,6 +54,24 @@ if (mode === 'leak') {
 }
 
 if (mode === 'fail') { out({ type: 'result', subtype: 'error_max_turns', is_error: true, result: 'Reached the turn limit.', num_turns: 200, total_cost_usd: 1.5 }); process.exit(1); }
+
+// Sessions that end "successfully" with nothing to show. Both claim task #8 first, the way claim-task.sh does.
+if (['cutoff', 'empty', 'twoturns'].includes(mode)) {
+  const gh = (method, path, body) => fetch(`${process.env.STUB_API}/repos/${process.env.STUB_REPO}/issues/8${path}`, { method, headers: { Authorization: `Bearer ${process.env.GH_TOKEN}`, 'Content-Type': 'application/json' }, ...(body && { body: JSON.stringify(body) }) });
+  tool('t2', 'Agent', { description: 'Implement #8' });
+  tool('s1', 'Bash', { command: 'bash "/plugin/scripts/claim-task.sh" 8' }, 't2');
+  await gh('POST', '/labels', { labels: ['status:claimed', 'claim:agent'] }); await gh('DELETE', '/labels/status%3Aready'); await gh('PATCH', '', { assignees: [{ login: 'alice' }, { login: 'carol' }] });
+  result('s1', 'claimed #8 as agent (r-1)', false, 't2');
+  text('Agent started, waiting for it.');
+  done({ total_cost_usd: 0.1, permission_denials: [{ tool_name: 'Bash', tool_input: { command: 'x=$(date)' } }] });
+  if (mode === 'cutoff') process.stderr.write('Background tasks still running 10m after the last turn (subagent Implement #8); stopping them. Set CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS=0 to wait indefinitely.\n');
+  if (mode === 'twoturns') { // the agent comes back and the coordinator gets a second turn
+    tool('s2', 'Bash', { command: 'gh pr create --title "x (#8)"' }, 't2'); result('s2', 'https://github.com/acme/timesheet/pull/26', false, 't2');
+    await gh('POST', '/labels', { labels: ['needs-human'] });
+    done({ result: 'PR #26 opened.', num_turns: 6, total_cost_usd: 0.9 });
+  }
+  process.exit(0);
+}
 
 if (mode === 'idle') {
   tool('t1', 'Bash', { command: 'bash "/plugin/scripts/task-queue.sh" --fix' });

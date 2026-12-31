@@ -13,6 +13,7 @@ import { createClaudeAuth } from '../claude-auth.mjs';
 import { createRunner } from '../runner/index.mjs';
 import { buildArgs, buildEnv, permissions, promptFor, tokenKind, resolveClaude, DENIED_TOOLS } from '../runner/command.mjs';
 import { checkPlugin } from '../runner/plugin.mjs';
+import { releaseClaims, claimOf, cameBackEmpty } from '../runner/outcome.mjs';
 import { makeScrubber, parseStreamObject, effectOf } from '../runner/log.mjs';
 import { startMock, TOK, GOOD_KEY } from './mock.mjs';
 import { CONF, CHECK, EMPTY_CHECK } from './loop-fixture.mjs';
@@ -245,6 +246,59 @@ test('a session where the plugin did not load is stopped; a failing tick is repo
   await f.runner.start('acme/timesheet', { mode: 'once', confirm: true });
   const st = await f.idle('acme/timesheet');
   assert.deepEqual([st.lastTick.ok, st.lastTick.error], [false, 'Reached the turn limit.']);
+});
+
+const task8 = async (r) => { const { gh } = await r.accounts.forRepo('acme/timesheet'); const i = await gh('/repos/acme/timesheet/issues/8'); return { labels: i.labels.map((l) => l.name), who: i.assignees.map((a) => a.login), said: (await gh('/repos/acme/timesheet/issues/8/comments')).map((c) => c.body).filter((b) => b.startsWith('RECLAIMED:')) }; };
+
+test('agents that were cut off are a failed run, not a finished one, and their task goes back in the queue', async () => {
+  const r = await make({ env: { STUB_MODE: 'cutoff' } });
+  await r.runner.start('acme/timesheet', { mode: 'continuous', confirm: true });
+  const st = await r.idle('acme/timesheet');
+  assert.deepEqual([st.lastTick.ok, st.lastTick.error], [false, 'The agents were cut off before they finished.']);
+  assert.equal(r.dump().env.CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS, '0', 'the session waits for its agents');
+  assert.ok(Number(r.dump().env.BASH_MAX_TIMEOUT_MS) >= 3600000);
+  assert.deepEqual(st.lastTick.freed, [{ number: 8, to: 'ready' }]);
+  const t = await task8(r);
+  assert.ok(t.labels.includes('status:ready') && !t.labels.includes('status:claimed') && !t.labels.includes('claim:agent'), t.labels.join());
+  assert.equal(t.said.length, 1);
+});
+
+test('a run that delivers nothing says so; continuous mode stops after two; the third death on a task asks the person', async () => {
+  const r = await make({ env: { STUB_MODE: 'empty' } });
+  await r.runner.start('acme/timesheet', { mode: 'continuous', confirm: true });
+  const st = await r.idle('acme/timesheet');
+  assert.equal(st.counters.ticks, 2);
+  assert.match(st.lastError, /Stopped after two rounds with nothing to show/);
+  assert.deepEqual([st.lastTick.ok, st.lastTick.empty, st.lastTick.idle], [true, true, false]);
+  assert.match(st.lastTick.note, /came back with nothing. 1 thing they tried was not allowed/);
+  assert.deepEqual(st.lastTick.freed, [{ number: 8, to: 'needs-human' }]);
+  const t = await task8(r);
+  assert.ok(t.labels.includes('needs-human') && !t.labels.includes('status:ready'), t.labels.join());
+});
+
+test('a coordinator that is woken again: totals are not counted twice, and an escalated task is left alone', async () => {
+  const r = await make({ env: { STUB_MODE: 'twoturns' } });
+  await r.runner.start('acme/timesheet', { mode: 'once', confirm: true });
+  const st = await r.idle('acme/timesheet');
+  assert.deepEqual([st.lastTick.ok, st.lastTick.empty, st.lastTick.did.prOpened, st.lastTick.costUsd, st.lastTick.turns, st.lastTick.denials.length, st.lastTick.freed.length], [true, false, 1, 0.9, 6, 1, 0]);
+  assert.match(st.lastTick.text, /PR #26 opened/);
+});
+
+test('what counts as a claim, as an effect and as empty', async () => {
+  assert.equal(claimOf('Bash', 'bash "/p/scripts/claim-task.sh" 8', 'hostname: x\nclaimed #8 as a (r)', false), 8);
+  assert.equal(claimOf('Bash', 'gh issue view 8', 'claimed #8 as a (r)', false), null, 'only the claim script claims');
+  assert.equal(claimOf('Bash', 'bash claim-task.sh 8', 'claimed #8 as a (r)', true), null);
+  assert.equal(effectOf('Bash', 'gh issue edit 4 --add-label status:in-review --remove-label status:changes-requested', false), 'patched');
+  assert.equal(effectOf('Bash', 'gh pr review 4 --comment --body x', false), 'reviewed');
+  assert.equal(cameBackEmpty({ kind: 'skill', skill: 'task-status' }), false);
+  assert.equal(cameBackEmpty({ kind: 'skill', skill: 'review-task' }), true);
+  assert.equal(cameBackEmpty({ kind: 'tick', did: { dispatched: 1, reviewed: 1 } }), false);
+  assert.equal(cameBackEmpty({ kind: 'tick', did: { dispatched: 0 } }), false, 'nothing to do is not empty');
+  // A task whose pull request is open keeps its claim.
+  const calls = [];
+  const gh = async (p, o) => { calls.push([o?.method || 'GET', p]); return p.includes('/pulls') ? [{ body: 'Closes #8', title: 'x' }] : { state: 'open', labels: [{ name: 'status:claimed' }, { name: 'claim:agent' }], assignees: [] }; };
+  assert.deepEqual(await releaseClaims({ gh, repo: 'a/b', login: 'x', claims: [8] }), []);
+  assert.ok(calls.every(([m]) => m === 'GET'), 'nothing was written');
 });
 
 test('continuous mode: idle ticks back off, pause holds the next tick, resume and stop work', async () => {

@@ -38,7 +38,7 @@ export const MEMBER_ROUTES = new Set([
   'GET /api/repos', 'GET /api/github/access', 'GET /api/issues', 'GET /api/issue', 'GET /api/labels', 'GET /api/milestones', 'GET /api/assignees', 'GET /api/tree', 'GET /api/file',
   'POST /api/move', 'POST /api/issue/create', 'POST /api/issue/update', 'POST /api/issue/parent', 'POST /api/issue/comment', 'POST /api/label/create',
   'GET /api/providers', 'POST /api/providers/save', 'POST /api/providers/remove', 'POST /api/providers/test',
-  'GET /api/loop', 'GET /api/loop/pr', 'POST /api/loop/pr/merge', 'POST /api/loop/pr/request-changes', 'POST /api/loop/pr/close', 'POST /api/loop/lint',
+  'GET /api/loop', 'GET /api/loop/health', 'GET /api/loop/pr', 'POST /api/loop/pr/merge', 'POST /api/loop/pr/request-changes', 'POST /api/loop/pr/close', 'POST /api/loop/lint',
   'GET /api/readiness', 'GET /api/models/policy', 'GET /api/inbox', 'POST /api/inbox/pin', 'POST /api/inbox/dismiss', 'GET /api/tour', 'POST /api/tour',
   'POST /api/issues/similar', 'GET /api/notes', 'POST /api/notes',
   'GET /api/share', 'GET /api/share/page', 'POST /api/share/page/preview', 'POST /api/share/page/publish', 'POST /api/share/page/set', 'POST /api/share/page/replace', 'POST /api/share/page/refresh', 'POST /api/share/page/delete', 'POST /api/share/refresh-due',

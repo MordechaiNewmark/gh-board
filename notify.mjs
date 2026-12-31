@@ -46,11 +46,11 @@ export function createNotifier({ dir, env = process.env, fetchImpl = fetch }) {
   /** Called when a run ends. Never throws: a notification must not break a run. */
   async function runEnded(repo, run) {
     if (!s.enabled || !s.topic) return;
-    const kind = run.stopped ? null : !run.ok ? 'failed' : run.did?.escalation ? 'needsYou' : run.did?.prOpened ? 'prOpened' : 'finished';
+    const kind = run.stopped ? null : !run.ok ? 'failed' : run.did?.escalation ? 'needsYou' : run.did?.prOpened ? 'prOpened' : run.empty ? 'failed' : 'finished';
     if (!kind || !s.kinds.includes(kind)) return;
     const d = run.did || {};
-    const text = { needsYou: `${repo}: an agent escalated ${d.escalation === 1 ? 'a task' : `${d.escalation} tasks`} to you.`, prOpened: `${repo}: ${d.prOpened} pull request${d.prOpened === 1 ? '' : 's'} opened${d.merged ? `, ${d.merged} merged` : ''}.`, failed: `${repo}: a run failed.`, finished: `${repo}: the run finished${run.idle ? ' (nothing to do)' : ''}.` }[kind];
-    try { await post(kind === 'needsYou' ? 'Needs you' : kind === 'failed' ? 'Run failed' : 'gh-board', text, { priority: kind === 'needsYou' || kind === 'failed' ? 4 : 3, tags: kind === 'failed' ? 'warning' : kind === 'needsYou' ? 'raising_hand' : 'white_check_mark' }); } catch { /* the phone is not worth stopping a run for */ }
+    const text = { needsYou: `${repo}: an agent escalated ${d.escalation === 1 ? 'a task' : `${d.escalation} tasks`} to you.`, prOpened: `${repo}: ${d.prOpened} pull request${d.prOpened === 1 ? '' : 's'} opened${d.merged ? `, ${d.merged} merged` : ''}.`, failed: run.empty ? `${repo}: a run ended with nothing to show for it.` : `${repo}: a run failed.`, finished: `${repo}: the run finished${run.idle ? ' (nothing to do)' : ''}.` }[kind];
+    try { await post(kind === 'needsYou' ? 'Needs you' : kind === 'failed' ? (run.empty ? 'Nothing came back' : 'Run failed') : 'gh-board', text, { priority: kind === 'needsYou' || kind === 'failed' ? 4 : 3, tags: kind === 'failed' ? 'warning' : kind === 'needsYou' ? 'raising_hand' : 'white_check_mark' }); } catch { /* the phone is not worth stopping a run for */ }
   }
   /** The morning brief (brief.mjs), for an owner who chose this channel for it. Resolves to whether it went out. */
   const say = async (title, text) => { if (!s.enabled || !s.topic) return false; await post(title, text, { tags: 'sunrise' }); return true; };

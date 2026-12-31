@@ -17,6 +17,7 @@ import { PRESETS, DEFAULT_PRESET, TIERS, checkTiers } from '../loop/models.mjs';
 import { localPlace, killTree } from './place.mjs';
 import { fileHistory, fromLogs, guess, accuracy, lastModel } from './estimate.mjs';
 import { createTry } from './try.mjs';
+import { CUT_OFF, claimOf, cameBackEmpty, whyEmpty, releaseClaims } from './outcome.mjs';
 
 const num = (v, d, min = 0) => (Number.isFinite(Number(v)) && Number(v) > min ? Number(v) : d);
 const today = () => new Date().toISOString().slice(0, 10);
@@ -25,7 +26,7 @@ const TAIL = 300;
 /** Limits, all overridable from .env. */
 export function limits(env = process.env) {
   return {
-    tickTimeoutMs: num(env.RUNNER_TICK_TIMEOUT_S, 3600) * 1000, // kill a tick after this long
+    tickTimeoutMs: num(env.RUNNER_TICK_TIMEOUT_S, 7200) * 1000, // kill a tick after this long
     maxTurns: num(env.RUNNER_MAX_TURNS, 200), // --max-turns for the orchestrator session
     dailyTicks: num(env.RUNNER_DAILY_TICKS, 40), // ticks per repo per UTC day
     intervalMs: num(env.RUNNER_INTERVAL_S, 120) * 1000, // pause between ticks in continuous mode
@@ -83,6 +84,13 @@ export function createRunner({ dataDir, workRoot, runsRoot, accounts, claudeAuth
   async function modulesOf(repo) {
     const { reader } = await readerFor(parseRepo(repo).full);
     return confModules(parseConf(await reader.read(CONF_PATH)).values);
+  }
+
+  /** GATE_CMD of the repo, or '' when it has no settings file. */
+  async function gateOf(repo) {
+    const { reader } = await readerFor(parseRepo(repo).full);
+    const text = await reader.read(CONF_PATH);
+    return text === null ? '' : parseConf(text).values.GATE_CMD;
   }
 
   function pub(key, repo) {
@@ -214,14 +222,14 @@ export function createRunner({ dataDir, workRoot, runsRoot, accounts, claudeAuth
     const feat = await features(repo, kind, extra);
     const id = new Date().toISOString().replace(/[:.]/g, '-');
     await mkdir(runsDir(repo), { recursive: true });
-    const t = { want: feat.want, guess: feat.guess, id, kind, startedAt: new Date().toISOString(), activity: 'Starting Claude Code…', model: '', turns: 0, events: [], file: join(runsDir(repo), `${id}.jsonl`), write: Promise.resolve(), prompt: args[1], tools: new Map(), did: { dispatched: 0, prOpened: 0, merged: 0, escalation: 0 } };
+    const t = { want: feat.want, guess: feat.guess, id, kind, startedAt: new Date().toISOString(), activity: 'Starting Claude Code…', model: '', turns: 0, events: [], file: join(runsDir(repo), `${id}.jsonl`), write: Promise.resolve(), prompt: args[1], tools: new Map(), claims: new Set(), did: { dispatched: 0, prOpened: 0, merged: 0, escalation: 0, reviewed: 0, patched: 0 } };
     s.tick = t; s.status = 'running'; s.lastError = '';
     day(key).ticks += 1; c.counters.ticks += 1; save();
     record(t, scrub, { type: 'note', text: `${kind === 'init' ? 'Setup' : kind === 'skill' ? 'Skill run' : 'Tick'} started as @${acct.login} in ${autonomy} mode: ${args[1]}${ws.warning ? ` · ${ws.warning}` : ''}` });
     onChange(repo);
 
     return new Promise((done) => {
-      let result = null; let timedOut = false; let pluginMissing = false;
+      let result = null; let timedOut = false; let pluginMissing = false; let cutOff = false; const denials = new Map();
       const child = place.spawn(bin.command, [...bin.prefix, ...args], { cwd: ws.dir, env: childEnv, shell: false, windowsHide: true, detached: process.platform !== 'win32', stdio: ['ignore', 'pipe', 'pipe'] });
       s.child = child;
       const timer = setTimeout(() => { timedOut = true; record(t, scrub, { type: 'note', text: `Timed out after ${Math.round(lim.tickTimeoutMs / 60000)} minutes; killing the session.` }); place.kill(child); }, lim.tickTimeoutMs);
@@ -239,16 +247,22 @@ export function createRunner({ dataDir, workRoot, runsRoot, accounts, claudeAuth
           } else if (ev.type === 'tool_result') {
             const call = t.tools.get(ev.id);
             const eff = call && effectOf(call.name, call.summary, ev.isError);
+            const took = call && claimOf(call.name, call.summary, ev.text, ev.isError);
+            if (took) t.claims.add(took);
+            if (eff === 'reviewed' || eff === 'patched') t.did[eff] += 1;
             if (eff === 'prOpened') { t.did.prOpened += 1; c.counters.prsOpened += 1; }
             else if (eff === 'merged') { t.did.merged += 1; c.counters.merged += 1; }
             else if (eff === 'escalation') { t.did.escalation += 1; c.counters.escalations += 1; }
           } else if (ev.type === 'text') { if (!ev.sub) t.activity = scrub(ev.text).split('\n')[0].slice(0, 240); }
-          else if (ev.type === 'result') { result = ev; t.turns = ev.turns; }
+          else if (ev.type === 'result') { // one per turn of the coordinator: it is woken again as its agents return
+            result = ev; t.turns = Math.max(t.turns, ev.turns); t.cost = Math.max(t.cost || 0, ev.costUsd);
+            for (const d of ev.denials) denials.set(`${d.tool} ${d.summary}`, d);
+          }
           record(t, scrub, ev);
         }
         onChange(repo);
       });
-      const err = lineSplitter((line) => record(t, scrub, { type: 'stderr', text: line.slice(0, 800) }));
+      const err = lineSplitter((line) => { if (CUT_OFF.test(line)) cutOff = true; record(t, scrub, { type: 'stderr', text: line.slice(0, 800) }); });
       child.stdout.setEncoding('utf8'); child.stderr.setEncoding('utf8');
       child.stdout.on('data', (d) => out.push(d));
       child.stderr.on('data', (d) => err.push(d));
@@ -256,14 +270,20 @@ export function createRunner({ dataDir, workRoot, runsRoot, accounts, claudeAuth
       const finish = async (code, spawnError) => {
         if (finished) return; finished = true;
         clearTimeout(timer); out.end(); err.end();
-        const cost = result?.costUsd || 0;
+        const cost = t.cost || 0;
         day(key).costUsd += cost; c.counters.costUsd = Math.round((c.counters.costUsd + cost) * 10000) / 10000;
         const stopped = s.stopping;
-        const error = spawnError ? scrub(spawnError.message) : stopped ? 'Stopped.' : timedOut ? 'Timed out.' : pluginMissing ? 'The delivery-loop plugin did not load.' : result?.isError ? (result.text || result.subtype || 'The session ended with an error.') : !result ? `Claude Code exited with code ${code} before finishing.` : '';
-        const summary = { id, kind, ms: Date.now() - Date.parse(t.startedAt), guess: t.guess, startedAt: t.startedAt, endedAt: new Date().toISOString(), ok: !error, error: String(error).slice(0, 600), stopped, turns: result?.turns || 0, costUsd: cost, did: t.did, idle: !error && t.did.dispatched === 0 && t.did.merged === 0, denials: result?.denials || [], text: scrub(result?.text || '').slice(0, 3000) };
-        record(t, scrub, { type: 'note', text: `${kind === 'init' ? 'Setup' : kind === 'skill' ? 'Skill run' : 'Tick'} ${error ? `ended: ${summary.error}` : summary.idle ? 'finished: nothing to dispatch.' : 'finished.'}` });
+        const error = spawnError ? scrub(spawnError.message) : stopped ? 'Stopped.' : timedOut ? 'Timed out.' : pluginMissing ? 'The delivery-loop plugin did not load.' : result?.isError ? (result.text || result.subtype || 'The session ended with an error.') : !result ? `Claude Code exited with code ${code} before finishing.` : cutOff ? 'The agents were cut off before they finished.' : '';
+        const refused = [...denials.values()].slice(0, 30);
+        const empty = !error && cameBackEmpty({ kind, skill: extra.skill, did: t.did, claims: t.claims.size });
+        const summary = { id, kind, ms: Date.now() - Date.parse(t.startedAt), guess: t.guess, startedAt: t.startedAt, endedAt: new Date().toISOString(), ok: !error, error: String(error).slice(0, 600), stopped, turns: t.turns, costUsd: cost, did: t.did, idle: !error && t.did.dispatched === 0 && t.did.merged === 0 && !empty, empty, note: empty ? whyEmpty(refused) : '', denials: refused, text: scrub(result?.text || '').slice(0, 3000) };
+        record(t, scrub, { type: 'note', text: `${kind === 'init' ? 'Setup' : kind === 'skill' ? 'Skill run' : 'Tick'} ${error ? `ended: ${summary.error}` : summary.idle ? 'finished: nothing to dispatch.' : empty ? `finished. ${summary.note}` : 'finished.'}` });
+        // The session and everything it started are gone: tasks it had taken and not finished go back in the queue now, not in four hours.
+        const freed = await releaseClaims({ gh: acct.gh, repo: parseRepo(repo).full, login: acct.login, claims: [...t.claims] }).catch(() => []);
+        summary.freed = freed;
+        for (const f of freed) { if (f.to === 'needs-human') { t.did.escalation += 1; c.counters.escalations += 1; } record(t, scrub, { type: 'note', text: f.to === 'ready' ? `#${f.number} was left unfinished, so it is back in the queue. The work so far is kept.` : `#${f.number} was left unfinished again, so it now waits for you.` }); }
         await t.write;
-        await remember(t, { ok: !error, stopped, costUsd: cost });
+        await remember(t, { ok: !error && !empty, stopped, costUsd: cost });
         s.child = null; s.tick = null; s.lastTick = { ...summary, events: t.events.slice(-80) };
         save(); onChange(repo);
         try { onFinish(repo, summary); } catch {}
@@ -283,6 +303,8 @@ export function createRunner({ dataDir, workRoot, runsRoot, accounts, claudeAuth
       catch (e) { s.lastError = claudeAuth.scrub(accounts.scrub(String(e.message || e))); break; }
       if (s.stopping || s.mode !== 'continuous' || kind !== 'tick') break;
       if (!summary.ok) { s.lastError = `Stopped after a failed tick: ${summary.error}`; break; } // never loop on errors
+      s.emptyStreak = summary.empty ? s.emptyStreak + 1 : 0;
+      if (s.emptyStreak >= 2) { s.lastError = `Stopped after two rounds with nothing to show. ${summary.note}`; break; } // more of the same would only cost more
       s.idleStreak = summary.idle ? s.idleStreak + 1 : 0;
       if (!s.paused) {
         // Nothing to do last time: wait longer before spending another session on it.
@@ -309,7 +331,7 @@ export function createRunner({ dataDir, workRoot, runsRoot, accounts, claudeAuth
     guardStart(key, { confirm });
     capCheck(key);
     const s = state(key);
-    s.status = 'starting'; s.mode = mode; s.stopping = false; s.paused = false; s.idleStreak = 0; s.lastError = '';
+    s.status = 'starting'; s.mode = mode; s.stopping = false; s.paused = false; s.idleStreak = 0; s.emptyStreak = 0; s.lastError = '';
     try { await prepare(full, 'tick'); resolveClaude({ env }); } // surface "no gate" / clone / binary errors to the caller, not later
     catch (e) { s.status = 'idle'; s.mode = ''; throw e; }
     void loop(full, key, 'tick');
@@ -614,5 +636,5 @@ export function createRunner({ dataDir, workRoot, runsRoot, accounts, claudeAuth
   const activeRepos = () => [...live.entries()].filter(([, s]) => active(s)).map(([key]) => key);
   process.once('exit', () => { for (const s of live.values()) place.kill(s.child); tries.killNow(); });
 
-  return { start, stop, stopAll, pause, resume, setup, runSkill, setAutonomy, status, preflight, readiness: repoReadiness, readerFor, modulesOf, modelChoice, setModelChoice, testModels, history, log, issueRuns, runExternal, externalAgents, estimate, tryStart: tries.start, tryStop: tries.stop, tryStatus: tries.status, anyActive, agents, activeRepos, workspaces, limits: lim };
+  return { start, stop, stopAll, pause, resume, setup, runSkill, setAutonomy, status, preflight, readiness: repoReadiness, readerFor, modulesOf, gateOf, modelChoice, setModelChoice, testModels, history, log, issueRuns, runExternal, externalAgents, estimate, tryStart: tries.start, tryStop: tries.stop, tryStatus: tries.status, anyActive, agents, activeRepos, workspaces, limits: lim };
 }

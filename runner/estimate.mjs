@@ -8,6 +8,7 @@
 // run, and `billing` is kept so the screen never calls it money charged.
 import { readFile, writeFile, rename, mkdir, rm, readdir } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
+import { CUT_OFF } from './outcome.mjs';
 
 export const MAX_RUNS = 200;
 export const MIN_SAME = 3;    // runs like this one needed for a guess
@@ -99,7 +100,7 @@ export async function fromLogs(runsRoot, { perRepo = 25, repos = 8 } = {}) {
       const text = await readFile(join(runsRoot, d, f), 'utf8').catch(() => '');
       const ev = text.split('\n').filter(Boolean).map((l) => { try { return JSON.parse(l); } catch { return null; } }).filter(Boolean);
       const first = ev[0], result = ev.find((e) => e.type === 'result'), init = ev.find((e) => e.type === 'init');
-      if (!first || !result || result.isError || !/^(Tick|Setup|Skill run) started /.test(String(first.text || ''))) continue;
+      if (!first || !result || result.isError || ev.some((e) => e.type === 'stderr' && CUT_OFF.test(e.text)) || !/^(Tick|Setup|Skill run) started /.test(String(first.text || ''))) continue;
       const skill = /\/delivery-loop:([\w-]+)/.exec(first.text)?.[1] || '';
       const kind = first.text.startsWith('Setup') ? 'init' : first.text.startsWith('Skill') ? `skill:${skill}` : 'tick';
       const ms = Date.parse(ev[ev.length - 1].t) - Date.parse(first.t);

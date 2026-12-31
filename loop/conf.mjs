@@ -8,7 +8,7 @@ export const DEFAULTS = {
   BASE_BRANCH: 'main', WORKTREE_SETUP_CMD: '', GATE_CMD: 'bash scripts/check.sh', SPEC_SOURCES: 'docs/*_spec.md',
   STYLEGUIDES_DIR: 'styleguides/', MODULES: '', NOTIFY_APPROVE_CMD: '', NOTIFY_ESCALATE_CMD: '',
   MODEL_IMPLEMENT_S: '', MODEL_IMPLEMENT_M: '', MODEL_IMPLEMENT_L: '', MODEL_REVIEW: '', MODEL_REREVIEW: '', MODEL_PATCH: '',
-  REREVIEW_SCOPE: 'narrow', AGENT_RULES_FILE: '',
+  REREVIEW_SCOPE: 'narrow', AGENT_RULES_FILE: '', EVIDENCE_CMD: '', HUMAN_MERGE_PATHS: '',
 };
 export const BUILTIN_MODULES = ['infra', 'docs'];
 

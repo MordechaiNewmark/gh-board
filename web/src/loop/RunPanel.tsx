@@ -110,7 +110,7 @@ export function RunPanel({ repo, loop, onToast }: { repo: string; loop: LoopHand
     : run.status === "waiting" ? `Next round in ${run.nextAt ? ago(new Date(2 * Date.now() - Date.parse(run.nextAt)).toISOString()) : "a moment"}${last?.idle ? " · the last one found nothing to do" : ""}`
       : run.status === "paused" ? "Paused. Resume to run the next round."
         : run.lastError ? run.lastError
-          : last ? `Last ${last.kind === "init" ? "setup" : "round"} ${ago(last.endedAt)} ago: ${last.error || (last.idle ? "nothing to do" : last.text.split("\n")[0] || "done")}` : "No round has run yet for this repository.";
+          : last ? `Last ${last.kind === "init" ? "setup" : "round"} ${ago(last.endedAt)} ago: ${last.error || last.note || (last.idle ? "nothing to do" : last.text.split("\n")[0] || "done")}` : "No round has run yet for this repository.";
 
   const problems = hard.length + (noGate ? 1 : 0);
   const statusText = run.pausing ? "Pausing after this round" : STATUS[run.status];
@@ -132,7 +132,7 @@ export function RunPanel({ repo, loop, onToast }: { repo: string; loop: LoopHand
             Setup needed<ChevronDownIcon aria-hidden className={cn("size-3.5 transition-transform", setupOpen && "rotate-180")} />
           </button>
         )}
-        <span className={cn("hidden min-w-0 flex-1 truncate pl-1 text-[12.5px] text-muted-foreground @3xl:block", run.status === "running" && "font-mono text-[12px]", run.lastError && !active && "text-destructive")} title={line}>{line}</span>
+        <span className={cn("hidden min-w-0 flex-1 truncate pl-1 text-[12.5px] text-muted-foreground @3xl:block", run.status === "running" && "font-mono text-[12px]", !active && (run.lastError || last?.empty) && "text-destructive")} title={line}>{line}</span>
         {/* Kept together, so a long state wraps the pair as one. */}
         <div className="ml-auto flex shrink-0 items-center gap-1 pr-1.5">
         <Menu label="Autonomy" disabled={active || run.readOnly}

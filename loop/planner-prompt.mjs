@@ -50,6 +50,8 @@ Paths expected to change or be created (from the code you read, not guessed).
 
 Rules:
 - EVERY acceptance criterion is a command that must exit 0, or a checkable artifact: \`${gate}\` passes, \`test -f path/to/file\`, \`<the project's test command> <the new test>\` passes. Never "works correctly", "is clean" or "follows best practices". Put design guidance in Context, not in the criteria.
+- At least one criterion must FAIL today and pass only when the task is done (usually a new test, named in the criterion). \`${gate}\` alone passes before anyone starts, so it proves nothing by itself.
+- Aim for changes a person can read in one sitting: under about 500 changed lines, never planned above 1000. Two small tasks beat one large one.
 - Nothing bigger than size:M. If it does not comfortably fit one agent context, split it. (size:L is never claimable; use it only as an explicit "split me" placeholder and say so.)
 - Exactly one module per task: the module is the concurrency unit (one task in flight per module). Use a configured module, or module:infra / module:docs.
 - A task that introduces a tool, a test suite or a build step must include extending the gate to cover it as an acceptance criterion. That is how "correct" grows with the repo.

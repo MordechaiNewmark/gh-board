@@ -38,6 +38,7 @@ import { createNotifier } from './notify.mjs';
 import { createTriggers } from './triggers.mjs';
 import { RUNNABLE_SKILLS } from './runner/command.mjs';
 import { createLoopApi } from './loop/github.mjs';
+import { health } from './loop/health.mjs';
 import { createInbox, filePrefs, vaultPrefs, pickRepos, pinRepo, dismiss as dismissSuggestion } from './loop/inbox.mjs';
 import { lintIssue } from './loop/lint.mjs';
 import { planBacklog, finalBody, finalLabels, epicBodyWithTasks, isEpicDraft, lintDrafts } from './loop/backlog.mjs';
@@ -111,7 +112,7 @@ const ownerRunner = createRunner({
   workRoot: process.env.RUNNER_WORKSPACES || join(DATA_DIR, '.workspaces'), runsRoot: process.env.RUNNER_RUNS || join(DATA_DIR, '.runs'),
 });
 const runner = perUser('runner', ownerRunner);
-const ownerLoopApi = createLoopApi({ forRepo: (repo) => ownerAccounts.forRepo(repo), getModules: (repo) => ownerRunner.modulesOf(repo) });
+const ownerLoopApi = createLoopApi({ forRepo: (repo) => ownerAccounts.forRepo(repo), getModules: (repo) => ownerRunner.modulesOf(repo), getGate: (repo) => ownerRunner.gateOf(repo) });
 const loopApi = perUser('loopApi', ownerLoopApi);
 const triggers = createTriggers({ dir: DATA_DIR, snapshot: (repo) => ownerLoopApi.snapshot(repo, { fresh: true }), runner: ownerRunner });
 let device = null;
@@ -623,7 +624,7 @@ async function runLoopSkill(ctx, a) {
     if (st.tick && st.tick.activity && st.tick.activity !== last) { last = st.tick.activity; ctx.send?.({ type: 'progress', tool: 'run_loop_skill', text: last }); }
     if (!st.tick && st.status === 'idle') {
       const t = st.lastTick || {};
-      return { skill: a.skill, ok: !!t.ok, error: t.error || undefined, turns: t.turns, costUsd: t.costUsd, did: t.did, denials: (t.denials || []).slice(0, 10), result: String(t.text || '').slice(0, 6000), note: 'This ran as a sandboxed agent session; check the issue or pull request on GitHub for the evidence.' };
+      return { skill: a.skill, ok: !!t.ok, error: t.error || undefined, turns: t.turns, costUsd: t.costUsd, did: t.did, problem: t.note || undefined, returnedToQueue: t.freed?.length ? t.freed : undefined, denials: (t.denials || []).slice(0, 10), result: String(t.text || '').slice(0, 6000), note: 'This ran as a sandboxed agent session; check the issue or pull request on GitHub for the evidence.' };
     }
   }
 }
@@ -655,7 +656,7 @@ const agentReport = (repo) => {
   const t = st.lastTick;
   return {
     repo, status: st.status, activity: st.tick?.activity || undefined, error: st.lastError || undefined,
-    lastRun: st.tick || !t ? undefined : { startedAt: t.startedAt, ok: !!t.ok, error: t.error || undefined, turns: t.turns, costUsd: t.costUsd, did: t.did, denials: (t.denials || []).slice(0, 5), result: String(t.text || '').slice(0, 2000) },
+    lastRun: st.tick || !t ? undefined : { startedAt: t.startedAt, ok: !!t.ok, error: t.error || undefined, turns: t.turns, costUsd: t.costUsd, did: t.did, problem: t.note || undefined, denials: (t.denials || []).slice(0, 5), result: String(t.text || '').slice(0, 2000) },
   };
 };
 
@@ -1306,6 +1307,7 @@ const routes = {
   /* ---- the delivery loop: live state, inbox, evidence-first review ---- */
   'GET /api/loop': (u) => loopApi.snapshot(checkRepo(q(u, 'repo')), { fresh: !!q(u, 'fresh') }),
   'GET /api/loop/runs': async (u) => (runner.issueRuns ? runner.issueRuns(checkRepo(q(u, 'repo')), { issue: Number(q(u, 'issue')) || 0, pr: Number(q(u, 'pr')) || 0 }) : { runs: [], costUsd: 0, exactCostUsd: 0 }),
+  'GET /api/loop/health': async (u) => { const repo = checkRepo(q(u, 'repo')); return health(repo, await accounts.forRepo(repo)); },
   'GET /api/loop/pr': (u) => loopApi.review(checkRepo(q(u, 'repo')), Number(q(u, 'number'))),
   // The three human actions. Each needs confirm: true from the UI's confirmation step, and READ_ONLY blocks all of them.
   'POST /api/loop/pr/merge': (u, b) => loopApi.merge(checkRepo(b.repo), { number: Number(b.number), sha: b.sha, confirm: b.confirm }),

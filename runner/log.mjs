@@ -75,7 +75,9 @@ export function effectOf(name, summary, isError) {
   if (/\bgh\s+pr\s+create\b/.test(c)) return 'prOpened';
   if (/\bgh\s+pr\s+merge\b/.test(c)) return 'merged';
   if (/\bgh\s+(?:issue|pr)\s+edit\b[^|;&]*--add-label[= ]+["']?[^"'\s]*needs-human/.test(c)) return 'escalation';
-  if (/\bgh\s+pr\s+review\b/.test(c)) return 'review';
+  if (/\bgh\s+pr\s+review\b/.test(c)) return 'reviewed';
+  // A patcher hands the task back for review: into in-review, out of changes-requested (or approved, after a conflict).
+  if (/\bgh\s+issue\s+edit\b/.test(c) && /--add-label[= ]+\S*status:in-review/.test(c) && /--remove-label[= ]+\S*status:(changes-requested|approved)/.test(c)) return 'patched';
   return null;
 }
 

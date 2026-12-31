@@ -119,7 +119,17 @@ See "Safety model" for the permission and credential details.
   install commands and never runs them); no `.claude/delivery.conf`; gate missing, empty or still the seeded
   placeholder; a run already active for the repo; `RUNNER_MAX_REPOS` reached; daily tick cap reached.
 - Continuous mode never loops on a failing tick: the first failure stops the run. Ticks that dispatch nothing double
-  the wait, up to `RUNNER_IDLE_MAX_S`, so an idle loop does not burn sessions.
+  the wait, up to `RUNNER_IDLE_MAX_S`, so an idle loop does not burn sessions. Two ticks in a row that send agents
+  out and deliver nothing also stop it.
+- **Agents are waited for.** A headless Claude Code session stops its background agents 10 minutes after its own last
+  turn and still exits 0. The runner sets `CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS=0` (no limit), so only
+  `RUNNER_TICK_TIMEOUT_S` (2 hours) and Stop end a session, and lets one command run 20 minutes (an hour if asked).
+- **Honest results** (`runner/outcome.mjs`). "Finished" needs an effect on GitHub: a pull request, a review, a patch, a
+  merge or an escalation. Agents that were cut off make the tick fail; agents that came back with nothing are reported
+  as that, with what was denied.
+- **No stranded tasks.** When a session is gone, tasks it claimed without opening a pull request go back to
+  `status:ready` with a `RECLAIMED:` comment (the worktree stays, so the next agent continues). The third time a
+  session dies on the same task it becomes `needs-human`.
 
 ### C. Board = live loop
 
@@ -136,13 +146,19 @@ checks, stale claims. Actions on a PR, each behind a confirmation dialog and blo
 
 - **Approve & merge**: squash, with the token of the account that owns the repo, only the exact commit that was
   shown (GitHub refuses if the branch moved). Blockers (closed, draft, conflicting, red check) disable the button;
-  cautions (not approved, pending checks, failing criteria) turn it into "Merge anyway".
+  cautions (not approved, pending checks, failing criteria, code newer than the review, weakened checks, more than 1000
+  changed lines) turn it into "Merge anyway". Weakened checks (`loop/guards.mjs`) means deleted, skipped or thinner
+  tests, silenced linters, or a change to the checks command or workflows. It points, it does not judge.
 - **Request changes**: posts your text as a review (comment-form when GitHub refuses a formal one on your own PR,
   as the reviewer skill does) and relabels the task `status:changes-requested`. For an escalated PR you can restart
   the patch budget (a `Patch iteration: 0/3` comment) and clear `needs-human`.
 - **Close**: closes the PR and parks the task as `needs-human` with a comment, so no agent re-claims it.
 
 ### E. Readiness and model policy (Repo tab)
+
+**How the agents are doing** (`loop/health.mjs`, `GET /api/loop/health`): the last 50 finished agent pull requests, read
+from GitHub each time: right the first time, needed fixing, stuck, usual size and time, and findings that came back in
+more than one pull request, each with a button that plans a check for it.
 
 Trust pyramid as above, plus the Model policy panel (section 6) and a Runner checklist (plugin, Claude Code,
 token type, gate, workspace) with the full list of what a session may do.
@@ -413,8 +429,10 @@ then gh-board keeps `MODEL_PATCH` at strong or above and measures retries (Phase
 
 - **The connector on a real deployment.** It is tested between two real servers with an in-memory database, not on Vercel
   with Upstash; its delay and cost there are calculated.
-- **A real end-to-end loop run from gh-board has not been done** (by instruction: no real loop, no writes to real
-  GitHub). Everything is tested against a stub CLI, a mock GitHub and local bare repos.
+- **No loop run from gh-board has delivered a pull request yet.** Eleven real ticks ran on 25 November 2026. The early ones
+  were stopped by denied commands, the later ones by Claude Code's 10-minute limit on background agents, and all were
+  logged as finished. Both causes are fixed and tested against a stub CLI and a mock GitHub; the fix still needs one
+  real supervised tick to prove it. (Runs from a terminal, on the same plugin, did deliver.)
 - Whether the allowlist is sufficient in practice. The flags are accepted by Claude Code 2.1.331 and the plugin
   loads in such a session, but rule matching for the plugin's real commands (quoted Windows paths, compound
   commands, command substitution such as `path=$(bash ".../task-worktree.sh" 12)`) is untested. Expect denials on the

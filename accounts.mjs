@@ -124,7 +124,8 @@ export function createAccounts({ dir, apiBase = 'https://api.github.com', envTok
   }
   /** One GitHub request as a given account. 401 flags that account only; the others keep working. */
   async function ghAs(acct, path, { method = 'GET', body } = {}) {
-    if (readOnly && method !== 'GET') throw new Error('Read-only mode (READ_ONLY=1): writes to GitHub are disabled.');
+    const reads = method === 'GET' || (path === '/graphql' && /^query\b/.test(String(body?.query || '')) && !/\bmutation\b/.test(body.query)); // a GraphQL question is sent as POST
+    if (readOnly && !reads) throw new Error('Read-only mode (READ_ONLY=1): writes to GitHub are disabled.');
     assertApiPath(path);
     let res, token;
     try { token = await tokenOf(acct); } catch (e) { if (e.appSignIn) mark(acct.login, e.message); throw new Error(scrub(e.message || e)); }

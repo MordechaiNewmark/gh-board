@@ -108,9 +108,10 @@ With 2 and 3 the computer must stay on and awake. A sign-in ends after 12 hours 
 - **Use a fine-grained GitHub token limited to the repo** (contents, issues, pull requests: read and write) for the account that owns it. The session receives only that account's token, never the other accounts', never provider keys. gh-board warns when the token is a broad classic PAT or OAuth token.
 - **Protect the base branch** on GitHub (required checks or review). On a single account that is what makes "the human merges" true; a separate bot account for the agents is better still.
 - **Issues, PR text and repo files are untrusted input** to the agents. The gate and your merge are the controls.
-- **Limits**: 40 ticks per repo per day, 60 minutes and 200 turns per tick, one run per repo, stop on the first failed tick. **Stop** kills the session and everything it started. `READ_ONLY=1` disables the runner and every write.
+- **Limits**: 40 ticks per repo per day, 2 hours and 200 turns per tick, one run per repo, stop on the first failed tick or after two that deliver nothing. **Stop** kills the session and everything it started. `READ_ONLY=1` disables the runner and every write.
 - Every tick is logged, with tokens scrubbed, in `.runs/`. Denied actions are listed in the Run panel.
-- Not yet proven by a real end-to-end run from gh-board: see "What is not verified" in docs/PLATFORM.md. Start with one supervised tick.
+- A run that ends with nothing to show says so, and tasks it had taken go back in the queue. Before you merge, the review screen names tests that were removed, switched off or loosened.
+- No run started from gh-board has delivered a pull request yet: see "What is not verified" in docs/PLATFORM.md. Start with one supervised tick.
 
 ### Models
 

@@ -3,6 +3,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { parseConf, gateStatus, gateScript, readiness } from '../loop/conf.mjs';
+import { weakened } from '../loop/guards.mjs';
+import { summarize } from '../loop/health.mjs';
 import { lintIssue, parseDeps, parseEpic, parseCriteria } from '../loop/lint.mjs';
 import { buildLoop, loopState, linkedIssue, patchHistory, ciState, LOOP_STATES } from '../loop/state.mjs';
 import { parseReview, extractMedia, buildReview, lineStatus } from '../loop/evidence.mjs';
@@ -200,7 +202,7 @@ test('review model: evidence first, with honest merge blockers and cautions', ()
 
 test('planner backlog: keys resolve to numbers in dependency order; cycles and unknown keys are refused up front', () => {
   const items = [{ title: 'Epic: Export', labels: ['epic'], body: '## Goal\nx\n\n## Tasks\n', children: [
-    { title: 'Endpoint', key: 'endpoint', depends_on: ['scaffold', '#3'], labels: ['task', 'module:api', 'size:M'], body: '## Context\nc\n\n## Acceptance criteria\n- [ ] `bash scripts/check.sh` passes\n\nDepends-on: #99' },
+    { title: 'Endpoint', key: 'endpoint', depends_on: ['scaffold', '#3'], labels: ['task', 'module:api', 'size:M'], body: '## Context\nc\n\n## Acceptance criteria\n- [ ] `bash scripts/check.sh` passes\n- [ ] `test -f x.ts`\n\nDepends-on: #99' },
     { title: 'Scaffold', key: 'scaffold', depends_on: [], labels: ['task', 'module:api', 'size:S'], body: '## Context\nc\n\n## Acceptance criteria\n- [ ] `test -f a`' },
   ] }];
   const plan = planBacklog(items);
@@ -336,4 +338,54 @@ test('loop skills for the chat: all ten plugin skills are reachable, args are va
   const argv = buildArgs({ kind: 'skill', skill: 'review-task', skillArgs: '17', conf: { GATE_CMD: 'bash scripts/check.sh' } });
   assert.equal(argv[argv.indexOf('-p') + 1], '/delivery-loop:review-task 17');
   assert.ok(permissions({ kind: 'skill' }).deny.includes('Bash(gh pr merge *)'), 'a skill session can never merge');
+});
+
+test('weakened checks: named for the person who merges, moved lines and ordinary changes are not', () => {
+  const f = (filename, patch = '', o = {}) => ({ filename, status: 'modified', additions: 1, deletions: 1, patch, ...o });
+  assert.deepEqual(weakened([f('src/a.ts', '-const a = 1\n+const a = 2'), f('test/a.test.ts', "+test('x', () => { expect(a).toBe(2) })")]), []);
+  assert.match(weakened([f('test/a.test.ts', '', { status: 'removed' })])[0], /deletes 1 test file: test\/a.test.ts/);
+  assert.match(weakened([f('tests/test_a.py', '+@pytest.mark.skip(reason="flaky")')])[0], /skips tests in tests\/test_a.py/);
+  assert.match(weakened([f('src/a.spec.ts', '-  expect(a).toBe(1)\n-  expect(b).toBe(2)\n+  expect(a).toBeDefined()')])[0], /check less than before/);
+  assert.match(weakened([f('src/a.ts', '+// eslint-disable-next-line')])[0], /look away in src\/a.ts/);
+  assert.match(weakened([f('tools/gate.sh', '-npm test')], { gate: 'bash tools/gate.sh' })[0], /changes the checks themselves: tools\/gate.sh/);
+  assert.match(weakened([f('.github/workflows/ci.yml')])[0], /changes the checks themselves/);
+  assert.deepEqual(weakened([f('test/a.test.ts', "-it.skip('x', () => {})\n+it.skip('y', () => {})")]), [], 'a line that only moved or was renamed');
+  assert.match(weakened([f('src/big.ts', '', { additions: 1200 }), f('package-lock.json', '', { additions: 9000 })])[0], /1,201 changed lines/, 'lock files are not counted');
+  assert.match(weakened([f('src/a.ts')], { total: 140 })[0], /first 1 of 140/);
+});
+
+test('review model: weakened checks and code newer than the review are cautions', () => {
+  const r = buildReview({ issue: null, pr: { number: 1, title: 't', state: 'open', head: { sha: 'b'.repeat(40) }, base: { ref: 'main' }, labels: [], user: 'a' }, reviews: [{ id: 1, by: 'r', state: 'APPROVED', body: 'Verdict: approve', at: '2026-01-01T00:00:00Z', commit: 'a'.repeat(40) }], comments: [], runs: [], files: [], watch: ['It deletes 1 test file: x.'] });
+  assert.equal(r.verdict.stale, true);
+  assert.match(r.merge.cautions.join(' '), /changed after the last review.*deletes 1 test file/s);
+});
+
+test('health: real counts from finished pull requests; repeated findings; no percentages from a handful', () => {
+  const pr = (number, o = {}) => ({ number, state: 'MERGED', createdAt: '2026-01-01T00:00:00Z', mergedAt: '2026-01-01T02:00:00Z', additions: 100 * number, deletions: 0, labels: { nodes: [] }, comments: { nodes: [] }, reviews: { nodes: [] }, ...o });
+  const say = (body) => ({ nodes: [{ body, createdAt: '2026-01-01T01:00:00Z', author: { login: 'a' } }] });
+  const h = summarize([pr(1), pr(2, { comments: say('Patch iteration: 2/3'), reviews: { nodes: [{ body: 'Finding missing-null-check: a.ts' }] } }), pr(3, { state: 'CLOSED', mergedAt: null, labels: { nodes: [{ name: 'needs-human' }] }, reviews: { nodes: [{ body: '- Finding missing-null-check: b.ts\nFinding other: c' }] } })]);
+  assert.deepEqual([h.total, h.enough, h.merged, h.firstTime, h.fixed, h.stuck, h.lines, h.hours], [3, false, 2, 1, 1, 1, 200, 2]);
+  assert.deepEqual(h.repeats, [{ key: 'missing-null-check', prs: [2, 3] }]);
+  assert.deepEqual([summarize([]).total, summarize([]).lines], [0, null]);
+});
+
+test('lint: the checks command alone proves nothing', () => {
+  const i = { title: 't', labels: ['task', 'module:api', 'size:S', 'status:ready'], body: '## Context\nx\n\n## Acceptance criteria\n- [ ] `bash scripts/check.sh` passes\n\nPart of epic #1' };
+  const at = lintIssue(i, { modules: ['api'] });
+  assert.deepEqual([at.ready, at.problems.map((p) => p.code)], [true, ['gate-only']]);
+});
+
+test('read-only mode lets a GraphQL question through and still blocks every change', async () => {
+  const { mkdtempSync, rmSync } = await import('node:fs'); const { tmpdir } = await import('node:os'); const { join } = await import('node:path');
+  const { createAccounts } = await import('../accounts.mjs');
+  const dir = mkdtempSync(join(tmpdir(), 'ghb-ro-')); const sent = [];
+  const fetchImpl = async (url, o = {}) => { sent.push(o.method || 'GET'); return new Response(JSON.stringify(String(url).endsWith('/user') ? { login: 'a', id: 1 } : { data: {}, permissions: { push: true } }), { status: 200, headers: { 'content-type': 'application/json' } }); };
+  const accounts = createAccounts({ dir, envToken: 'ghp_FAKE000000000000000000000000000000001', readOnly: true, fetchImpl });
+  try {
+    const { gh } = await accounts.forRepo('a/b'); sent.length = 0;
+    await gh('/graphql', { method: 'POST', body: { query: 'query($n: Int!) { x }' } });
+    assert.deepEqual(sent, ['POST']);
+    for (const [path, body] of [['/graphql', { query: 'mutation { x }' }], ['/graphql', { query: 'query A { x } mutation B { y }', operationName: 'B' }], ['/graphql', {}], ['/repos/a/b/issues', { query: 'query { x }' }]]) await assert.rejects(gh(path, { method: 'POST', body }), /Read-only mode/);
+    assert.equal(sent.length, 1);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
 });

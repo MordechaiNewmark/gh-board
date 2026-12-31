@@ -11,6 +11,7 @@ import { useViewChanged } from "@/components/toasts";
 import { cn } from "@/lib/utils";
 import { Input } from "@/components/ui/input";
 import { ConfirmDialog, Notice, chip, tone } from "@/loop/bits";
+import { LoopHealth } from "@/loop/LoopHealth";
 import { requestSettingsSection } from "@/settings/bits";
 
 type Tier = "cheap" | "strong" | "top";
@@ -134,6 +135,8 @@ export function RepoReadiness({ repo, loop, onAsk, onOpenSettings, onToast }: { 
             </div>
           </div>
         </section>
+
+        <LoopHealth repo={repo} onAsk={onAsk} />
 
         <RepoNotes repo={repo} />
 
